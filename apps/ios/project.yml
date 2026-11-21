@@ -2,8 +2,9 @@ name: Type
 options:
   bundleIdPrefix: com.digital.type.swift
   deploymentTarget:
-    # Current core's netdev dependency imports an iOS 26 Network symbol directly.
-    iOS: "26.0"
+    # Observation and the SwiftUI APIs in use need iOS 17. Keep in sync with
+    # IPHONEOS_DEPLOYMENT_TARGET in scripts/prepare.sh.
+    iOS: "17.0"
 settings:
   base:
     SWIFT_VERSION: "6.0"

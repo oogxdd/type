@@ -1,5 +1,23 @@
 # Native iOS migration journal
 
+## 2026-11-28 — deployment target lowered to iOS 17
+
+Taken from `feat/ios-15` (`9b377bf`, 2026-11-21) so the app installs on an
+iPhone XR (iOS 18).
+
+`netdev 0.45` (iroh → netwatch) imported `nw_path_is_ultra_constrained`
+directly, so dyld would refuse to launch on iOS < 26. The workspace now patches
+it to resolve the symbol with `dlsym` (`vendor/README.md`); the app target is
+17.0, the floor of Observation and the SwiftUI APIs in use.
+
+Verified on that branch: `prepare.sh`; unsigned Debug builds for simulator
+and device (`minos 17.0`); the symbol is no longer imported by the device/simulator libraries
+(it was before the patch); every C import of the Rust-linked framework compiled
+against the iOS SDK at `arm64-apple-ios17.0` with `-Wunguarded-availability`
+reports nothing newer than iOS 17 (a deliberate iOS 26 control was flagged);
+`swift test`, `test-core.sh`, `cargo check -p type-gpui`. Not run on an actual
+iOS 17/18 device or simulator: CoreSimulator could not start in this session.
+
 ## 2026-11-27 — auto-sync for Type
 
 Type syncs without Sync now, following React Native's policy (`SyncPolicy`,

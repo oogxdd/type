@@ -12,6 +12,7 @@ members = [
     "crates/type-core",
     "crates/type-ffi",
 ]
+exclude = ["vendor"]
 
 [workspace.package]
 edition = "2021"
@@ -22,3 +23,8 @@ debug = 0
 
 [profile.dev.package."*"]
 opt-level = 2
+
+# iroh → netwatch → netdev 0.45 imports an iOS 26-only Network symbol, which
+# stops the mobile apps launching on older iOS. See vendor/README.md.
+[patch.crates-io]
+netdev = { path = "vendor/netdev-0.45.0" }

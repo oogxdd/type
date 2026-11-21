@@ -86,13 +86,12 @@ from the desired app selects the library to pair.
 
 ## Type (library)
 
-First vertical slice of the React Native → Swift migration. iOS 26+, SwiftUI,
+First vertical slice of the React Native → Swift migration. iOS 17+, SwiftUI,
 Swift 6, the existing Rust `type-core` through UniFFI. No React Native runtime.
 
-The shell currently requires iOS 26: core's `netdev 0.45` dependency directly
-imports `nw_path_is_ultra_constrained` (available since iOS 26). Supporting older
-iOS needs an availability-safe fix to that dependency before lowering the app's
-deployment target. The standalone domain package itself only needs iOS 17.
+iOS 17 is the floor of Observation and the SwiftUI APIs in use. Core's
+`netdev 0.45` imports an iOS 26-only Network symbol; the workspace patches it
+(`vendor/README.md`) so the app launches on older iOS.
 
 Implemented: Stream and folder browsing, bounded list summaries, new notes,
 plain Markdown editing with native text input, 400 ms autosave, checked writes,
