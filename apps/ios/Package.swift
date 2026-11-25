@@ -7,6 +7,8 @@ let package = Package(
     products: [.library(name: "TypeDomain", targets: ["TypeDomain"])],
     targets: [
         .target(name: "TypeDomain"),
+        .target(name: "CaptureDomain"),
+        .testTarget(name: "CaptureDomainTests", dependencies: ["CaptureDomain"]),
         .testTarget(name: "TypeDomainTests", dependencies: ["TypeDomain"])
     ]
 )

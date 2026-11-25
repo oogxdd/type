@@ -143,7 +143,7 @@ pub fn set_local_sync_push_listener(listener: Box<dyn Fn() + Send + Sync>) {
 }
 
 #[cfg(desktop)]
-fn notify_local_sync_push_received(root: &std::path::Path) {
+pub(crate) fn notify_local_sync_push_received(root: &std::path::Path) {
     events::pushed(root);
     // Retained Tauri compatibility. Clone before calling to permit re-entry.
     let listener = PUSH_LISTENER.lock().ok().and_then(|guard| guard.clone());

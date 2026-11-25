@@ -64,6 +64,22 @@ import Observation
         } catch { self.error = error.localizedDescription }
     }
 
+    /// A sync can pull changes even if its push then fails. Keep the current
+    /// page open and reconcile a clean draft with the resulting worktree.
+    public func refreshAfterSync() async {
+        await refresh()
+        guard let current = draft, !current.isDirty, let path = current.path else { return }
+        do {
+            let body = try await repository.read(path: path)
+            guard draft == current else { return }
+            if let body {
+                draft = Draft(path: path, folder: current.folder, body: body, baseline: body)
+            } else {
+                draft = Draft(folder: "_system/stream")
+            }
+        } catch { self.error = error.localizedDescription }
+    }
+
     public func newNote(folder: String) {
         guard draft == nil, !isBusy else { return }
         draft = Draft(folder: folder)

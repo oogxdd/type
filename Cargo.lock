@@ -12493,6 +12493,7 @@ dependencies = [
  "sha2 0.10.9",
  "ssh-key 0.6.7",
  "subtle",
+ "tempfile",
  "time",
  "tokio",
  "uuid",

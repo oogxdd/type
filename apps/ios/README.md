@@ -1,5 +1,23 @@
 # Type for iOS — native Swift shell
 
+**TypeCapture** and **Type** open on the same native Markdown editor. Tap the
+menu button at the top left or swipe right to open the menu. Swipe left or tap
+the close button to return to the page. Pull up past the bottom to file a page
+and start the next one. Type also has a **Library** row for Stream and folders.
+
+## Pair and sync
+
+1. On the desktop, open **Settings → Sync**, start hosting the intended notes
+   folder and choose **Copy phone pairing link**.
+2. In the iOS app, open **Menu → Sync settings**, paste the link and tap
+   **Pair desktop**. Each app has its own pairing identity. Copy a fresh link
+   to pair the other app.
+3. Tap **Menu → Sync now**. TypeCapture files the open page and sends its queue.
+   Type saves the open note, syncs the library in both directions and sends
+   pending recordings. Keep the app open during the transfer.
+
+## Type (library)
+
 First vertical slice of the React Native → Swift migration. iOS 26+, SwiftUI,
 Swift 6, the existing Rust `type-core` through UniFFI. No React Native runtime.
 
@@ -21,6 +39,26 @@ Application Support/TypeSwift. No profile switching or external folder picker is
 exposed yet. Encryption, lock screen and panic mode are deliberately deferred;
 do not connect this shell's plaintext recovery to encrypted workspaces.
 
+## TypeCapture (write-only)
+
+TypeCapture has its own bundle ID (`com.digital.type.capture.dev`) and private
+Application Support folder. Write a page, optionally attach a microphone
+recording, then pull up past the bottom and release. The editor opens a blank
+page. Only the current unfinished draft reopens on launch. Filed pages have a
+queue count and no browsing UI. Text and recordings in the queue are excluded
+from iOS backups. Recording stops when the app backgrounds or audio is interrupted.
+
+The Rust transport uses the desktop's existing paired Iroh connection. Each
+upload carries a stable page ID, creation time, text, and optional AAC audio.
+The desktop publishes the note in Stream and stores audio in
+`_system/_recordings`. It commits the page to the checked-out branch with the
+message `Receive iOS capture`, preserving other staged files. The recording
+path is included in the note. The binary stays in the desktop recording store.
+After the desktop has saved its receipt, the phone removes the acknowledged
+page and its audio. Retrying a lost reply uses the same ID. Capture never
+fetches the repository or its history. Older desktop builds need updating to
+accept this transfer.
+
 ## Build and run
 
 On an Apple Silicon Mac with Xcode, the repo's Rust toolchain and XcodeGen:
@@ -31,7 +69,7 @@ apps/ios/scripts/prepare.sh
 open apps/ios/Type.xcodeproj
 ```
 
-Select the **Type** scheme and an iOS simulator. For a physical device, choose
+Select **TypeCapture** for the write-only app or **Type** for the library, and an iOS simulator. For a physical device, choose
 your signing team on the app and framework targets. Generated bindings, XCFramework and Xcode
 project are ignored; `project.yml` is the source of truth. Run `prepare.sh` again
 after changing Rust exports or the project specification. Both Rust slices use
@@ -47,6 +85,11 @@ xcodebuild -project apps/ios/Type.xcodeproj -scheme Type \
 
 ## Boundaries
 
+- `Sources/CaptureDomain`: durable current page and upload queue, tested independently of UIKit and the network.
+- `Sources/MobileWorkspace` owns the shared paper, Markdown input, menu gestures,
+  microphone, pairing UI and desktop connection. The shells supply the actions
+  for filing, syncing and additional menu rows.
+- `Sources/CaptureApp` connects the shared workspace to the outbox and desktop delivery.
 - `Sources/TypeDomain`: Foundation/Observation models, repository protocol,
   editor state and save coordination. A standalone Swift package, tested on Mac.
 - `Sources/TypeCoreAdapter`: JSON decoding and direct UniFFI calls. Does not
@@ -83,13 +126,13 @@ real Rust persistence, Unicode, summaries, unknown frontmatter, stale baselines,
 checked deletion and missing reads. It sets `NOTES_ROOT` to a fresh temporary
 fixture before initializing core and removes that fixture on completion.
 
-## Next slices
+## Next slices for the library app
 
 1. Validate editor/keyboard/scrolling on a phone; refine navigation and capture
    gestures against the existing app's `GESTURES.md`.
 2. Note organization (move/rename/trash), search, profiles and controlled import.
-3. Sync settings and lifecycle, including workspace invalidation and flushes.
-4. AVFoundation recording and durable imports; transcription adapters.
+3. Background sync and profile-switch lifecycle.
+4. Recording playback and transcription adapters.
 5. Encryption, sealed recovery, lock lifecycle and panic-state teardown.
 
 See [MIGRATION.md](MIGRATION.md) for the current verification record.

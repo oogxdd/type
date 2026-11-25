@@ -39,3 +39,19 @@ pub async fn set_mobile_audio_git_exclusion(enabled: bool) -> Result<(), CoreErr
     })
     .await
 }
+
+/// Upload a sealed capture to the paired desktop without opening a notes repo.
+#[uniffi::export(async_runtime = "tokio")]
+pub async fn send_capture(
+    id: String,
+    created_ms: i64,
+    body: String,
+    audio_path: Option<String>,
+) -> Result<(), CoreError> {
+    run_blocking(move || {
+        unlocked_env()?;
+        let audio = audio_path.as_deref().map(crate::media_source).transpose()?;
+        type_core::send_capture(id, created_ms, body, audio)
+    })
+    .await
+}

@@ -19,6 +19,9 @@
 //!    stream on it. That removes a per-connection handshake and means no reply
 //!    can race a connection teardown.
 
+mod capture;
+pub use capture::send_capture;
+
 use crate::{app_data_dir, AppEnv};
 use iroh::{
     endpoint::{presets, Connection, RecvStream, SendStream},
@@ -260,6 +263,7 @@ impl IrohServerHandle {
 
 #[derive(Clone, Debug)]
 struct TypeSyncProtocol {
+    app: AppEnv,
     target_port: u16,
     repo_root: PathBuf,
     endpoint: Endpoint,
@@ -311,6 +315,7 @@ pub fn start_iroh_sync_server(
         let store: BlobStore = store.into();
         let blobs = BlobsProtocol::new(&store, None);
         let sync = TypeSyncProtocol {
+            app: app.clone(),
             target_port,
             repo_root,
             endpoint: endpoint.clone(),
@@ -398,6 +403,9 @@ async fn handle_iroh_stream(
     recv.read_exact(&mut handshake)
         .await
         .map_err(|error| format!("Iroh handshake failed: {error}"))?;
+    if &handshake == capture::HANDSHAKE {
+        return capture::receive(send, recv, protocol, remote_endpoint_id).await;
+    }
     if &handshake == IROH_PAIR_HANDSHAKE {
         return receive_iroh_pairing(send, recv, remote_endpoint_id, protocol.auth).await;
     }
@@ -808,11 +816,15 @@ struct PhoneProxy {
 
 impl PhoneProxy {
     async fn bind(port: u16, dialer: IrohDialer) -> Result<Self, String> {
-        let listener = tokio::net::TcpListener::bind(("127.0.0.1", port))
-            .await
-            .map_err(|error| {
-                format!("Failed to start the phone sync proxy on port {port}: {error}")
-            })?;
+        // Type and TypeCapture can stay resident on the same phone. Each
+        // process reports its own bound port in local_remote_url.
+        let listener = match tokio::net::TcpListener::bind(("127.0.0.1", port)).await {
+            Err(error) if error.kind() == std::io::ErrorKind::AddrInUse => {
+                tokio::net::TcpListener::bind(("127.0.0.1", 0)).await
+            }
+            result => result,
+        }
+        .map_err(|error| format!("Failed to start the phone sync proxy: {error}"))?;
         let port = listener
             .local_addr()
             .map_err(|error| error.to_string())?
@@ -1578,6 +1590,7 @@ mod tests {
         let store: BlobStore = FsStore::load(blobs_path).await.unwrap().into();
         let blobs = BlobsProtocol::new(&store, None);
         let protocol = TypeSyncProtocol {
+            app: AppEnv::new(folder.join("app-data")),
             target_port,
             repo_root: folder.to_path_buf(),
             endpoint: endpoint.clone(),
@@ -1719,6 +1732,59 @@ mod tests {
     /// accept loop, so the same connection serves a second stream. Under the
     /// old handler the connection was gone after the first.
     #[tokio::test]
+    async fn capture_requires_pairing_and_retries_after_desktop_edits() {
+        let folder = temp_folder("capture-wire");
+        let repo = git2::Repository::init(&folder).unwrap();
+        fs::write(folder.join("unrelated.md"), "desktop draft").unwrap();
+        let mut index = repo.index().unwrap();
+        index.add_path(Path::new("unrelated.md")).unwrap();
+        index.write().unwrap();
+        let desktop = spawn_test_desktop(&folder, test_auth(&folder, "deadbeef"), 0).await;
+        let dialer = test_dialer(desktop.addr.clone()).await;
+        let id = Uuid::now_v7().to_string();
+        let audio = folder.join("phone.m4a");
+        fs::write(&audio, b"synthetic audio").unwrap();
+        let send = |body: &str| {
+            capture::upload(
+                &dialer,
+                id.clone(),
+                123,
+                body.to_owned(),
+                Some(audio.clone()),
+            )
+        };
+        assert!(send("hello").await.is_err());
+        assert!(!folder.join(crate::STREAM_FOLDER).exists());
+        check_iroh_pairing(&dialer, "deadbeef").await.unwrap();
+        send("hello").await.unwrap();
+        let note = folder.join(crate::STREAM_FOLDER).join(format!("{id}.md"));
+        let commit = repo.head().unwrap().peel_to_commit().unwrap();
+        let tree = commit.tree().unwrap();
+        assert!(tree.get_path(note.strip_prefix(&folder).unwrap()).is_ok());
+        assert!(tree.get_path(Path::new("unrelated.md")).is_err());
+        assert!(tree
+            .get_path(Path::new(crate::RECORDINGS_STORAGE_FOLDER))
+            .is_err());
+        assert!(repo
+            .index()
+            .unwrap()
+            .get_path(Path::new("unrelated.md"), 0)
+            .is_some());
+        assert!(fs::read_to_string(&note).unwrap().contains("hello"));
+        let recording = folder
+            .join(crate::RECORDINGS_STORAGE_FOLDER)
+            .join(format!("{id}.m4a"));
+        assert_eq!(fs::read(recording).unwrap(), b"synthetic audio");
+        fs::rename(&note, folder.join("moved.md")).unwrap();
+        send("hello").await.unwrap();
+        assert!(!note.exists());
+        assert_eq!(repo.head().unwrap().target(), Some(commit.id()));
+        assert!(send("different").await.is_err());
+        let _ = desktop.router.shutdown().await;
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[tokio::test]
     async fn the_desktop_keeps_a_connection_open_across_streams() {
         let folder = temp_folder("pair-wire");
         let auth = test_auth(&folder, "deadbeef");
@@ -1753,6 +1819,9 @@ mod tests {
         let dialer = test_dialer(desktop.addr.clone()).await;
         let mut proxy = PhoneProxy::bind(0, dialer.clone()).await.unwrap();
         let original_port = proxy.port;
+        let second_app = PhoneProxy::bind(original_port, dialer.clone()).await.unwrap();
+        assert_ne!(second_app.port, original_port);
+        second_app.task.abort();
         let endpoint_id = dialer.endpoint.id();
         // Simulate the listener task exiting while the runtime remains alive.
         proxy.task.abort();

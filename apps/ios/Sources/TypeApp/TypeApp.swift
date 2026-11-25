@@ -12,7 +12,7 @@ import TypeCoreAdapter
         WindowGroup {
             Group {
                 if let model {
-                    LibraryView(model: model)
+                    LibraryHome(model: model, root: Self.root)
                 } else if let startupError {
                     ContentUnavailableView("Could not open Type", systemImage: "exclamationmark.triangle",
                                            description: Text(startupError))
@@ -28,11 +28,12 @@ import TypeCoreAdapter
         }
     }
 
+    private static let root = URL.applicationSupportDirectory.appendingPathComponent("TypeSwift")
+
     @MainActor private func boot() {
         do {
             let files = FileManager.default
-            let appData = try files.url(for: .applicationSupportDirectory, in: .userDomainMask,
-                                        appropriateFor: nil, create: true).appendingPathComponent("TypeSwift")
+            let appData = Self.root
             let documents = try files.url(for: .documentDirectory, in: .userDomainMask,
                                           appropriateFor: nil, create: true)
             let repository = try RustNotesRepository(appData: appData, documents: documents)

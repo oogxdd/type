@@ -1,5 +1,53 @@
 # Native iOS migration journal
 
+## 2026-11-26 — shared paper and manual sync
+
+Both schemes mount `MobileWorkspace.PaperWorkspace`. The module owns the
+editor, bottom pull, menu, microphone and desktop pairing sheet. Type supplies
+a Library row and its Rust Git/audio sync action. TypeCapture sends its outbox
+and removes each queued page after the desktop acknowledges it.
+The menu button stays available while typing. Full Type flushes before a
+manual sync and refreshes the open note after the Git operation, including
+when a pull succeeds but a push fails.
+
+Both simulator schemes built. On the iPhone 17 Pro simulator, tapping Menu,
+opening Sync settings, closing the sheet, returning to the editor and swiping
+the menu open and closed passed in both apps. A disposable Capture container
+also verified typing, opening the menu with the keyboard active, first-use
+Sync now opening setup, draft retention, pull-to-file and typing directly
+into the next page. Ten Swift tests and 119 core
+tests passed, including proxy binding when another app owns the preferred port.
+In a temporary desktop/phone integration run on Mac, the Swift adapters paired
+independently, delivered a Capture page, pulled it into Type, pushed a Type
+note, and synced again after restarting the library client. The test host
+used a separate port and synthetic roots. Physical phone keyboard, microphone
+and network behavior remain device checks.
+
+## 2026-11-25 — capture-only scheme
+
+Added TypeCapture alongside the Type library scheme. CaptureDomain owns the
+durable editor page and queue. The capture shell adds a native bottom-pull
+editor, AVFoundation recording and the direct desktop delivery adapter. It has
+a separate app container and restores only its unfinished page.
+
+The paired Rust Iroh receiver accepts a bounded header and streams optional
+audio to disk. Under the workspace write lock it installs the audio and Stream
+note, commits just that note, and records a persistent receipt before it replies.
+The mobile sender deletes each acknowledged payload individually. Desktop audio
+lives outside Git. See the TypeCapture section in README.md for pairing.
+
+Both schemes use the same native text editor. New sealed captures record the
+expected audio length. Delivery retains incomplete recordings and continues
+with intact pages. Older queued pages have no recorded length.
+
+Checks on synthetic data: 9 Swift tests, 119 core tests (including loopback
+Iroh delivery, refusal before pairing, scoped Git history and retry after moving
+a delivered note), workspace TypeScript typecheck, and 10 mobile bridge tests.
+Prepared the Swift XCFramework and regenerated the React Native bindings on Mac.
+TypeCapture builds for the arm64 iOS simulator and unsigned generic iOS device.
+Physical microphone, keyboard/gesture feel and phone-to-Mac networking remain
+device checks. The library scheme remains the earlier migration slice.
+
 ## 2026-10-28 — first working slice (uncommitted)
 
 Added the independent `apps/ios` shell, Swift package for editor state, direct

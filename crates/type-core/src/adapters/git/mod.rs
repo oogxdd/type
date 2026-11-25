@@ -1465,6 +1465,56 @@ fn default_signature(repo: &Repository) -> Result<Signature<'_>, String> {
     Signature::now("Type Notes Sync", "sync@local").map_err(map_git_error)
 }
 
+/// Commit only the incoming page. Caller holds the workspace write lock.
+/// Preserve unrelated staged entries, including on an unborn branch.
+pub(crate) fn commit_capture(root: &Path, relative: &Path) -> Result<(), String> {
+    let repo = Repository::open(root).map_err(map_git_error)?;
+    let mut index = repo.index().map_err(map_git_error)?;
+    if repo.state() != git2::RepositoryState::Clean
+        || index.has_conflicts()
+        || repo.head_detached().map_err(map_git_error)?
+    {
+        return Err("Finish the desktop Git operation before sending captures.".into());
+    }
+    let parent = match repo.head() {
+        Ok(head) => Some(head.peel_to_commit().map_err(map_git_error)?),
+        Err(error) if error.code() == git2::ErrorCode::UnbornBranch => None,
+        Err(error) => return Err(map_git_error(error)),
+    };
+    let mut capture_index = git2::Index::new().map_err(map_git_error)?;
+    if let Some(parent) = &parent {
+        capture_index
+            .read_tree(&parent.tree().map_err(map_git_error)?)
+            .map_err(map_git_error)?;
+    }
+    index.add_path(relative).map_err(map_git_error)?;
+    let entry = index
+        .get_path(relative, 0)
+        .ok_or("Missing capture index entry.")?;
+    capture_index.add(&entry).map_err(map_git_error)?;
+    let tree_id = capture_index.write_tree_to(&repo).map_err(map_git_error)?;
+    index.write().map_err(map_git_error)?;
+    if parent
+        .as_ref()
+        .is_some_and(|commit| commit.tree_id() == tree_id)
+    {
+        return Ok(());
+    }
+    let tree = repo.find_tree(tree_id).map_err(map_git_error)?;
+    let signature = default_signature(&repo)?;
+    let parents: Vec<_> = parent.iter().collect();
+    repo.commit(
+        Some("HEAD"),
+        &signature,
+        &signature,
+        "Receive iOS capture",
+        &tree,
+        &parents,
+    )
+    .map_err(map_git_error)?;
+    Ok(())
+}
+
 /// Stage all changes and create a commit on the given branch.
 pub fn commit_all_changes(
     repo: &Repository,
