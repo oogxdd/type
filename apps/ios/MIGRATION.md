@@ -1,5 +1,26 @@
 # Native iOS migration journal
 
+## 2026-11-26 — QR pairing and paper gestures
+
+The shared workspace checkpoint is `a45f146`. Both apps now scan the desktop
+pairing QR through VisionKit. System Camera can open Type with `type2://sync`
+and TypeCapture with `typecapture://sync`. System links show the destination for
+confirmation. Manual paste uses the same pairing operation. The desktop shows
+the Capture-specific code in a disclosure under Settings → Sync.
+
+The menu leaves a tappable edge of the current page visible. An upward pull
+reveals the incoming sheet, and release carries it over the old editor before
+filing. The keyboard stays available for the next page. Full Type defers the
+library listing until navigation when filing successive pages.
+
+Simulator verification used disposable copies of the two apps and a temporary
+desktop Iroh/SSH host. Tests covered a swipe from active typing, returning
+through the exposed page, keeping the draft, bottom-pull filing, typing on the
+fresh page, camera-unavailable fallback, both system URL schemes, confirmation,
+pairing and manual sync. The desktop received both synthetic pages exactly
+once. Both simulator and unsigned device builds compiled. Live optical QR
+capture, haptics and physical keyboard feel still need an iPhone.
+
 ## 2026-11-26 — shared paper and manual sync
 
 Both schemes mount `MobileWorkspace.PaperWorkspace`. The module owns the

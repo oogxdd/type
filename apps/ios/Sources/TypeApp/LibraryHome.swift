@@ -7,6 +7,7 @@ import TypeDomain
 struct LibraryHome: View {
     @Bindable var model: NotesModel
     let root: URL
+    @Binding var invitation: URL?
     @Environment(\.scenePhase) private var phase
     @State private var menu = false
     @State private var library = false
@@ -22,9 +23,15 @@ struct LibraryHome: View {
 
     var body: some View {
         PaperWorkspace(text: Binding(get: { model.draft?.body ?? "" }, set: { model.edit($0) }),
-                       menuOpen: $menu, pageID: pageID, editable: loaded && !busy && !model.isBusy,
+                       menuOpen: $menu, invitation: $invitation, pageID: pageID, editable: loaded && !library && !busy && !model.isBusy,
                        recording: microphone.recording, attached: hasAudio, connection: sync.connection,
-                       newPage: { perform { try await leavePage(); startPage() } },
+                       newPage: {
+                           guard !busy else { return false }
+                           busy = true
+                           defer { busy = false }
+                           do { try await leavePage(refreshLibrary: false); startPage(); return true }
+                           catch { message = error.localizedDescription; return false }
+                       },
                        mic: { perform { try await toggleMic() } },
                        sync: { try await syncAction { try await sync.sync() } },
                        pair: { link in try await syncAction { try await sync.pair(link) } }) {
@@ -55,6 +62,7 @@ struct LibraryHome: View {
             hasAudio = FileManager.default.fileExists(atPath: recordingURL.path)
             loaded = true
         }
+        .onChange(of: invitation) { _, link in if link != nil { library = false } }
         .sheet(isPresented: $library, onDismiss: { if model.draft == nil { startPage() } }) {
             LibraryView(model: model) {
                 pageID = UUID()
@@ -87,10 +95,10 @@ struct LibraryHome: View {
         }
     }
 
-    private func leavePage() async throws {
+    private func leavePage(refreshLibrary: Bool = true) async throws {
         stopMic()
         try await importAudio()
-        guard await model.close() else { throw CaptureFailure.message(model.error ?? "Could not save the current note.") }
+        guard await model.close(refreshLibrary: refreshLibrary) else { throw CaptureFailure.message(model.error ?? "Could not save the current note.") }
     }
 
     private func syncAction(_ action: () async throws -> Void) async throws {

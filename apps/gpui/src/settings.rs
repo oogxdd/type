@@ -747,19 +747,44 @@ impl TypeApp {
                             profile.map(|p| p.name.as_str()).unwrap_or("Type"),
                             &self.backend.env,
                         ) {
-                            if let Some(code) = ui::pairing_code(&link, 240.) {
+                            if let Some(code) = ui::pairing_code("phone-pairing-code", &link, 300.) {
                                 settings = settings.child(code);
                             }
+                            let clipboard_link = link.clone();
                             settings = settings.child(
                                 Button::new("pairing-copy")
                                     .ghost()
                                     .label("Copy phone pairing link")
                                     .on_click(move |_, _, cx| {
                                         cx.write_to_clipboard(ClipboardItem::new_string(
-                                            link.clone(),
+                                            clipboard_link.clone(),
                                         ))
                                     }),
                             );
+                            if status.iroh_ticket.is_some() {
+                                settings = settings.child(
+                                    Button::new("capture-pairing-toggle")
+                                        .ghost()
+                                        .icon(if self.capture_qr_open {
+                                            IconName::ChevronDown
+                                        } else {
+                                            IconName::ChevronRight
+                                        })
+                                        .label("Type Capture QR")
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.capture_qr_open = !this.capture_qr_open;
+                                            cx.notify();
+                                        })),
+                                );
+                                if self.capture_qr_open {
+                                    let capture = link.replacen("type2://", "typecapture://", 1);
+                                    if let Some(code) =
+                                        ui::pairing_code("capture-pairing-code", &capture, 300.)
+                                    {
+                                        settings = settings.child(code);
+                                    }
+                                }
+                            }
                         }
                         settings = settings.child(
                             div()

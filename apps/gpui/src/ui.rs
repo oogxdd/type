@@ -56,7 +56,7 @@ impl TypeApp {
                 .local_server
                 .as_ref()
                 .and_then(|status| jobs::pairing_link(status, name, &self.backend.env))
-                .and_then(|link| pairing_code(&link, 220.));
+                .and_then(|link| pairing_code("phone-pairing-code", &link, 220.));
             if let Some(code) = code {
                 content = content.child(code).child(
                     div()
@@ -963,13 +963,13 @@ impl Render for TypeApp {
 }
 
 /// Pairing links use the same QR encoding and quiet zone in Settings and hover.
-pub(crate) fn pairing_code(link: &str, side: f32) -> Option<AnyElement> {
+pub(crate) fn pairing_code(id: &'static str, link: &str, side: f32) -> Option<AnyElement> {
     let code = qrcode::QrCode::new(link.as_bytes()).ok()?;
     let width = code.width();
     let cells = code.to_colors();
     Some(
         div()
-            .id("phone-pairing-code")
+            .id(id)
             .map(|element| {
                 #[cfg(test)]
                 {

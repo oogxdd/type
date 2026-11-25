@@ -4,6 +4,7 @@ import TypeCoreAdapter
 
 @main struct TypeApp: App {
     @Environment(\.scenePhase) private var scenePhase
+    @State private var invitation: URL?
     @State private var model: NotesModel?
     @State private var startupError: String?
     @State private var backgroundSave = BackgroundSave()
@@ -12,7 +13,7 @@ import TypeCoreAdapter
         WindowGroup {
             Group {
                 if let model {
-                    LibraryHome(model: model, root: Self.root)
+                    LibraryHome(model: model, root: Self.root, invitation: $invitation)
                 } else if let startupError {
                     ContentUnavailableView("Could not open Type", systemImage: "exclamationmark.triangle",
                                            description: Text(startupError))
@@ -20,6 +21,7 @@ import TypeCoreAdapter
                     ProgressView().task { boot() }
                 }
             }
+            .onOpenURL { url in if url.scheme == "type2" && url.host == "sync" { invitation = url } }
             .tint(.primary)
             .onChange(of: scenePhase) { _, phase in
                 guard phase != .active, let model else { return }

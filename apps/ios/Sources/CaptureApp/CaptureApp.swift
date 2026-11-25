@@ -5,6 +5,7 @@ import SwiftUI
 import TypeCoreBindings
 
 @main struct TypeCaptureApp: App {
+    @State private var invitation: URL?
     @State private var outbox: CaptureOutbox?
     @State private var error: String?
     @Environment(\.scenePhase) private var phase
@@ -12,10 +13,11 @@ import TypeCoreBindings
     var body: some Scene {
         WindowGroup {
             Group {
-                if let outbox { CaptureScreen(box: outbox) }
+                if let outbox { CaptureScreen(box: outbox, invitation: $invitation) }
                 else if let error { ContentUnavailableView("Could not open Capture", systemImage: "exclamationmark.triangle", description: Text(error)) }
                 else { ProgressView().task { boot() } }
             }
+            .onOpenURL { url in if url.scheme == "typecapture" && url.host == "sync" { invitation = url } }
             .privacySensitive()
             .overlay { if phase != .active { Color(uiColor: .systemBackground).ignoresSafeArea() } }
         }
@@ -32,6 +34,7 @@ import TypeCoreBindings
 }
 
 private struct CaptureScreen: View {
+    @Binding var invitation: URL?
     let box: CaptureOutbox
     let delivery: DesktopConnection
     @Environment(\.scenePhase) private var phase
@@ -45,9 +48,10 @@ private struct CaptureScreen: View {
     @State private var busy = false
     @State private var error: String?
 
-    init(box: CaptureOutbox) {
+    init(box: CaptureOutbox, invitation: Binding<URL?>) {
+        _invitation = invitation
         self.box = box
-        delivery = DesktopConnection(root: box.root)
+        delivery = DesktopConnection(root: box.root, captureOnly: true)
         _text = State(initialValue: box.current.body)
         _pageID = State(initialValue: box.current.id)
         _hasAudio = State(initialValue: box.hasRecording)
@@ -57,7 +61,7 @@ private struct CaptureScreen: View {
         PaperWorkspace(text: Binding(get: { text }, set: { value in
             text = value
             do { try box.save(value) } catch { self.error = error.localizedDescription }
-        }), menuOpen: $menuOpen, pageID: pageID, editable: !busy,
+        }), menuOpen: $menuOpen, invitation: $invitation, pageID: pageID, editable: !busy,
         recording: microphone.recording, attached: hasAudio, pending: pending, connection: delivery,
         newPage: filePage, mic: microphoneTapped, sync: sync, pair: { try await delivery.pair($0) }) {
             EmptyView()
@@ -104,9 +108,9 @@ private struct CaptureScreen: View {
         refreshCount()
     }
 
-    private func filePage() {
-        guard !busy else { return }
-        do { try seal() } catch { self.error = error.localizedDescription }
+    private func filePage() -> Bool {
+        guard !busy else { return false }
+        do { try seal(); return true } catch { self.error = error.localizedDescription; return false }
     }
 
     private func record() async {

@@ -72,9 +72,11 @@ targets:
       - target: TypeCoreBindings
     settings:
       base:
+        INFOPLIST_FILE: TypeInfo.plist
         PRODUCT_BUNDLE_IDENTIFIER: com.digital.type.swift.dev
         GENERATE_INFOPLIST_FILE: YES
         INFOPLIST_KEY_CFBundleDisplayName: Type Swift
+        INFOPLIST_KEY_NSCameraUsageDescription: Scan the pairing QR code on your Type desktop.
         INFOPLIST_KEY_NSMicrophoneUsageDescription: Record an audio note.
         INFOPLIST_KEY_NSLocalNetworkUsageDescription: Sync notes with your paired Type desktop.
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
@@ -104,6 +106,7 @@ targets:
         INFOPLIST_FILE: CaptureInfo.plist
         GENERATE_INFOPLIST_FILE: YES
         INFOPLIST_KEY_CFBundleDisplayName: Type Capture
+        INFOPLIST_KEY_NSCameraUsageDescription: Scan the pairing QR code on your Type desktop.
         INFOPLIST_KEY_NSMicrophoneUsageDescription: Record audio to send to your desktop.
         INFOPLIST_KEY_NSLocalNetworkUsageDescription: Send captures to your paired Type desktop.
         INFOPLIST_KEY_UILaunchScreen_Generation: YES

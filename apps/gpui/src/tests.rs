@@ -2523,6 +2523,30 @@ fn sidebar_actions_and_filter_menu_keep_their_behavior(cx: &mut TestAppContext) 
 }
 
 #[gpui_kit::test]
+fn settings_hides_capture_pairing_code_until_expanded(cx: &mut TestAppContext) {
+    let f = Fixture::new();
+    let (window, app) = launch_sized(&f, cx, size(px(1150.), px(1900.)));
+    let mut server = type_core::local_sync_server_status(&f.0.env).unwrap();
+    server.running = true;
+    server.ssh_url = Some("ssh://pair-fixture@127.0.0.1:9418/notes".into());
+    server.iroh_ticket = Some("fixture-ticket".into());
+    cx.update_window(window, |_, window, cx| {
+        app.update(cx, |app, cx| {
+            app.settings = true;
+            app.settings_section = super::settings::Section::Sync;
+            app.local_server = Some(server);
+            cx.notify();
+        });
+        window.render_frame(cx);
+        assert!(window.try_find("phone-pairing-code").is_some());
+        assert!(window.try_find("capture-pairing-code").is_none());
+        window.click("capture-pairing-toggle", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("capture-pairing-code").is_some());
+    }).unwrap();
+}
+
+#[gpui_kit::test]
 fn sidebar_sync_hover_and_stop_keep_notes_open(cx: &mut TestAppContext) {
     let f = Fixture::new();
     let (window, app) = launch(&f, cx);

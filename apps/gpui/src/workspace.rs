@@ -75,6 +75,7 @@ impl TypeApp {
             audio_details: false,
             transcription_selection: None,
             transcription_search: transcription_search.clone(),
+            capture_qr_open: false,
             local_server: None,
             job_status: String::new(),
             vim: vim::Vim::default(),

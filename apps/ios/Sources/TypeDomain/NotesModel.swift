@@ -134,7 +134,7 @@ import Observation
     }
 
     /// UI dismissal is conditional: a conflict must not strand an invisible draft.
-    @discardableResult public func close() async -> Bool {
+    @discardableResult public func close(refreshLibrary: Bool = true) async -> Bool {
         guard !isBusy else { return false }
         isBusy = true
         defer { isBusy = false }
@@ -149,7 +149,7 @@ import Observation
             try recovery.store(nil)
             draft = nil
             error = nil
-            await refresh()
+            if refreshLibrary { await refresh() }
             return true
         } catch {
             self.error = error.localizedDescription

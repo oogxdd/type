@@ -2,19 +2,25 @@
 
 **TypeCapture** and **Type** open on the same native Markdown editor. Tap the
 menu button at the top left or swipe right to open the menu. Swipe left or tap
-the close button to return to the page. Pull up past the bottom to file a page
+the visible edge of the page to return to your text. Pull up past the bottom to file a page
 and start the next one. Type also has a **Library** row for Stream and folders.
 
 ## Pair and sync
 
-1. On the desktop, open **Settings → Sync**, start hosting the intended notes
-   folder and choose **Copy phone pairing link**.
-2. In the iOS app, open **Menu → Sync settings**, paste the link and tap
-   **Pair desktop**. Each app has its own pairing identity. Copy a fresh link
-   to pair the other app.
+1. On the desktop, open **Settings → Sync** and start hosting the intended notes folder.
+2. On the iPhone, open **Menu → Pair desktop** and point at the desktop QR.
+   You can also scan with the iPhone Camera. For TypeCapture, expand
+   **Type Capture QR** on the desktop and aim at that code. Tap the Camera
+   banner, then **Pair desktop** to confirm the destination.
 3. Tap **Menu → Sync now**. TypeCapture files the open page and sends its queue.
    Type saves the open note, syncs the library in both directions and sends
    pending recordings. Keep the app open during the transfer.
+
+If camera access is unavailable, choose **Copy phone pairing link** on the
+desktop and **Paste pairing link** on the phone. Each app pairs independently.
+Use the current desktop code when pairing another app. The React Native and
+Swift library apps both register `type2://`. When both are installed, scanning
+from the desired app selects the library to pair.
 
 ## Type (library)
 

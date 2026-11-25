@@ -1,5 +1,18 @@
 # GPUI migration — handoff / live status
 
+## Native iOS camera pairing (2026-11-26)
+
+Desktop Settings → Sync keeps the ordinary phone code and adds a collapsed
+**Type Capture QR** disclosure while the server has an Iroh ticket. Both codes
+carry the same server credentials. Their URL schemes select the library or
+capture app in the iPhone Camera. The sidebar continues to show the ordinary
+phone code. The mobile workspace baseline is `a45f146`.
+
+Checked with synthetic profiles: 47 GPUI library and 67 binary tests, including
+collapsed/expanded QR rendering. iOS simulator pairing and delivery checks are
+recorded in [the native iOS journal](../apps/ios/MIGRATION.md). A physical
+iPhone scan remains to verify live camera recognition.
+
 ## Grep-style note search (2026-11-11)
 
 - Commit `797ebe9`, branch `feat/gpui-search`, based on current `origin/main`

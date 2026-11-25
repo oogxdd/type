@@ -1723,6 +1723,7 @@ impl TypeApp {
                 }
                 Choice::Settings => {
                     self.flush(false, cx)?;
+                    self.capture_qr_open = false;
                     self.settings = true;
                     self.navigation_focus.focus(window, cx);
                     cx.notify();

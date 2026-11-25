@@ -123,6 +123,7 @@ struct TypeApp {
     audio_details: bool,
     transcription_selection: Option<String>,
     transcription_search: Entity<InputState>,
+    capture_qr_open: bool,
     local_server: Option<type_core::LocalSyncServerStatus>,
     job_status: String,
     vim: vim::Vim,
