@@ -310,28 +310,39 @@ public struct PaperWorkspace<MenuRows: View>: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
                     rows
-                    if configured {
-                        Button { Task { await performSync() } } label: {
-                            menuLabel("Sync now", icon: "arrow.triangle.2.circlepath")
-                        }
-                        Divider()
-                    }
-                    Button {
-                        scanOnOpen = !configured
-                        settings = true
-                    } label: {
-                        if configured { menuLabel("Sync settings", icon: "slider.horizontal.3") }
-                        else { menuLabel("Pair desktop", icon: "qrcode.viewfinder") }
-                    }
-                    if let detail = status ?? desktop {
-                        Text(detail).font(.footnote).foregroundStyle(.secondary)
-                    }
-                    if let pending, pending > 0 {
-                        Text("\(pending) queued").font(.footnote).foregroundStyle(.secondary)
-                    }
-                    Divider().padding(.top, 12)
-                    Button { preferences = true } label: { menuLabel("Settings", icon: "gearshape") }
+                    // History and folders will live here.
+                    Text("History and folders will appear here.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, minHeight: 96)
+                        .background(RoundedRectangle(cornerRadius: 12)
+                            .strokeBorder(.secondary.opacity(0.3), style: StrokeStyle(lineWidth: 1, dash: [4, 4])))
+                        .padding(.top, 8)
+                        .accessibilityHidden(true)
                 }.frame(maxWidth: .infinity, alignment: .leading)
+            }
+            // Sync and Settings stay pinned to the bottom of the menu.
+            VStack(alignment: .leading, spacing: 0) {
+                Divider()
+                if configured {
+                    Button { Task { await performSync() } } label: {
+                        menuLabel("Sync now", icon: "arrow.triangle.2.circlepath")
+                    }
+                }
+                Button {
+                    scanOnOpen = !configured
+                    settings = true
+                } label: {
+                    if configured { menuLabel("Sync settings", icon: "slider.horizontal.3") }
+                    else { menuLabel("Pair desktop", icon: "qrcode.viewfinder") }
+                }
+                if let detail = status ?? desktop {
+                    Text(detail).font(.footnote).foregroundStyle(.secondary)
+                }
+                if let pending, pending > 0 {
+                    Text("\(pending) queued").font(.footnote).foregroundStyle(.secondary)
+                }
+                Divider().padding(.top, (status ?? desktop) != nil || (pending ?? 0) > 0 ? 12 : 0)
+                Button { preferences = true } label: { menuLabel("Settings", icon: "gearshape") }
             }
         }.padding(.horizontal, 24).padding(.top, 8)
         .buttonStyle(.plain).disabled(working || !editable)
