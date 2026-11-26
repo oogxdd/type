@@ -19,7 +19,13 @@ public struct PaperWorkspace<MenuRows: View>: View {
     let rows: MenuRows
 
     @State private var recordedPage: UUID?
+    // "Pause" fresh-note transition (React Native's second option).
+    @State private var oldOpacity = 1.0
+    @State private var freshOpacity = 0.0
+    @State private var hintOpacity = 1.0
+    @State private var stripOpacity = 1.0
     @State private var controlsVisible = true
+    @State private var keyboardUp = false
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
     @State private var settings = false
     @State private var scanOnOpen = false
@@ -47,7 +53,18 @@ public struct PaperWorkspace<MenuRows: View>: View {
         self.sync = sync; self.pair = pair; rows = menuRows()
     }
 
-    private var motion: Animation? { reduceMotion ? nil : .easeOut(duration: 0.22) }
+    /// Matches the React Native shell: 220 ms Reanimated `withTiming`
+    /// (quadratic ease-in-out) for buttons and released swipes alike.
+    private var motion: Animation? {
+        reduceMotion ? nil : .timingCurve(0.455, 0.03, 0.515, 0.955, duration: 0.22)
+    }
+
+    private func setMenu(_ open: Bool) {
+        if open {
+            UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+        }
+        withAnimation(motion) { menuOpen = open }
+    }
 
     public var body: some View {
         GeometryReader { safe in
@@ -62,16 +79,16 @@ public struct PaperWorkspace<MenuRows: View>: View {
                         .allowsHitTesting(menuOpen)
                         .accessibilityElement(children: .contain)
                         .accessibilityHidden(!menuOpen)
+                    // The covered menu is dimmed and brightens as the page
+                    // slides away, instead of an edge shadow.
+                    Color.black.opacity(0.08 * (1 - offset / width))
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
                     paper(insets: safe.safeAreaInsets)
                         .allowsHitTesting(!menuOpen && !filing)
                         .accessibilityElement(children: .contain)
                         .accessibilityHidden(menuOpen)
                         .background(Color(uiColor: .systemBackground))
-                        .background(alignment: .leading) {
-                            LinearGradient(colors: [.clear, .black.opacity(0.12)], startPoint: .leading, endPoint: .trailing)
-                                .frame(width: 12).offset(x: -12)
-                                .opacity(min(1, min(offset, width - offset) / 12))
-                        }
                         .offset(x: offset)
                 }
                 .clipped()
@@ -88,9 +105,13 @@ public struct PaperWorkspace<MenuRows: View>: View {
                 })
                 .animation(motion, value: menuOpen)
             }
-            .ignoresSafeArea(.container)
+            // The canvas spans the whole screen. `safe` reports the status
+            // bar, home indicator and keyboard once; nothing else insets it.
+            .ignoresSafeArea()
         }
         .tint(.primary)
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in keyboardUp = true }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in keyboardUp = false }
         .onAppear { configured = connection.configured; desktop = connection.desktopName }
         .onChange(of: pageID) { controlsVisible = true }
         .onChange(of: microphone.recording) { _, active in
@@ -131,44 +152,68 @@ public struct PaperWorkspace<MenuRows: View>: View {
                                pull = value; ready = armed
                            },
                            seal: filePage,
+                           chrome: UIEdgeInsets(top: insets.top, left: 0, bottom: keyboardUp ? 0 : insets.bottom, right: 0),
                            tapped: { if !controlsVisible { withAnimation(motion) { controlsVisible = true } } })
-                .padding(insets)
+                // Full screen without the keyboard (text scrolls under the
+                // status bar); with it, the editor ends at the keyboard.
+                .padding(.leading, insets.leading).padding(.trailing, insets.trailing)
+                .padding(.bottom, keyboardUp ? insets.bottom : 0)
+                .opacity(oldOpacity)
                 .accessibilityAction(named: "Start new note", filePage)
 
-            if text.isEmpty {
+            // One placeholder for both the filing transition and the blank
+            // page, so the hand-off to the new editor never crossfades.
+            if text.isEmpty || filing {
                 VStack {
                     HStack { Text("Start typing…").font(.body).foregroundStyle(.secondary); Spacer() }
                     Spacer()
-                }.padding(.leading, 20).padding(.top, 56).padding(insets).allowsHitTesting(false).accessibilityHidden(true)
+                }.padding(.leading, 20).padding(.top, 56).padding(insets)
+                .opacity(filing ? freshOpacity : 1)
+                .allowsHitTesting(false).accessibilityHidden(true)
             }
-            GeometryReader { frame in
-                let revealed = min(92, pull * 0.8) + min(insets.bottom, pull * 0.4)
-                VStack(spacing: 5) {
-                    Image(systemName: "arrow.up").font(.body)
-                    Text(ready ? "Release for a new note" : "Pull for a new note").font(.footnote)
+            // React Native capture feedback: the text stays put while a
+            // background gradient rises over its last lines with the hint.
+            let reveal = min(1, max(0, (pull - 52) / 20))
+            let paper = Color(uiColor: .systemBackground)
+            ZStack(alignment: .bottom) {
+                LinearGradient(stops: [.init(color: paper.opacity(0), location: 0),
+                                       .init(color: paper.opacity(0.88), location: 0.37),
+                                       .init(color: paper, location: 0.65)],
+                               startPoint: .top, endPoint: .bottom)
+                    .frame(height: 164)
+                    .opacity(reveal * stripOpacity)
+                VStack(spacing: 7) {
+                    Text("↑").font(.system(size: 26, weight: .light))
+                    Text(ready || filing ? "Release to start a new note" : "Pull to start a new note")
+                        .font(.system(size: 12))
+                        .padding(.horizontal, 16)
+                        .multilineTextAlignment(.center)
                 }
-                .foregroundStyle(ready ? .primary : .secondary)
-                .padding(.top, 12)
-                .opacity(filing ? 0 : min(1, max(0, (pull - 40) / 32)))
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-                .background(Color(uiColor: .systemBackground))
-                .shadow(color: .black.opacity(revealed > 0 ? 0.12 : 0), radius: 8, y: -2)
-                .offset(y: filing ? 0 : frame.size.height - revealed)
+                .foregroundStyle(ready || filing ? .primary : .secondary)
+                .frame(maxWidth: .infinity, minHeight: 68)
+                .padding(.bottom, 20 + (keyboardUp ? 0 : insets.bottom))
+                .opacity(reveal * hintOpacity)
             }
-            .clipped().allowsHitTesting(false).accessibilityHidden(true)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+            .padding(.bottom, keyboardUp ? insets.bottom : 0)
+            .allowsHitTesting(false).accessibilityHidden(true)
         }
         .overlay(alignment: .topLeading) {
-            if !filing && pull < 52 && (controlsVisible || voiceOver) {
-                iconButton("Open menu", "line.3.horizontal", size: 38) { menuOpen = true }
+            // While filing, the icons belong to the incoming blank page and
+            // fade in with its placeholder, so the last frame matches it.
+            if filing || (pull < 52 && (controlsVisible || voiceOver)) {
+                iconButton("Open menu", "line.3.horizontal", size: 38) { setMenu(true) }
                     .padding(.leading, insets.leading + 20).padding(.top, insets.top + 8)
                     .disabled(working || !editable)
+                    .opacity(filing ? freshOpacity : 1)
             }
         }
         .overlay(alignment: .bottomTrailing) {
-            if !filing && pull < 52 && (microphone.recording || ((controlsVisible || voiceOver) && (attached || recordedPage == pageID || text.allSatisfy(\.isWhitespace)))) {
+            if filing || (pull < 52 && (microphone.recording || ((controlsVisible || voiceOver) && (attached || recordedPage == pageID || text.allSatisfy(\.isWhitespace))))) {
                 RecordingControl(microphone: microphone, action: mic)
                     .padding(.trailing, insets.trailing + 32).padding(.bottom, insets.bottom + 36)
                     .disabled(working || !editable)
+                    .opacity(filing ? freshOpacity : 1)
             }
         }
     }
@@ -176,18 +221,38 @@ public struct PaperWorkspace<MenuRows: View>: View {
     private func filePage() {
         guard editable, !working, !filing, !menuOpen, drag == 0 else { return }
         filedPage = pageID
-        // Continue the sheet from the finger's release position. Replace the
-        // editor only once the incoming paper covers it and the save succeeds.
-        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.24), completionCriteria: .logicallyComplete) {
-            filing = true
-        } completion: {
-            Task { @MainActor in
-                let saved = await newPage()
-                if !saved { filedPage = nil }
-                withAnimation(saved || reduceMotion ? nil : .easeOut(duration: 0.2)) {
-                    filing = false
-                    pull = 0
-                    ready = false
+        filing = true
+        // React Native's "pause" transition (capture-motion.ts, 818 ms): the
+        // page stays put, the release hint fades, the old text dissolves, a
+        // beat of blank paper, then the fresh placeholder appears. The editor
+        // is replaced only after the save succeeds.
+        if reduceMotion {
+            oldOpacity = 0; hintOpacity = 0; stripOpacity = 0; freshOpacity = 1
+        } else {
+            withAnimation(.linear(duration: 0.179)) { hintOpacity = 0 }
+            withAnimation(.linear(duration: 0.303).delay(0.078)) { oldOpacity = 0 }
+            withAnimation(.linear(duration: 0.078).delay(0.370)) { stripOpacity = 0 }
+            withAnimation(.linear(duration: 0.314).delay(0.459)) { freshOpacity = 1 }
+        }
+        Task { @MainActor in
+            if !reduceMotion { try? await Task.sleep(for: .milliseconds(818)) }
+            let saved = await newPage()
+            if saved {
+                // One still update: the blank page and its icons are already
+                // fully visible, so nothing may fade or blink at the hand-off.
+                var still = Transaction()
+                still.disablesAnimations = true
+                withTransaction(still) {
+                    filing = false; controlsVisible = true
+                    oldOpacity = 1; freshOpacity = 0; hintOpacity = 1; stripOpacity = 1
+                    pull = 0; ready = false
+                }
+            } else {
+                // Keep the intact draft; bring it back where it was.
+                filedPage = nil
+                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.22)) {
+                    oldOpacity = 1; freshOpacity = 0; hintOpacity = 1; stripOpacity = 1
+                    filing = false; pull = 0; ready = false
                 }
             }
         }
@@ -209,7 +274,7 @@ public struct PaperWorkspace<MenuRows: View>: View {
             HStack {
                 Text("Menu").font(.title2.weight(.semibold))
                 Spacer()
-                iconButton("Return to note", "xmark", size: 38) { menuOpen = false }
+                iconButton("Return to note", "xmark", size: 38) { setMenu(false) }
             }.padding(.bottom, 22)
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {

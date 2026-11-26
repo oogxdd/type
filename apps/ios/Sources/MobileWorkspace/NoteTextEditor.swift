@@ -11,6 +11,8 @@ struct NoteTextEditor: UIViewRepresentable {
     var filedPage: UUID?
     var pullChanged: (CGFloat, Bool) -> Void
     var seal: () -> Void
+    /// Status bar / home indicator space the text should start and end clear of.
+    var chrome: UIEdgeInsets = .zero
     var tapped: () -> Void = {}
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
@@ -23,7 +25,8 @@ struct NoteTextEditor: UIViewRepresentable {
         view.font = font
         view.typingAttributes[.paragraphStyle] = paragraph
         view.adjustsFontForContentSizeCategory = true
-        view.textContainerInset = UIEdgeInsets(top: 56, left: 20, bottom: 88, right: 20)
+        view.contentInsetAdjustmentBehavior = .never
+        view.textContainerInset = textInsets
         view.textContainer.lineFragmentPadding = 0
         view.keyboardDismissMode = .interactive
         view.showsVerticalScrollIndicator = false
@@ -39,7 +42,12 @@ struct NoteTextEditor: UIViewRepresentable {
         view.addGestureRecognizer(tap)
         return view
     }
+    private var textInsets: UIEdgeInsets {
+        UIEdgeInsets(top: 56 + chrome.top, left: 20, bottom: 88 + chrome.bottom, right: 20)
+    }
+
     func updateUIView(_ view: UITextView, context: Context) {
+        if view.textContainerInset != textInsets { view.textContainerInset = textInsets }
         let previousPage = context.coordinator.editor.pageID
         context.coordinator.editor = self
         if previousPage != pageID {
