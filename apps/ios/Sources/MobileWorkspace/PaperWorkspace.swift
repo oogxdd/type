@@ -21,7 +21,10 @@ public struct PaperWorkspace<MenuRows: View>: View {
     @State private var recordedPage: UUID?
     // "Pause" fresh-note transition (React Native's second option).
     @State private var oldOpacity = 1.0
-    @State private var freshOpacity = 0.0
+    /// The blank page's placeholder (and Record, when it was hidden) fade in
+    /// on this; it may keep fading after the editor has been handed over.
+    @State private var freshOpacity = 1.0
+    @State private var recordFades = false
     @State private var hintOpacity = 1.0
     @State private var stripOpacity = 1.0
     @State private var controlsVisible = true
@@ -177,7 +180,7 @@ public struct PaperWorkspace<MenuRows: View>: View {
                     HStack { Text("Start typing…").font(.body).foregroundStyle(.secondary); Spacer() }
                     Spacer()
                 }.padding(.leading, 20).padding(.top, 56).padding(insets)
-                .opacity(filing ? freshOpacity : 1)
+                .opacity(freshOpacity)
                 .allowsHitTesting(false).accessibilityHidden(true)
             }
             // React Native capture feedback: the text stays put while a
@@ -223,7 +226,7 @@ public struct PaperWorkspace<MenuRows: View>: View {
                 RecordingControl(microphone: microphone, action: mic)
                     .padding(.trailing, insets.trailing + 32).padding(.bottom, insets.bottom + 36)
                     .disabled(working || !editable || filing)
-                    .opacity(filing && !onPage ? freshOpacity : 1)
+                    .opacity(recordFades ? freshOpacity : 1)
             }
         }
     }
@@ -231,11 +234,16 @@ public struct PaperWorkspace<MenuRows: View>: View {
     private func filePage() {
         guard editable, !working, !filing, !menuOpen, drag == 0 else { return }
         filedPage = pageID
-        filing = true
+        recordFades = !(microphone.recording || ((controlsVisible || voiceOver)
+            && (attached || recordedPage == pageID || text.allSatisfy(\.isWhitespace))))
+        var still = Transaction()
+        still.disablesAnimations = true
+        withTransaction(still) { filing = true; freshOpacity = 0 }
         // React Native's "pause" transition (capture-motion.ts, 818 ms): the
         // page stays put, the release hint fades, the old text dissolves, a
         // beat of blank paper, then the fresh placeholder appears. The editor
-        // is replaced only after the save succeeds.
+        // is replaced (and focused) as soon as the old text is fully covered
+        // and the save succeeds; the placeholder finishes fading over it.
         if reduceMotion {
             oldOpacity = 0; hintOpacity = 0; stripOpacity = 0; freshOpacity = 1
         } else {
@@ -245,23 +253,21 @@ public struct PaperWorkspace<MenuRows: View>: View {
             withAnimation(.linear(duration: 0.314).delay(0.459)) { freshOpacity = 1 }
         }
         Task { @MainActor in
-            if !reduceMotion { try? await Task.sleep(for: .milliseconds(818)) }
+            if !reduceMotion { try? await Task.sleep(for: .milliseconds(381)) }
             let saved = await newPage()
             if saved {
-                // One still update: the blank page and its icons are already
-                // fully visible, so nothing may fade or blink at the hand-off.
-                var still = Transaction()
-                still.disablesAnimations = true
+                // A still update: the new page is blank under the cover, and
+                // the placeholder keeps its in-flight fade.
                 withTransaction(still) {
                     filing = false
-                    oldOpacity = 1; freshOpacity = 0; hintOpacity = 1; stripOpacity = 1
+                    oldOpacity = 1; hintOpacity = 1; stripOpacity = 1
                     pull = 0; ready = false
                 }
             } else {
                 // Keep the intact draft; bring it back where it was.
                 filedPage = nil
                 withAnimation(reduceMotion ? nil : .easeOut(duration: 0.22)) {
-                    oldOpacity = 1; freshOpacity = 0; hintOpacity = 1; stripOpacity = 1
+                    oldOpacity = 1; freshOpacity = 1; hintOpacity = 1; stripOpacity = 1
                     filing = false; pull = 0; ready = false
                 }
             }
