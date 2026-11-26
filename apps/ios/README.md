@@ -9,7 +9,8 @@ for now). The menu lists the notes on this phone (**Stream**, newest first;
 tap one to open it) and, for now, sample **Folders**; only the list scrolls.
 The filter button next to Close narrows the notes like the desktop's filter
 (Active, All, Reviewed, Unreviewed, Archived, Reflections). In Folders, the
-chevron expands a folder in place and the row opens it on its own page
+row opens a folder on its own page and the chevron at the right edge expands
+it in place (two separate targets)
 (subfolders, then notes), pushed from the right; Archive is pinned below.
 **Settings** slides in from the right, like a native stack. **Settings → Appearance**
 picks a theme (System, Light, Paper, Sepia, Slate, Black) or custom background
@@ -28,8 +29,8 @@ for Stream and folders.
 
 Recording works like Voice Memos: the red button turns into Stop, with a live
 level meter and timer. Tapping Record again after stopping starts a new take.
-TypeCapture files the page that holds the previous take (with its text) and
-records on the next page. Type imports the previous take first, then records.
+In TypeCapture, Stop files the page with its take and text, and a blank page
+replaces it at once, without the page transition. Type imports the previous take first, then records.
 
 ## Pair and sync
 

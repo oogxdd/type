@@ -118,8 +118,8 @@ struct FolderLabel: View {
     }
 }
 
-/// The menu's Folders tab: the folder tree. The chevron expands a folder in
-/// place; the rest of the row opens it on its own page. Notes at the root
+/// The menu's Folders tab: the folder tree. The row opens a folder on its own
+/// page; the chevron at the right edge expands it in place. Notes at the root
 /// follow the folders, and Archive is pinned at the bottom, as on the desktop.
 struct FolderTree: View {
     let root: LibraryFolder
@@ -138,7 +138,7 @@ struct FolderTree: View {
             if let archive {
                 NavigationLink(value: FolderRoute(path: archive.path)) {
                     FolderLabel(folder: archive, filter: filter, icon: "archivebox")
-                        .padding(.leading, 28)
+                        .padding(.trailing, 44)
                 }
                 .buttonStyle(.plain)
                 .padding(.top, 12)
@@ -149,26 +149,30 @@ struct FolderTree: View {
     private func rows(_ folder: LibraryFolder, depth: Int) -> AnyView {
         let open = expanded.contains(folder.path)
         return AnyView(VStack(alignment: .leading, spacing: 0) {
+            // Open on the left, where the name is; expand on the far right,
+            // its own 44 pt target, so the two never share a thumb.
             HStack(spacing: 0) {
-                Button {
-                    withAnimation(.easeInOut(duration: 0.2)) {
-                        if open { expanded.remove(folder.path) } else { expanded.insert(folder.path) }
-                    }
-                } label: {
-                    Image(systemName: "chevron.right")
-                        .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-                        .rotationEffect(.degrees(open ? 90 : 0))
-                        .frame(width: 28, height: 44)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .opacity(folder.folders.isEmpty ? 0 : 1)
-                .disabled(folder.folders.isEmpty)
-                .accessibilityLabel(open ? "Collapse \(folder.name)" : "Expand \(folder.name)")
                 NavigationLink(value: FolderRoute(path: folder.path)) {
                     FolderLabel(folder: folder, filter: filter, icon: open && !folder.folders.isEmpty ? "folder.fill" : "folder")
                 }
                 .buttonStyle(.plain)
+                if folder.folders.isEmpty {
+                    Color.clear.frame(width: 44, height: 44)
+                } else {
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.2)) {
+                            if open { expanded.remove(folder.path) } else { expanded.insert(folder.path) }
+                        }
+                    } label: {
+                        Image(systemName: "chevron.right")
+                            .font(.footnote.weight(.semibold)).foregroundStyle(.secondary)
+                            .rotationEffect(.degrees(open ? 90 : 0))
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(open ? "Collapse \(folder.name)" : "Expand \(folder.name)")
+                }
             }
             .padding(.leading, CGFloat(depth) * 18)
             if open {

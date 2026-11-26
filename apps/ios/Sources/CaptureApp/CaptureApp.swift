@@ -93,7 +93,10 @@ private struct CaptureScreen: View {
 
     private func microphoneTapped() {
         if microphone.recording {
-            microphone.stop()
+            let stopping = microphone.stop()
+            // The page is about to be filed: no player while the file closes.
+            hasAudio = false
+            Task { await stopping?.value; fileStoppedTake() }
             return
         }
         guard !busy else { return }
@@ -110,6 +113,18 @@ private struct CaptureScreen: View {
                     return box.recordingURL
                 }
             } catch { self.error = error.localizedDescription }
+        }
+    }
+
+    /// Stop files the page with its take (and any text) and the blank next
+    /// page replaces it at once, without the filing transition, like React
+    /// Native, where every recording became its own note. Background and
+    /// interruption stops leave the page as it was.
+    private func fileStoppedTake() {
+        guard !busy, box.hasRecording else { hasAudio = box.hasRecording; return }
+        do { try sealClosedPage() } catch {
+            hasAudio = box.hasRecording
+            self.error = error.localizedDescription
         }
     }
 
