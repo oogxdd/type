@@ -39,6 +39,7 @@ public struct PaperWorkspace<MenuRows: View>: View {
     /// survive closing the menu.
     @State private var folderPath: [FolderRoute] = []
     @State private var expandedFolders: Set<String> = ["Projects"]
+    @State private var swipeGate = SwipeGate()
     let rows: MenuRows
 
     /// Which panel lies under the paper: the menu (swipe right) or sync (swipe left).
@@ -167,7 +168,9 @@ public struct PaperWorkspace<MenuRows: View>: View {
                 .navigationDestination(isPresented: $preferences) { SettingsView() }
                 .navigationDestination(for: FolderRoute.self) { route in
                     if let folder = SampleLibrary.find(route.path) {
-                        FolderPage(folder: folder, filter: $filter, open: openSample)
+                        FolderPage(folder: folder, filter: $filter, expanded: $expandedFolders,
+                                   background: theme.background, push: { folderPath.append($0) }, open: openSample)
+                            .tint(.primary)
                     }
                 }
         }
@@ -195,7 +198,8 @@ public struct PaperWorkspace<MenuRows: View>: View {
                         .frame(width: width)
                         .offset(x: (offset - width) * 0.25)
                         .opacity(showing == .menu ? 1 : 0)
-                        .allowsHitTesting(menuOpen)
+                        // A swipe in progress lets go of the row it started on.
+                        .allowsHitTesting(menuOpen && drag == 0)
                         .accessibilityElement(children: .contain)
                         .accessibilityHidden(!menuOpen)
                     syncPanel
@@ -271,10 +275,13 @@ public struct PaperWorkspace<MenuRows: View>: View {
                 .clipped()
                 .contentShape(Rectangle())
                 .gesture(MenuPan(right: !menuOpen, left: !syncOpen && !actionsOpen, enabled: editable && !working && !turning, moved: { dx, direction in
+                    swipeGate.swiping = true
                     // From the paper, the first direction picks the panel.
                     if !panelOpen { side = direction > 0 ? .menu : viewing ? .actions : .sync }
                     drag = dx
                 }) { dx, speed, ended in
+                    swipeGate.swiping = false
+                    swipeGate.endedAt = CACurrentMediaTime()
                     withAnimation(motion) {
                         if ended {
                             let flick: CGFloat = speed > 500 ? 1 : speed < -500 ? -1 : 0
@@ -298,6 +305,7 @@ public struct PaperWorkspace<MenuRows: View>: View {
         }
         // The theme's paper is behind every panel too.
         .background(theme.background.ignoresSafeArea())
+        .environment(\.swipeGate, swipeGate)
         .preferredColorScheme(theme.scheme)
         .tint(.primary)
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in keyboardUp = true }
@@ -682,7 +690,8 @@ public struct PaperWorkspace<MenuRows: View>: View {
                     case .stream: StreamList(notes: menuNotes, filter: filter, open: openFromMenu)
                     case .folders:
                         FolderTree(root: SampleLibrary.root, archive: SampleLibrary.archive,
-                                   filter: filter, expanded: $expandedFolders, open: openSample)
+                                   filter: filter, expanded: $expandedFolders,
+                                   push: { folderPath.append($0) }, open: openSample)
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)

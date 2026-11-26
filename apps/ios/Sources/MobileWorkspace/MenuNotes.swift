@@ -37,6 +37,20 @@ enum MenuTab: String, CaseIterable, Identifiable {
     var title: String { self == .stream ? "Stream" : "Folders" }
 }
 
+/// A menu swipe and the row under the finger see the same touch; the row's
+/// tap must not open a note when the touch was a swipe (React Native's
+/// `pressWasSwipe`). Taps count again a moment after the swipe ends.
+@MainActor final class SwipeGate {
+    nonisolated init() {}
+    var swiping = false
+    var endedAt: TimeInterval = 0
+    var allowsPress: Bool { !swiping && CACurrentMediaTime() - endedAt > 0.3 }
+}
+
+extension EnvironmentValues {
+    @Entry var swipeGate = SwipeGate()
+}
+
 /// The desktop's note filter (`navigation::Filter`), with the same meanings.
 /// It narrows Stream and the notes inside folders; folders always show.
 enum NoteFilter: String, CaseIterable, Identifiable {
@@ -111,12 +125,13 @@ struct FilterMenu: View {
                 .overlay(Capsule().strokeBorder(.primary.opacity(0.12), lineWidth: 0.5))
                 .frame(height: 44)
                 .contentShape(Rectangle())
+                // Only the new title swaps in place, without morphing; the
+                // button still slides with the menu.
+                .animation(nil, value: filter)
             } else {
                 Label(filter.title, systemImage: "line.3.horizontal.decrease").labelStyle(.titleAndIcon)
             }
         }
-        // The new title swaps in place, without the label morphing.
-        .transaction { $0.animation = nil }
         .accessibilityLabel("Filter")
         .accessibilityValue(filter.title)
     }
@@ -127,6 +142,7 @@ struct StreamList: View {
     let notes: [NoteListItem]
     let filter: NoteFilter
     let open: (NoteListItem) -> Void
+    @Environment(\.swipeGate) private var gate
 
     var body: some View {
         let shown = notes.filter(filter.matches)
@@ -137,7 +153,7 @@ struct StreamList: View {
         } else {
             LazyVStack(alignment: .leading, spacing: 0) {
                 ForEach(shown) { note in
-                    Button { open(note) } label: { NoteRow(note: note) }
+                    Button { if gate.allowsPress { open(note) } } label: { NoteRow(note: note) }
                         .buttonStyle(.plain)
                     Divider()
                 }

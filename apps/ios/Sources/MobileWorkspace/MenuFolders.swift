@@ -126,17 +126,19 @@ struct FolderTree: View {
     let archive: LibraryFolder?
     let filter: NoteFilter
     @Binding var expanded: Set<String>
+    let push: (FolderRoute) -> Void
     let open: (NoteListItem) -> Void
+    @Environment(\.swipeGate) private var gate
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             ForEach(root.folders) { rows($0, depth: 0) }
             ForEach(root.notes.filter(filter.matches)) { note in
-                Button { open(note) } label: { NoteRow(note: note) }.buttonStyle(.plain)
+                Button { if gate.allowsPress { open(note) } } label: { NoteRow(note: note) }.buttonStyle(.plain)
                 Divider()
             }
             if let archive {
-                NavigationLink(value: FolderRoute(path: archive.path)) {
+                Button { if gate.allowsPress { push(FolderRoute(path: archive.path)) } } label: {
                     FolderLabel(folder: archive, filter: filter, icon: "archivebox")
                         .padding(.trailing, 44)
                 }
@@ -152,7 +154,7 @@ struct FolderTree: View {
             // Open on the left, where the name is; expand on the far right,
             // its own 44 pt target, so the two never share a thumb.
             HStack(spacing: 0) {
-                NavigationLink(value: FolderRoute(path: folder.path)) {
+                Button { if gate.allowsPress { push(FolderRoute(path: folder.path)) } } label: {
                     FolderLabel(folder: folder, filter: filter, icon: open && !folder.folders.isEmpty ? "folder.fill" : "folder")
                 }
                 .buttonStyle(.plain)
@@ -160,6 +162,7 @@ struct FolderTree: View {
                     Color.clear.frame(width: 44, height: 44)
                 } else {
                     Button {
+                        guard gate.allowsPress else { return }
                         withAnimation(.easeInOut(duration: 0.2)) {
                             if open { expanded.remove(folder.path) } else { expanded.insert(folder.path) }
                         }
@@ -182,32 +185,33 @@ struct FolderTree: View {
     }
 }
 
-/// One folder on its own page, pushed from the right: its subfolders, then
-/// its notes. A subfolder pushes the next page; swipe back to go up.
+/// One folder on its own page, pushed from the right. It looks like the
+/// menu's lists: the same paper, margins and rows, and its subfolders form
+/// the same tree (row opens, right chevron expands). Swipe back to go up.
 struct FolderPage: View {
     let folder: LibraryFolder
     @Binding var filter: NoteFilter
+    @Binding var expanded: Set<String>
+    let background: Color
+    let push: (FolderRoute) -> Void
     let open: (NoteListItem) -> Void
 
     var body: some View {
-        let notes = folder.notes.filter(filter.matches)
-        List {
-            ForEach(folder.folders) { child in
-                NavigationLink(value: FolderRoute(path: child.path)) {
-                    FolderLabel(folder: child, filter: filter)
+        ScrollView {
+            VStack(alignment: .leading, spacing: 0) {
+                if folder.folders.isEmpty && !folder.notes.contains(where: filter.matches) {
+                    Text(folder.notes.isEmpty ? "Empty folder." : "\(filter.empty) here.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, minHeight: 96)
+                } else {
+                    FolderTree(root: folder, archive: nil, filter: filter, expanded: $expanded, push: push, open: open)
                 }
             }
-            ForEach(notes) { note in
-                Button { open(note) } label: { NoteRow(note: note) }.buttonStyle(.plain)
-            }
-            if folder.folders.isEmpty && notes.isEmpty {
-                Text(folder.notes.isEmpty ? "Empty folder." : "\(filter.empty) here.")
-                    .font(.footnote).foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, minHeight: 96)
-                    .listRowSeparator(.hidden)
-            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 24)
+            .padding(.bottom, 8)
         }
-        .listStyle(.plain)
+        .background(background.ignoresSafeArea())
         .navigationTitle(folder.name)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {

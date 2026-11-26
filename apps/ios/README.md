@@ -10,8 +10,9 @@ tap one to open it) and, for now, sample **Folders**; only the list scrolls.
 The filter button next to Close narrows the notes like the desktop's filter
 (Active, All, Reviewed, Unreviewed, Archived, Reflections). In Folders, the
 row opens a folder on its own page and the chevron at the right edge expands
-it in place (two separate targets)
-(subfolders, then notes), pushed from the right; Archive is pinned below.
+it in place (two separate targets). A folder page looks like the menu and
+shows the same tree for its subfolders, then its notes; it is pushed from
+the right. Archive is pinned below the tree.
 **Settings** slides in from the right, like a native stack. **Settings → Appearance**
 picks a theme (System, Light, Paper, Sepia, Slate, Black) or custom background
 and text colors, the note font (including the bundled Intel One Mono, SIL OFL
