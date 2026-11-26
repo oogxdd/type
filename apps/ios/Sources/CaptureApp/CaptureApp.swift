@@ -98,7 +98,9 @@ private struct CaptureScreen: View {
                 try await microphone.start {
                     // A finished take files its page (with the text typed so
                     // far); the new take starts on the next blank page.
-                    if box.hasRecording { try sealClosedPage() } else { try box.save(text) }
+                    // Saving also recreates the draft folder that sealing moved.
+                    if box.hasRecording { try sealClosedPage(); try box.save(box.current.body) }
+                    else { try box.save(text) }
                     return box.recordingURL
                 }
             } catch { self.error = error.localizedDescription }
