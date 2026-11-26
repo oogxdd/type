@@ -60,6 +60,8 @@ public struct PaperWorkspace<MenuRows: View>: View {
     /// Experiment: the note's left edge moves with quick actions.
     @AppStorage(NoteActionsStyle.shiftKey) private var actionsShift = true
     @AppStorage(NoteActionsWidth.storageKey) private var actionsWidthChoice = NoteActionsWidth.standard
+    /// Experiment: the actions share the whole screen height, safe areas included.
+    @AppStorage("noteActionsFullHeight") private var actionsFullHeight = false
     @State private var hintOpacity = 1.0
     @State private var stripOpacity = 1.0
     @State private var controlsVisible = true
@@ -632,7 +634,7 @@ public struct PaperWorkspace<MenuRows: View>: View {
                     // Experiments, compared without leaving the menu. Every
                     // default is the owner's current pick (2026-11-26): Mic,
                     // Medium, Seq. fast, Pull gauge on, Overlay flat, Note
-                    // shifts left on, Standard width, Label.
+                    // shifts left on, Actions full height off, Standard width, Label.
                     HStack {
                         Label("Record button", systemImage: "mic")
                         Spacer()
@@ -672,6 +674,8 @@ public struct PaperWorkspace<MenuRows: View>: View {
                     }
                     .frame(minHeight: 48)
                     Toggle(isOn: $actionsShift) { Label("Note shifts left", systemImage: "arrow.left.to.line") }
+                        .frame(minHeight: 48)
+                    Toggle(isOn: $actionsFullHeight) { Label("Actions full height", systemImage: "arrow.up.and.down") }
                         .frame(minHeight: 48)
                     HStack {
                         Label("Actions width", systemImage: "arrow.left.and.right")
@@ -742,7 +746,11 @@ public struct PaperWorkspace<MenuRows: View>: View {
                         Text(title).font(.system(size: 12, weight: .medium))
                     }
                     .foregroundStyle(destructive ? Color(uiColor: .systemRed) : .primary)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    // Full height: every action sits the same distance below
+                    // its divider, so Publish lines up with the top of the
+                    // menu button (8 pt padding + 3 pt inside its 44 pt frame).
+                    .padding(.top, actionsFullHeight ? insets.top + 11 : 0)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: actionsFullHeight ? .top : .center)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -752,7 +760,8 @@ public struct PaperWorkspace<MenuRows: View>: View {
         }
         .frame(width: width)
         .frame(maxHeight: .infinity)
-        .padding(.top, insets.top).padding(.bottom, insets.bottom)
+        .padding(.top, actionsFullHeight ? 0 : insets.top)
+        .padding(.bottom, actionsFullHeight ? 0 : insets.bottom)
         .padding(.trailing, insets.trailing)
     }
 
