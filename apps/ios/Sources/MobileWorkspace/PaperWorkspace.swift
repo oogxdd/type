@@ -29,7 +29,7 @@ public struct PaperWorkspace<MenuRows: View>: View {
     @AppStorage(RecordButtonStyle.storageKey) private var recordButtonStyle = RecordButtonStyle.mic
     @AppStorage(SavedFeedback.storageKey) private var savedFeedback = SavedFeedback.label
     @AppStorage(MicIconSize.storageKey) private var micIconSize = MicIconSize.medium
-    @AppStorage(StopTransition.storageKey) private var stopTransition = StopTransition.sequential
+    @AppStorage(StopTransition.storageKey) private var stopTransition = StopTransition.sequentialFast
     @State private var hintOpacity = 1.0
     @State private var stripOpacity = 1.0
     @State private var controlsVisible = true

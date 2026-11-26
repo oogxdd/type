@@ -31,8 +31,9 @@ enum MicIconSize: String, CaseIterable, Identifiable {
 enum StopTransition: String, CaseIterable, Identifiable {
     /// The reverse of start: the square shrinks while the mic fades in.
     case mirror
-    /// The square shrinks first; the mic fades in just after.
-    case sequential
+    /// The square shrinks first; the mic fades in after a beat.
+    /// Beat / fade: 0.16 / 0.18 s, 0.13 / 0.165 s (medium), 0.10 / 0.15 s (fast).
+    case sequential, sequentialMedium, sequentialFast
     /// The mic grows in from slightly smaller while the square shrinks.
     case grow
     /// Nothing changes size: the square fades out as the mic fades in.
@@ -43,26 +44,48 @@ enum StopTransition: String, CaseIterable, Identifiable {
         switch self {
         case .mirror: "Mirror"
         case .sequential: "Sequential"
+        case .sequentialMedium: "Seq. medium"
+        case .sequentialFast: "Seq. fast"
         case .grow: "Grow"
         case .crossfade: "Crossfade"
         }
     }
 
-    /// Insertion of the mic glyph after Stop; removal at start stays a fade.
-    var micTransition: AnyTransition {
+    /// When, after Stop, the mic (and "Recording saved") start to appear,
+    /// and how long they take to fade in.
+    var beat: Double {
         switch self {
-        case .mirror, .crossfade:
-            return .opacity
-        case .sequential:
-            return .asymmetric(insertion: .opacity.animation(.easeOut(duration: 0.18).delay(0.16)),
-                               removal: .opacity)
-        case .grow:
-            return .asymmetric(insertion: .scale(scale: 0.6).combined(with: .opacity), removal: .opacity)
+        case .sequential: 0.16
+        case .sequentialMedium: 0.13
+        case .sequentialFast: 0.10
+        case .mirror, .grow, .crossfade: 0
+        }
+    }
+    var fade: Double {
+        switch self {
+        case .sequential: 0.18
+        case .sequentialMedium: 0.165
+        case .sequentialFast: 0.15
+        case .mirror, .grow, .crossfade: 0.2
         }
     }
 
+    /// Insertion of the mic glyph after Stop; removal at start stays a fade.
+    var micTransition: AnyTransition {
+        let appear: AnyTransition
+        switch self {
+        case .mirror, .crossfade:
+            return .opacity
+        case .grow:
+            appear = .scale(scale: 0.6).combined(with: .opacity)
+        case .sequential, .sequentialMedium, .sequentialFast:
+            appear = .opacity.animation(.easeOut(duration: fade).delay(beat))
+        }
+        return .asymmetric(insertion: appear, removal: .opacity)
+    }
+
     /// The stop square grows in at start in every variant; at Stop it
-    /// shrinks away, except Crossfade, where it fades in place.
+    /// shrinks away, or fades in place in Crossfade.
     var squareTransition: AnyTransition {
         .asymmetric(insertion: .scale(scale: 0.01),
                     removal: self == .crossfade ? .opacity : .scale(scale: 0.01))
@@ -89,10 +112,12 @@ struct RecordingControl: View {
     private enum Confirmation { case idle, closing, saved }
     @State private var confirmation = Confirmation.idle
     @State private var confirmationID = 0
+    @State private var stoppedAt: ContinuousClock.Instant?
+    @State private var labelDelay = 0.0
     @AppStorage(RecordButtonStyle.storageKey) private var style = RecordButtonStyle.mic
     @AppStorage(SavedFeedback.storageKey) private var feedback = SavedFeedback.label
     @AppStorage(MicIconSize.storageKey) private var micSize = MicIconSize.medium
-    @AppStorage(StopTransition.storageKey) private var stopTransition = StopTransition.sequential
+    @AppStorage(StopTransition.storageKey) private var stopTransition = StopTransition.sequentialFast
     private let diameter: CGFloat = 62
 
     /// Quieter than `.red` / `.green`, so the control does not shout on the paper.
@@ -137,8 +162,12 @@ struct RecordingControl: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.trailing, max(44, diameter) + 16)
-                    .transition(.opacity)
-                    .accessibilityHidden(true) // Announced separately.
+                // Appears in step with the mic, or as soon as the save lands
+                // if that is later.
+                .transition(.asymmetric(
+                    insertion: .opacity.animation(.easeOut(duration: stopTransition.fade).delay(labelDelay)),
+                    removal: .opacity))
+                .accessibilityHidden(true) // Announced separately.
             }
             Button(action: action) {
                 ZStack {
@@ -177,10 +206,13 @@ struct RecordingControl: View {
         .animation(reduceMotion ? nil : .spring(duration: 0.3, bounce: 0.15), value: confirmation)
         .onChange(of: microphone.recording) { was, now in
             guard was, !now else { return }
+            stoppedAt = .now
             confirmation = .closing
             settle(after: 2) // Give up quietly if the file never closes.
         }
         .onChange(of: microphone.savedTakes) {
+            let elapsed = stoppedAt.map { (ContinuousClock.now - $0) / .seconds(1) } ?? .infinity
+            labelDelay = max(0, stopTransition.beat - elapsed)
             confirmation = .saved
             UINotificationFeedbackGenerator().notificationOccurred(.success)
             AccessibilityNotification.Announcement("Recording saved").post()
