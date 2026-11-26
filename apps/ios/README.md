@@ -3,7 +3,9 @@
 **TypeCapture** and **Type** open on the same native Markdown editor. Tap the
 menu button at the top left or swipe right from anywhere on the page to open the
 full-width menu. Swipe left from the page to open Sync (pairing, Sync now and
-the queue). Swipe back or tap the close button to return to your text. The
+the queue); on a saved note, swiping left instead shifts it about a quarter of
+the screen to reveal quick actions (Publish, Share, Move, Archive, Delete —
+placeholders for now). Swipe back or tap the close button to return to your text. The
 menu and record buttons hide while you type; tap the page to show them again.
 Pull up past the bottom to file a page and start the next one. Pull down past
 the top to open the previous note, and again for the one before it. While

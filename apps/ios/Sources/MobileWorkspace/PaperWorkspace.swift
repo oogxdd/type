@@ -32,9 +32,11 @@ public struct PaperWorkspace<MenuRows: View>: View {
     let rows: MenuRows
 
     /// Which panel lies under the paper: the menu (swipe right) or sync (swipe left).
-    private enum Side { case menu, sync }
+    /// On a saved note, swiping left reveals quick actions instead of sync.
+    private enum Side { case menu, sync, actions }
     @State private var side = Side.menu
     @State private var syncOpen = false
+    @State private var actionsOpen = false
     @State private var browsing = false
     @State private var steppingForward = false
     @State private var pullDown: CGFloat = 0
@@ -117,6 +119,17 @@ public struct PaperWorkspace<MenuRows: View>: View {
         withAnimation(motion) { syncOpen = open }
     }
 
+    private func setActions(_ open: Bool) {
+        if open {
+            side = .actions
+            UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+        }
+        withAnimation(motion) { actionsOpen = open }
+    }
+
+    /// The quick actions strip: about a quarter of the screen.
+    private func actionsWidth(_ width: CGFloat) -> CGFloat { min(112, (width * 0.24).rounded()) }
+
     /// A pull, filing or browsing transition owns the page.
     private var turning: Bool { filing || browsing }
 
@@ -124,11 +137,19 @@ public struct PaperWorkspace<MenuRows: View>: View {
         GeometryReader { safe in
             GeometryReader { canvas in
                 let width = max(1, canvas.size.width)
-                let showing = menuOpen ? Side.menu : syncOpen ? .sync : side
-                let base: CGFloat = menuOpen ? width : syncOpen ? -width : 0
-                // The paper moves right over the menu, or left over sync.
-                let offset = showing == .menu ? min(width, max(0, base + drag)) : min(0, max(-width, base + drag))
-                let panelOpen = menuOpen || syncOpen
+                let strip = actionsWidth(width)
+                let showing = menuOpen ? Side.menu : syncOpen ? .sync : actionsOpen ? .actions : side
+                let base: CGFloat = menuOpen ? width : syncOpen ? -width : actionsOpen ? -strip : 0
+                // The paper moves right over the menu, or left over sync or
+                // (on a saved note) only as far as the quick actions, with
+                // some resistance beyond them.
+                let raw = base + drag
+                let offset: CGFloat = switch showing {
+                case .menu: min(width, max(0, raw))
+                case .sync: min(0, max(-width, raw))
+                case .actions: min(0, raw < -strip ? -strip + (raw + strip) * 0.25 : raw)
+                }
+                let panelOpen = menuOpen || syncOpen || actionsOpen
                 ZStack(alignment: .leading) {
                     menu
                         .padding(safe.safeAreaInsets)
@@ -146,6 +167,12 @@ public struct PaperWorkspace<MenuRows: View>: View {
                         .allowsHitTesting(syncOpen)
                         .accessibilityElement(children: .contain)
                         .accessibilityHidden(!syncOpen)
+                    quickActions(insets: safe.safeAreaInsets, width: strip)
+                        .frame(maxWidth: .infinity, alignment: .trailing)
+                        .opacity(showing == .actions ? 1 : 0)
+                        .allowsHitTesting(actionsOpen)
+                        .accessibilityElement(children: .contain)
+                        .accessibilityHidden(!actionsOpen)
                     // The covered panel is dimmed and brightens as the page
                     // slides away, instead of an edge shadow.
                     Color.black.opacity(0.08 * (1 - abs(offset) / width))
@@ -156,13 +183,21 @@ public struct PaperWorkspace<MenuRows: View>: View {
                         .accessibilityElement(children: .contain)
                         .accessibilityHidden(panelOpen)
                         .background(Color(uiColor: .systemBackground))
+                        .overlay {
+                            // Tapping the shifted note puts it back.
+                            if actionsOpen {
+                                Color.clear.contentShape(Rectangle())
+                                    .onTapGesture { setActions(false) }
+                                    .accessibilityHidden(true)
+                            }
+                        }
                         .offset(x: offset)
                 }
                 .clipped()
                 .contentShape(Rectangle())
-                .gesture(MenuPan(right: !menuOpen, left: !syncOpen, enabled: editable && !working && !turning, moved: { dx, direction in
+                .gesture(MenuPan(right: !menuOpen, left: !syncOpen && !actionsOpen, enabled: editable && !working && !turning, moved: { dx, direction in
                     // From the paper, the first direction picks the panel.
-                    if !panelOpen { side = direction > 0 ? .menu : .sync }
+                    if !panelOpen { side = direction > 0 ? .menu : viewing ? .actions : .sync }
                     drag = dx
                 }) { dx, speed, ended in
                     withAnimation(motion) {
@@ -170,7 +205,9 @@ public struct PaperWorkspace<MenuRows: View>: View {
                             let flick: CGFloat = speed > 500 ? 1 : speed < -500 ? -1 : 0
                             if menuOpen { menuOpen = flick != 0 ? flick > 0 : dx >= -width * 0.3 }
                             else if syncOpen { syncOpen = flick != 0 ? flick < 0 : dx <= width * 0.3 }
+                            else if actionsOpen { actionsOpen = flick != 0 ? flick < 0 : dx <= strip * 0.4 }
                             else if side == .menu { menuOpen = flick != 0 ? flick > 0 : dx >= width * 0.3 }
+                            else if side == .actions { actionsOpen = flick != 0 ? flick < 0 : dx <= -strip * 0.5 }
                             else { syncOpen = flick != 0 ? flick < 0 : dx <= -width * 0.3 }
                         }
                         drag = 0
@@ -178,6 +215,7 @@ public struct PaperWorkspace<MenuRows: View>: View {
                 })
                 .animation(motion, value: menuOpen)
                 .animation(motion, value: syncOpen)
+                .animation(motion, value: actionsOpen)
             }
             // The canvas spans the whole screen. `safe` reports the status
             // bar, home indicator and keyboard once; nothing else insets it.
@@ -208,6 +246,11 @@ public struct PaperWorkspace<MenuRows: View>: View {
             if open { side = .sync }
             panelChanged(open)
         }
+        .onChange(of: actionsOpen) { _, open in
+            if open { side = .actions }
+            panelChanged(open)
+        }
+        .onChange(of: pageID) { if actionsOpen { actionsOpen = false } }
         .onChange(of: invitation != nil && editable && !working && !turning, initial: true) { _, present in
             if present { menuOpen = true; scanOnOpen = false; settings = true }
         }
@@ -245,7 +288,7 @@ public struct PaperWorkspace<MenuRows: View>: View {
             NoteTextEditor(text: Binding(get: { text }, set: { value in
                 text = value
                 if controlsVisible { withAnimation(motion) { controlsVisible = false } }
-            }), pageID: pageID, editable: editable && !working && !menuOpen && !syncOpen && !turning,
+            }), pageID: pageID, editable: editable && !working && !menuOpen && !syncOpen && !actionsOpen && !turning,
                            keepKeyboard: turning, filedPage: filedPage, pullChanged: { value, armed in
                                guard !turning else { return }
                                pull = value; pullLevel = armed
@@ -275,7 +318,9 @@ public struct PaperWorkspace<MenuRows: View>: View {
                 .accessibilityAction(named: "Start new note", filePage)
                 .accessibilityAction(named: "Open previous note") { if hasPrevious { step(forward: false) } }
                 .accessibilityAction(named: "Open next note") { if hasNext { step(forward: true) } }
-                .accessibilityAction(named: "Open sync") { setSync(true) }
+                .accessibilityAction(named: viewing ? "Note actions" : "Open sync") {
+                    if viewing { setActions(true) } else { setSync(true) }
+                }
 
             // One placeholder for both the filing transition and the blank
             // page, so the hand-off to the new editor never crossfades.
@@ -427,7 +472,7 @@ public struct PaperWorkspace<MenuRows: View>: View {
     }
 
     private func filePage() {
-        guard editable, !working, !turning, !menuOpen, !syncOpen, drag == 0 else { return }
+        guard editable, !working, !turning, !menuOpen, !syncOpen, !actionsOpen, drag == 0 else { return }
         filedPage = pageID
         recordFades = !recordOnPage
         var still = Transaction()
@@ -484,7 +529,7 @@ public struct PaperWorkspace<MenuRows: View>: View {
     /// stays as it was.
     private func step(forward: Bool) {
         let open = forward ? (hasNext ? nextPage : nil) : (hasPrevious ? previousPage : nil)
-        guard editable, !working, !turning, !menuOpen, !syncOpen, drag == 0, let open else {
+        guard editable, !working, !turning, !menuOpen, !syncOpen, !actionsOpen, drag == 0, let open else {
             pullDown = 0; readyDown = false; pull = 0; pullLevel = 0
             return
         }
@@ -610,6 +655,43 @@ public struct PaperWorkspace<MenuRows: View>: View {
             }
         }.padding(.horizontal, 24).padding(.top, 8)
         .buttonStyle(.plain).disabled(working || !editable)
+    }
+
+    /// Placeholders for now: each action only gives a light tap. Large
+    /// tiles share the strip's height, Publish on top and Delete at the bottom.
+    private func quickActions(insets: EdgeInsets, width: CGFloat) -> some View {
+        let actions: [(String, String, Bool)] = [
+            ("Publish", "globe", false), ("Share", "square.and.arrow.up", false),
+            ("Move", "folder", false), ("Archive", "archivebox", false),
+            ("Delete", "trash", true),
+        ]
+        return VStack(spacing: 8) {
+            ForEach(actions, id: \.0) { title, symbol, destructive in
+                Button {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                } label: {
+                    VStack(spacing: 8) {
+                        Image(systemName: symbol).font(.system(size: 22))
+                        Text(title).font(.system(size: 12, weight: .medium))
+                    }
+                    .foregroundStyle(destructive ? Color(uiColor: .systemRed) : .primary)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(destructive ? Color(uiColor: .systemRed).opacity(0.12) : Color(uiColor: .secondarySystemBackground),
+                                in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .strokeBorder(.primary.opacity(destructive ? 0 : 0.08), lineWidth: 0.5))
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(title)
+                .accessibilityHint("Not available yet")
+            }
+        }
+        .padding(.horizontal, 8).padding(.vertical, 8)
+        .frame(width: width)
+        .frame(maxHeight: .infinity)
+        .padding(.top, insets.top).padding(.bottom, insets.bottom)
+        .padding(.trailing, insets.trailing)
     }
 
     /// Swipe left from the paper. For now it holds sync; the menu keeps its
