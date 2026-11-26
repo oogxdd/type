@@ -85,7 +85,7 @@ public struct PaperWorkspace<MenuRows: View>: View {
                         .allowsHitTesting(false)
                         .accessibilityHidden(true)
                     paper(insets: safe.safeAreaInsets)
-                        .allowsHitTesting(!menuOpen && !filing)
+                        .allowsHitTesting(!menuOpen) // Not while filing: that would drop the keyboard.
                         .accessibilityElement(children: .contain)
                         .accessibilityHidden(menuOpen)
                         .background(Color(uiColor: .systemBackground))
@@ -113,7 +113,10 @@ public struct PaperWorkspace<MenuRows: View>: View {
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in keyboardUp = true }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in keyboardUp = false }
         .onAppear { configured = connection.configured; desktop = connection.desktopName }
-        .onChange(of: pageID) { controlsVisible = true }
+        .onChange(of: pageID) { old, _ in
+            // Filing keeps whatever the writer had: hidden icons stay hidden.
+            if filedPage != old { controlsVisible = true }
+        }
         .onChange(of: microphone.recording) { _, active in
             if active { recordedPage = pageID }
             controlsVisible = true
@@ -152,13 +155,19 @@ public struct PaperWorkspace<MenuRows: View>: View {
                                pull = value; ready = armed
                            },
                            seal: filePage,
-                           chrome: UIEdgeInsets(top: insets.top, left: 0, bottom: keyboardUp ? 0 : insets.bottom, right: 0),
+                           // With the keyboard up the last line sits 44 pt above it;
+                           // otherwise it clears the record button.
+                           chrome: UIEdgeInsets(top: insets.top, left: 0, bottom: keyboardUp ? 44 : 88 + insets.bottom, right: 0),
                            tapped: { if !controlsVisible { withAnimation(motion) { controlsVisible = true } } })
                 // Full screen without the keyboard (text scrolls under the
                 // status bar); with it, the editor ends at the keyboard.
                 .padding(.leading, insets.leading).padding(.trailing, insets.trailing)
                 .padding(.bottom, keyboardUp ? insets.bottom : 0)
-                .opacity(oldOpacity)
+                // Cover rather than fade the UITextView itself, so it keeps
+                // first responder and the keyboard through the transition.
+                .overlay {
+                    Color(uiColor: .systemBackground).opacity(1 - oldOpacity).allowsHitTesting(false)
+                }
                 .accessibilityAction(named: "Start new note", filePage)
 
             // One placeholder for both the filing transition and the blank
@@ -199,21 +208,22 @@ public struct PaperWorkspace<MenuRows: View>: View {
             .allowsHitTesting(false).accessibilityHidden(true)
         }
         .overlay(alignment: .topLeading) {
-            // While filing, the icons belong to the incoming blank page and
-            // fade in with its placeholder, so the last frame matches it.
-            if filing || (pull < 52 && (controlsVisible || voiceOver)) {
+            // Icons keep their state through pulling and filing.
+            if controlsVisible || voiceOver {
                 iconButton("Open menu", "line.3.horizontal", size: 38) { setMenu(true) }
                     .padding(.leading, insets.leading + 20).padding(.top, insets.top + 8)
-                    .disabled(working || !editable)
-                    .opacity(filing ? freshOpacity : 1)
+                    .disabled(working || !editable || filing)
             }
         }
         .overlay(alignment: .bottomTrailing) {
-            if filing || (pull < 52 && (microphone.recording || ((controlsVisible || voiceOver) && (attached || recordedPage == pageID || text.allSatisfy(\.isWhitespace))))) {
+            let shown = controlsVisible || voiceOver
+            let onPage = microphone.recording || (shown && (attached || recordedPage == pageID || text.allSatisfy(\.isWhitespace)))
+            // The blank page offers Record; it fades in with the placeholder.
+            if onPage || (filing && shown) {
                 RecordingControl(microphone: microphone, action: mic)
                     .padding(.trailing, insets.trailing + 32).padding(.bottom, insets.bottom + 36)
-                    .disabled(working || !editable)
-                    .opacity(filing ? freshOpacity : 1)
+                    .disabled(working || !editable || filing)
+                    .opacity(filing && !onPage ? freshOpacity : 1)
             }
         }
     }
@@ -243,7 +253,7 @@ public struct PaperWorkspace<MenuRows: View>: View {
                 var still = Transaction()
                 still.disablesAnimations = true
                 withTransaction(still) {
-                    filing = false; controlsVisible = true
+                    filing = false
                     oldOpacity = 1; freshOpacity = 0; hintOpacity = 1; stripOpacity = 1
                     pull = 0; ready = false
                 }

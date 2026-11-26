@@ -11,8 +11,8 @@ struct NoteTextEditor: UIViewRepresentable {
     var filedPage: UUID?
     var pullChanged: (CGFloat, Bool) -> Void
     var seal: () -> Void
-    /// Status bar / home indicator space the text should start and end clear of.
-    var chrome: UIEdgeInsets = .zero
+    /// Space above the first line (status bar) and below the last line.
+    var chrome = UIEdgeInsets(top: 0, left: 0, bottom: 88, right: 0)
     var tapped: () -> Void = {}
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
@@ -43,7 +43,7 @@ struct NoteTextEditor: UIViewRepresentable {
         return view
     }
     private var textInsets: UIEdgeInsets {
-        UIEdgeInsets(top: 56 + chrome.top, left: 20, bottom: 88 + chrome.bottom, right: 20)
+        UIEdgeInsets(top: 56 + chrome.top, left: 20, bottom: chrome.bottom, right: 20)
     }
 
     func updateUIView(_ view: UITextView, context: Context) {
@@ -59,12 +59,16 @@ struct NoteTextEditor: UIViewRepresentable {
         } else if view.markedTextRange == nil && view.text != text {
             replaceText(in: view)
         }
-        let acceptsInput = editable || (keepKeyboard && view.isFirstResponder)
+        // Filing and the save after it are briefly non-editable. Keep the
+        // keyboard up (edits are still refused by shouldChangeTextIn).
+        let acceptsInput = editable || (view.isFirstResponder && (keepKeyboard || filedPage != nil))
         if view.isEditable != acceptsInput { view.isEditable = acceptsInput }
         if filedPage == nil { context.coordinator.focusPending = false }
         if editable && context.coordinator.focusPending {
             context.coordinator.focusPending = false
-            view.becomeFirstResponder()
+            // Already focused through filing: re-focusing reloads the input
+            // view and can drop the software keyboard.
+            if !view.isFirstResponder { view.becomeFirstResponder() }
         }
     }
 
