@@ -26,6 +26,9 @@ public struct PaperWorkspace<MenuRows: View>: View {
     @State private var freshOpacity = 1.0
     @State private var recordFades = false
     @AppStorage(FilingTransition.storageKey) private var filingTransition = FilingTransition.quick
+    @AppStorage(RecordButtonStyle.storageKey) private var recordButtonStyle = RecordButtonStyle.redDot
+    @AppStorage(SavedFeedback.storageKey) private var savedFeedback = SavedFeedback.check
+    @AppStorage(MicIconSize.storageKey) private var micIconSize = MicIconSize.large
     @State private var hintOpacity = 1.0
     @State private var stripOpacity = 1.0
     @State private var controlsVisible = true
@@ -321,6 +324,35 @@ public struct PaperWorkspace<MenuRows: View>: View {
                             .strokeBorder(.secondary.opacity(0.3), style: StrokeStyle(lineWidth: 1, dash: [4, 4])))
                         .padding(.top, 8)
                         .accessibilityHidden(true)
+                    Divider().padding(.top, 16)
+                    // Experiment: compare record-button looks without leaving the menu.
+                    HStack {
+                        Label("Record button", systemImage: "mic")
+                        Spacer()
+                        Picker("Record button", selection: $recordButtonStyle) {
+                            ForEach(RecordButtonStyle.allCases) { Text($0.title).tag($0) }
+                        }
+                        .pickerStyle(.menu).labelsHidden()
+                    }
+                    .frame(minHeight: 48)
+                    HStack {
+                        Label("Mic icon size", systemImage: "mic")
+                        Spacer()
+                        Picker("Mic icon size", selection: $micIconSize) {
+                            ForEach(MicIconSize.allCases) { Text($0.title).tag($0) }
+                        }
+                        .pickerStyle(.menu).labelsHidden()
+                    }
+                    .frame(minHeight: 48)
+                    HStack {
+                        Label("Saved feedback", systemImage: "checkmark.circle")
+                        Spacer()
+                        Picker("Saved feedback", selection: $savedFeedback) {
+                            ForEach(SavedFeedback.allCases) { Text($0.title).tag($0) }
+                        }
+                        .pickerStyle(.menu).labelsHidden()
+                    }
+                    .frame(minHeight: 48)
                 }.frame(maxWidth: .infinity, alignment: .leading)
             }
             // Sync and Settings stay pinned to the bottom of the menu.
@@ -345,6 +377,7 @@ public struct PaperWorkspace<MenuRows: View>: View {
                     Text("\(pending) queued").font(.footnote).foregroundStyle(.secondary)
                 }
                 Divider().padding(.top, (status ?? desktop) != nil || (pending ?? 0) > 0 ? 12 : 0)
+                Divider()
                 Button { preferences = true } label: { menuLabel("Settings", icon: "gearshape") }
             }
         }.padding(.horizontal, 24).padding(.top, 8)

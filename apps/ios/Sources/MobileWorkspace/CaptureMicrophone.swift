@@ -36,11 +36,14 @@ private actor RecordingDevice {
         return (recorder.currentTime, recorder.averagePower(forChannel: 0))
     }
 
-    func stop() {
-        guard let recorder else { return }
+    /// True when a recording was closed into a non-empty file.
+    func stop() -> Bool {
+        guard let recorder else { return false }
+        let url = recorder.url
         recorder.stop()
         self.recorder = nil
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        return ((try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0 ?? 0) > 0
     }
 }
 
@@ -49,6 +52,8 @@ private actor RecordingDevice {
     public private(set) var recording = false
     private(set) var elapsed: TimeInterval = 0
     private(set) var levels: [Float] = []
+    /// Increments each time a take is closed into a non-empty file.
+    private(set) var savedTakes = 0
     private let device = RecordingDevice()
     @ObservationIgnored private var sampling: Task<Void, Never>?
     @ObservationIgnored private var finishing: Task<Void, Never>?
@@ -98,7 +103,7 @@ private actor RecordingDevice {
         let previous = finishing
         finishing = Task { [device] in
             await previous?.value
-            await device.stop()
+            if await device.stop() { savedTakes += 1 }
         }
         return finishing
     }
