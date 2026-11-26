@@ -2,10 +2,17 @@
 
 **TypeCapture** and **Type** open on the same native Markdown editor. Tap the
 menu button at the top left or swipe right from anywhere on the page to open the
-full-width menu. Swipe left or tap the close button to return to your text. The
+full-width menu. Swipe left from the page to open Sync (pairing, Sync now and
+the queue). Swipe back or tap the close button to return to your text. The
 menu and record buttons hide while you type; tap the page to show them again.
-Pull up past the bottom to file a page and start the next one. Type also has a
-**Library** row for Stream and folders.
+Pull up past the bottom to file a page and start the next one. Pull down past
+the top to open the previous note, and again for the one before it. While
+browsing back, a short pull up opens the next note and a long pull starts a new
+note. In TypeCapture the list is the phone's queue (pages already sent to the
+desktop are no longer on the phone); in Type it is the note's folder (Stream is
+newest first). A page with a recording shows a player (play/pause, waveform with
+tap to seek, time) next to the record button. Type also has a **Library** row
+for Stream and folders.
 
 Recording works like Voice Memos: the red button turns into Stop, with a live
 level meter and timer. Tapping Record again after stopping starts a new take.

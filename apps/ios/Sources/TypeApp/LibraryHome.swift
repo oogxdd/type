@@ -16,6 +16,8 @@ struct LibraryHome: View {
     @State private var loaded = false
     @State private var microphone = CaptureMicrophone()
     @State private var hasAudio = false
+    /// A saved note opened from the list or by browsing.
+    @State private var browsed = false
     @State private var importing: Task<Void, Error>?
     @State private var message: String?
     @State private var discard = false
@@ -35,7 +37,13 @@ struct LibraryHome: View {
                        },
                        mic: microphoneTapped,
                        sync: { try await syncAction { try await sync.sync() } },
-                       pair: { link in try await syncAction { try await sync.pair(link) } }) {
+                       pair: { link in try await syncAction { try await sync.pair(link) } },
+                       previousPage: { await browse(forward: false) },
+                       hasPrevious: loaded && neighbor(forward: false) != nil,
+                       nextPage: { await browse(forward: true) },
+                       hasNext: loaded && neighbor(forward: true) != nil,
+                       audio: hasAudio ? recordingURL : nil,
+                       viewing: browsed, date: noteDate) {
             Button {
                 perform {
                     try await leavePage()
@@ -67,6 +75,7 @@ struct LibraryHome: View {
         .sheet(isPresented: $library, onDismiss: { if model.draft == nil { startPage() } }) {
             LibraryView(model: model) {
                 pageID = UUID()
+                browsed = model.draft?.path != nil
                 library = false
                 menu = false
             }
@@ -87,6 +96,47 @@ struct LibraryHome: View {
     private func startPage(folder: String = "_system/stream") {
         model.newNote(folder: folder)
         pageID = UUID()
+        browsed = false
+    }
+
+    /// Stream notes are named by their UUIDv7, which starts with the time.
+    private var noteDate: Date? {
+        guard let path = model.draft?.path else { return nil }
+        let hex = ((path as NSString).lastPathComponent).replacingOccurrences(of: "-", with: "").prefix(12)
+        guard hex.count == 12, let ms = UInt64(hex, radix: 16) else { return nil }
+        return Date(timeIntervalSince1970: Double(ms) / 1000)
+    }
+
+    /// The previous note is listed after this one in its folder (Stream is
+    /// newest first), the next one before it. A page that is not listed yet
+    /// (new) goes back to the top of the list and has no next note.
+    private func neighbor(forward: Bool) -> NoteEntry? {
+        guard let draft = model.draft, let notes = model.tree?.find(draft.folder)?.notes else { return nil }
+        guard let path = draft.path, let index = notes.firstIndex(where: { $0.path == path }) else {
+            return forward ? nil : notes.first { $0.path != draft.path }
+        }
+        let target = forward ? index - 1 : index + 1
+        return notes.indices.contains(target) ? notes[target] : nil
+    }
+
+    /// Pull down, or a short pull up while browsing: save and leave this
+    /// page, then open its neighbor.
+    private func browse(forward: Bool) async -> Bool {
+        guard !busy else { return false }
+        busy = true
+        defer { busy = false }
+        do {
+            try await finishAudio().value
+            guard await model.flush() else { throw CaptureFailure.message(model.error ?? "Could not save the current note.") }
+            // Chosen before leaving: an emptied note is deleted on the way out.
+            guard let target = neighbor(forward: forward) else { return false }
+            try await leavePage()
+            await model.open(target)
+            guard model.draft != nil else { startPage(); return false }
+            pageID = UUID()
+            browsed = true
+            return true
+        } catch { message = error.localizedDescription; return false }
     }
 
     private func perform(_ action: @escaping @MainActor () async throws -> Void) {

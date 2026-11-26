@@ -41,6 +41,8 @@ private struct CaptureScreen: View {
     @State private var text: String
     @State private var pageID: UUID
     @State private var pending = 0
+    @State private var hasPrevious = false
+    @State private var hasNext = false
     @State private var microphone = CaptureMicrophone()
     @State private var unreadableAudio = false
     @State private var menuOpen = false
@@ -63,7 +65,10 @@ private struct CaptureScreen: View {
             do { try box.save(value) } catch { self.error = error.localizedDescription }
         }), menuOpen: $menuOpen, invitation: $invitation, pageID: pageID, editable: !busy,
         microphone: microphone, attached: hasAudio, pending: pending, connection: delivery,
-        newPage: filePage, mic: microphoneTapped, sync: sync, pair: { try await delivery.pair($0) }) {
+        newPage: filePage, mic: microphoneTapped, sync: sync, pair: { try await delivery.pair($0) },
+        previousPage: { await browse(forward: false) }, hasPrevious: hasPrevious,
+        nextPage: { await browse(forward: true) }, hasNext: hasNext, audio: hasAudio ? box.recordingURL : nil,
+        viewing: box.current.wasQueued, date: box.current.created) {
             EmptyView()
         }
         .onAppear { refreshCount() }
@@ -108,10 +113,20 @@ private struct CaptureScreen: View {
     }
 
     private func refreshCount() {
-        do { pending = try box.pendingCount() } catch { self.error = error.localizedDescription }
+        do {
+            pending = try box.pendingCount()
+            hasPrevious = try box.hasPrevious()
+            hasNext = try box.hasNext()
+        } catch { self.error = error.localizedDescription }
     }
 
     private func sealClosedPage() throws {
+        try saveCheckingAudio()
+        try box.seal()
+        showCurrent()
+    }
+
+    private func saveCheckingAudio() throws {
         try box.save(text)
         if box.hasRecording {
             guard let audio = try? AVAudioFile(forReading: box.recordingURL), audio.length > 0 else {
@@ -119,11 +134,29 @@ private struct CaptureScreen: View {
                 throw CaptureFailure.message("This recording cannot be read. Your text is still saved.")
             }
         }
-        try box.seal()
+    }
+
+    private func showCurrent() {
         text = box.current.body
         pageID = box.current.id
         hasAudio = box.hasRecording
         refreshCount()
+    }
+
+    /// Pull down (or a short pull up while browsing back): the queued page
+    /// before (after) this one comes back to the editor, and this page is
+    /// queued in its place. Pages already sent are gone.
+    private func browse(forward: Bool) async -> Bool {
+        guard !busy else { return false }
+        busy = true
+        defer { busy = false }
+        await microphone.stop()?.value
+        do {
+            try saveCheckingAudio()
+            let opened = try forward ? box.reopenNext() : box.reopenPrevious()
+            showCurrent()
+            return opened
+        } catch { self.error = error.localizedDescription; return false }
     }
 
     private func filePage() async -> Bool {

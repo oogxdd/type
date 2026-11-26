@@ -2,14 +2,19 @@ import SwiftUI
 import UIKit.UIGestureRecognizerSubclass
 
 /// Decide once, in window coordinates, before the sheet starts moving.
+/// The direction is fixed when the swipe is recognized: +1 rightward (menu),
+/// -1 leftward (sync).
 struct MenuPan: UIGestureRecognizerRepresentable {
-    var open: Bool
+    var right: Bool
+    var left: Bool
     var enabled: Bool
-    var moved: (CGFloat) -> Void
+    var moved: (CGFloat, CGFloat) -> Void
     var released: (CGFloat, CGFloat, Bool) -> Void
 
     final class Pan: UIGestureRecognizer {
-        var open = false
+        var allowsRight = true
+        var allowsLeft = false
+        private(set) var direction: CGFloat = 0
         private var tracking = false
         private var start = CGPoint.zero
         private var previous = CGPoint.zero
@@ -32,6 +37,7 @@ struct MenuPan: UIGestureRecognizerRepresentable {
             previousTime = beganAt
             distance = 0
             speed = 0
+            direction = 0
         }
         override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) {
             guard let touch = touches.first else { return }
@@ -45,8 +51,11 @@ struct MenuPan: UIGestureRecognizerRepresentable {
             if state == .possible {
                 guard touch.timestamp - beganAt < 0.35 else { state = .failed; return }
                 guard max(abs(distance), dy) >= 12 else { return }
-                if (open ? -distance : distance) >= dy * 1.6 && abs(distance) >= 12 { state = .began }
-                else if dy >= abs(distance) * 1.6 || hypot(distance, dy) >= 24 { state = .failed }
+                let horizontal = abs(distance) >= dy * 1.6 && abs(distance) >= 12
+                if horizontal && (distance > 0 ? allowsRight : allowsLeft) {
+                    direction = distance > 0 ? 1 : -1
+                    state = .began
+                } else if horizontal || dy >= abs(distance) * 1.6 || hypot(distance, dy) >= 24 { state = .failed }
             } else if state == .began || state == .changed { state = .changed }
         }
         override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
@@ -72,12 +81,13 @@ struct MenuPan: UIGestureRecognizerRepresentable {
         return pan
     }
     func updateUIGestureRecognizer(_ pan: Pan, context: Context) {
-        pan.open = open
+        pan.allowsRight = right
+        pan.allowsLeft = left
         pan.isEnabled = enabled
     }
     func handleUIGestureRecognizerAction(_ pan: Pan, context: Context) {
         switch pan.state {
-        case .began, .changed: moved(pan.distance)
+        case .began, .changed: moved(pan.distance, pan.direction)
         case .ended, .cancelled: released(pan.distance, pan.speed, pan.state == .ended)
         default: break
         }

@@ -105,6 +105,8 @@ enum SavedFeedback: String, CaseIterable, Identifiable {
 
 struct RecordingControl: View {
     let microphone: CaptureMicrophone
+    /// The page's finished take, played in the meter's slot.
+    var playback: AudioPlayback? = nil
     let action: () -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -168,6 +170,10 @@ struct RecordingControl: View {
                     insertion: .opacity.animation(.easeOut(duration: stopTransition.fade).delay(labelDelay)),
                     removal: .opacity))
                 .accessibilityHidden(true) // Announced separately.
+            } else if let playback, playback.url != nil {
+                AudioPlayerRow(playback: playback)
+                    .padding(.trailing, max(44, diameter) + 16)
+                    .transition(.opacity)
             }
             Button(action: action) {
                 ZStack {

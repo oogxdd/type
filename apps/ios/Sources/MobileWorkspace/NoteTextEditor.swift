@@ -9,11 +9,20 @@ struct NoteTextEditor: UIViewRepresentable {
     var editable: Bool
     var keepKeyboard: Bool
     var filedPage: UUID?
-    var pullChanged: (CGFloat, Bool) -> Void
+    /// Distance past the last line and the reached level: 0, 1 (ready), 2 (far).
+    var pullChanged: (CGFloat, Int) -> Void
     var seal: () -> Void
     /// Space above the first line (status bar) and below the last line.
     var chrome = UIEdgeInsets(top: 0, left: 0, bottom: 88, right: 0)
     var tapped: () -> Void = {}
+    /// Pulling down past the first line opens the previous note, when there is one.
+    var canPullDown = false
+    var pullDownChanged: (CGFloat, Bool) -> Void = { _, _ in }
+    var previous: () -> Void = {}
+    /// Browsing back: a short pull up opens the next note, a far one files
+    /// the page and starts a new note.
+    var canPullFar = false
+    var next: () -> Void = {}
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
     func makeUIView(context: Context) -> UITextView {
@@ -80,8 +89,10 @@ struct NoteTextEditor: UIViewRepresentable {
 
     final class Coordinator: NSObject, UITextViewDelegate, UIGestureRecognizerDelegate {
         var editor: NoteTextEditor
-        var armed = false
-        var vertical: Bool?
+        var level = 0
+        /// Fixed once the drag is recognized: true up (new note), false down (previous).
+        var upward: Bool?
+        var declined = false
         var focusPending = false
         var holdingContent = false
         init(_ editor: NoteTextEditor) { self.editor = editor }
@@ -118,29 +129,45 @@ struct NoteTextEditor: UIViewRepresentable {
             guard let view = gesture.view as? UITextView else { return }
             switch gesture.state {
             case .began:
-                vertical = nil
-                armed = false
+                upward = nil
+                declined = false
+                level = 0
             case .changed:
                 let translation = gesture.translation(in: view)
-                if vertical == nil {
+                if upward == nil && !declined {
                     if max(abs(translation.x), abs(translation.y)) < 12 { return }
-                    if -translation.y >= 1.6 * abs(translation.x) { vertical = true }
-                    else if translation.y > abs(translation.x) * 1.6 || abs(translation.x) > abs(translation.y) * 1.6 || hypot(translation.x, translation.y) >= 24 { vertical = false }
+                    if abs(translation.y) >= 1.6 * abs(translation.x) { upward = translation.y < 0 }
+                    else if abs(translation.x) > abs(translation.y) * 1.6 || hypot(translation.x, translation.y) >= 24 { declined = true }
                 }
-                guard vertical == true else { return }
-                let distance = overscroll(view)
-                if distance > 0 { holdingContent = true; scrollViewDidScroll(view) }
-                let next = editor.editable && distance >= (armed ? 83 : 100)
-                if next != armed {
-                    armed = next
-                    if next { UIImpactFeedbackGenerator(style: .light).impactOccurred() }
+                guard let upward else { return }
+                // Down: the text rubber-bands under the finger (the hint sits
+                // in the gap above it). Up: the text stays put.
+                let distance = upward ? overscroll(view) : (editor.canPullDown ? max(0, -view.contentOffset.y) : 0)
+                if upward && distance > 0 { holdingContent = true; scrollViewDidScroll(view) }
+                // Each level holds until the pull retreats a little below it.
+                var next = 0
+                if editor.editable {
+                    if upward && editor.canPullFar && distance >= (level == 2 ? 133 : 150) { next = 2 }
+                    else if distance >= (level >= 1 ? 83 : 100) { next = 1 }
                 }
-                editor.pullChanged(distance, armed)
+                if next != level {
+                    if next > level { UIImpactFeedbackGenerator(style: .light).impactOccurred() }
+                    level = next
+                }
+                if upward { editor.pullChanged(distance, level) } else { editor.pullDownChanged(distance, level > 0) }
             case .ended, .cancelled, .failed:
-                let commit = armed && gesture.state == .ended && editor.editable
-                armed = false
-                vertical = nil
-                if commit { editor.seal() } else { editor.pullChanged(0, false) }
+                let reached = gesture.state == .ended && editor.editable ? level : 0
+                let wasUpward = upward
+                level = 0
+                upward = nil
+                declined = false
+                switch (wasUpward, reached) {
+                case (true?, 2): editor.seal()
+                case (true?, 1): if editor.canPullFar { editor.next() } else { editor.seal() }
+                case (false?, 1): editor.previous()
+                case (false?, _): editor.pullDownChanged(0, false)
+                default: editor.pullChanged(0, 0)
+                }
             default: break
             }
         }

@@ -16,7 +16,30 @@ public struct PaperWorkspace<MenuRows: View>: View {
     let mic: () -> Void
     let sync: () async throws -> Void
     let pair: (String) async throws -> Void
+    /// Opens the note before the current one (pull down from the top).
+    let previousPage: (() async -> Bool)?
+    let hasPrevious: Bool
+    /// While browsing back, the note after this one (a short pull up).
+    let nextPage: (() async -> Bool)?
+    let hasNext: Bool
+    /// The page's finished take, if any, for the player.
+    let audio: URL?
+    /// A saved note opened by browsing rather than the page being written:
+    /// no Record or placeholder, the date on top and the player under it.
+    let viewing: Bool
+    let date: Date?
+    @State private var playback = AudioPlayback()
     let rows: MenuRows
+
+    /// Which panel lies under the paper: the menu (swipe right) or sync (swipe left).
+    private enum Side { case menu, sync }
+    @State private var side = Side.menu
+    @State private var syncOpen = false
+    @State private var browsing = false
+    @State private var steppingForward = false
+    @State private var pullDown: CGFloat = 0
+    @State private var readyDown = false
+    @State private var topHintOpacity = 1.0
 
     @State private var recordedPage: UUID?
     // "Pause" fresh-note transition (React Native's second option).
@@ -43,7 +66,8 @@ public struct PaperWorkspace<MenuRows: View>: View {
     @State private var failure: String?
     @State private var working = false
     @State private var pull: CGFloat = 0
-    @State private var ready = false
+    /// 1: ready to release; 2: far enough for a new note while browsing.
+    @State private var pullLevel = 0
     @State private var drag: CGFloat = 0
     @State private var configured = false
     @State private var desktop: String?
@@ -54,12 +78,20 @@ public struct PaperWorkspace<MenuRows: View>: View {
                 editable: Bool, microphone: CaptureMicrophone, attached: Bool, pending: Int? = nil,
                 connection: DesktopConnection, newPage: @escaping () async -> Bool,
                 mic: @escaping () -> Void, sync: @escaping () async throws -> Void,
-                pair: @escaping (String) async throws -> Void, @ViewBuilder menuRows: () -> MenuRows) {
+                pair: @escaping (String) async throws -> Void,
+                previousPage: (() async -> Bool)? = nil, hasPrevious: Bool = false,
+                nextPage: (() async -> Bool)? = nil, hasNext: Bool = false, audio: URL? = nil,
+                viewing: Bool = false, date: Date? = nil,
+                @ViewBuilder menuRows: () -> MenuRows) {
         _text = text; _menuOpen = menuOpen; _invitation = invitation
         self.pageID = pageID; self.editable = editable
         self.microphone = microphone; self.attached = attached; self.pending = pending
         self.connection = connection; self.newPage = newPage; self.mic = mic
-        self.sync = sync; self.pair = pair; rows = menuRows()
+        self.sync = sync; self.pair = pair
+        self.previousPage = previousPage; self.hasPrevious = previousPage != nil && hasPrevious
+        self.nextPage = nextPage; self.hasNext = nextPage != nil && hasNext
+        self.audio = audio; self.viewing = viewing; self.date = date
+        rows = menuRows()
     }
 
     /// Matches the React Native shell: 220 ms Reanimated `withTiming`
@@ -70,49 +102,81 @@ public struct PaperWorkspace<MenuRows: View>: View {
 
     private func setMenu(_ open: Bool) {
         if open {
+            side = .menu
             UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
         }
         withAnimation(motion) { menuOpen = open }
     }
 
+    private func setSync(_ open: Bool) {
+        if open {
+            side = .sync
+            UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+        }
+        withAnimation(motion) { syncOpen = open }
+    }
+
+    /// A pull, filing or browsing transition owns the page.
+    private var turning: Bool { filing || browsing }
+
     public var body: some View {
         GeometryReader { safe in
             GeometryReader { canvas in
                 let width = max(1, canvas.size.width)
-                let offset = min(width, max(0, (menuOpen ? width : 0) + drag))
+                let showing = menuOpen ? Side.menu : syncOpen ? .sync : side
+                let base: CGFloat = menuOpen ? width : syncOpen ? -width : 0
+                // The paper moves right over the menu, or left over sync.
+                let offset = showing == .menu ? min(width, max(0, base + drag)) : min(0, max(-width, base + drag))
+                let panelOpen = menuOpen || syncOpen
                 ZStack(alignment: .leading) {
                     menu
                         .padding(safe.safeAreaInsets)
                         .frame(width: width)
                         .offset(x: (offset - width) * 0.25)
+                        .opacity(showing == .menu ? 1 : 0)
                         .allowsHitTesting(menuOpen)
                         .accessibilityElement(children: .contain)
                         .accessibilityHidden(!menuOpen)
-                    // The covered menu is dimmed and brightens as the page
+                    syncPanel
+                        .padding(safe.safeAreaInsets)
+                        .frame(width: width)
+                        .offset(x: (offset + width) * 0.25)
+                        .opacity(showing == .sync ? 1 : 0)
+                        .allowsHitTesting(syncOpen)
+                        .accessibilityElement(children: .contain)
+                        .accessibilityHidden(!syncOpen)
+                    // The covered panel is dimmed and brightens as the page
                     // slides away, instead of an edge shadow.
-                    Color.black.opacity(0.08 * (1 - offset / width))
+                    Color.black.opacity(0.08 * (1 - abs(offset) / width))
                         .allowsHitTesting(false)
                         .accessibilityHidden(true)
                     paper(insets: safe.safeAreaInsets)
-                        .allowsHitTesting(!menuOpen) // Not while filing: that would drop the keyboard.
+                        .allowsHitTesting(!panelOpen) // Not while filing: that would drop the keyboard.
                         .accessibilityElement(children: .contain)
-                        .accessibilityHidden(menuOpen)
+                        .accessibilityHidden(panelOpen)
                         .background(Color(uiColor: .systemBackground))
                         .offset(x: offset)
                 }
                 .clipped()
                 .contentShape(Rectangle())
-                .gesture(MenuPan(open: menuOpen, enabled: editable && !working && !filing, moved: { drag = $0 }) { dx, speed, ended in
+                .gesture(MenuPan(right: !menuOpen, left: !syncOpen, enabled: editable && !working && !turning, moved: { dx, direction in
+                    // From the paper, the first direction picks the panel.
+                    if !panelOpen { side = direction > 0 ? .menu : .sync }
+                    drag = dx
+                }) { dx, speed, ended in
                     withAnimation(motion) {
                         if ended {
-                            if speed > 500 { menuOpen = true }
-                            else if speed < -500 { menuOpen = false }
-                            else { menuOpen = menuOpen ? dx >= -width * 0.3 : dx >= width * 0.3 }
+                            let flick: CGFloat = speed > 500 ? 1 : speed < -500 ? -1 : 0
+                            if menuOpen { menuOpen = flick != 0 ? flick > 0 : dx >= -width * 0.3 }
+                            else if syncOpen { syncOpen = flick != 0 ? flick < 0 : dx <= width * 0.3 }
+                            else if side == .menu { menuOpen = flick != 0 ? flick > 0 : dx >= width * 0.3 }
+                            else { syncOpen = flick != 0 ? flick < 0 : dx <= -width * 0.3 }
                         }
                         drag = 0
                     }
                 })
                 .animation(motion, value: menuOpen)
+                .animation(motion, value: syncOpen)
             }
             // The canvas spans the whole screen. `safe` reports the status
             // bar, home indicator and keyboard once; nothing else insets it.
@@ -126,18 +190,24 @@ public struct PaperWorkspace<MenuRows: View>: View {
             // Filing keeps whatever the writer had: hidden icons stay hidden.
             if filedPage != old { controlsVisible = true }
         }
+        // A page's audio keeps one path, so reload on every page and take.
+        .onChange(of: PlaybackSource(page: pageID, audio: microphone.recording ? nil : audio,
+                                     takes: microphone.savedTakes), initial: true) { _, source in
+            playback.load(source.audio)
+        }
         .onChange(of: microphone.recording) { _, active in
             if active { recordedPage = pageID }
             controlsVisible = true
         }
         .onChange(of: menuOpen) { _, open in
-            controlsVisible = true
-            if open {
-                filedPage = nil
-                UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
-            }
+            if open { side = .menu }
+            panelChanged(open)
         }
-        .onChange(of: invitation != nil && editable && !working && !filing, initial: true) { _, present in
+        .onChange(of: syncOpen) { _, open in
+            if open { side = .sync }
+            panelChanged(open)
+        }
+        .onChange(of: invitation != nil && editable && !working && !turning, initial: true) { _, present in
             if present { menuOpen = true; scanOnOpen = false; settings = true }
         }
         .sheet(isPresented: $preferences) { SettingsView() }
@@ -154,6 +224,14 @@ public struct PaperWorkspace<MenuRows: View>: View {
         } message: { Text(failure ?? "") }
     }
 
+    private func panelChanged(_ open: Bool) {
+        controlsVisible = true
+        if open {
+            filedPage = nil
+            UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+        }
+    }
+
     /// The editor's 1.53x line height adds its extra space above the glyphs,
     /// so the first line sits this much below a plain SwiftUI `Text`.
     private var firstLineDrop: CGFloat {
@@ -166,16 +244,24 @@ public struct PaperWorkspace<MenuRows: View>: View {
             NoteTextEditor(text: Binding(get: { text }, set: { value in
                 text = value
                 if controlsVisible { withAnimation(motion) { controlsVisible = false } }
-            }), pageID: pageID, editable: editable && !working && !menuOpen && !filing,
-                           keepKeyboard: filing, filedPage: filedPage, pullChanged: { value, armed in
-                               guard !filing else { return }
-                               pull = value; ready = armed
+            }), pageID: pageID, editable: editable && !working && !menuOpen && !syncOpen && !turning,
+                           keepKeyboard: turning, filedPage: filedPage, pullChanged: { value, armed in
+                               guard !turning else { return }
+                               pull = value; pullLevel = armed
                            },
                            seal: filePage,
                            // With the keyboard up the last line sits 44 pt above it;
                            // otherwise it clears the record button.
-                           chrome: UIEdgeInsets(top: insets.top, left: 0, bottom: keyboardUp ? 44 : 88 + insets.bottom, right: 0),
-                           tapped: { if !controlsVisible { withAnimation(motion) { controlsVisible = true } } })
+                           chrome: UIEdgeInsets(top: insets.top + headerDrop, left: 0, bottom: keyboardUp ? 44 : 88 + insets.bottom, right: 0),
+                           tapped: { if !controlsVisible { withAnimation(motion) { controlsVisible = true } } },
+                           canPullDown: hasPrevious && !turning,
+                           pullDownChanged: { value, armed in
+                               guard !browsing else { return }
+                               pullDown = value; readyDown = armed
+                           },
+                           previous: { step(forward: false) },
+                           canPullFar: hasNext && !turning,
+                           next: { step(forward: true) })
                 // Full screen without the keyboard (text scrolls under the
                 // status bar); with it, the editor ends at the keyboard.
                 .padding(.leading, insets.leading).padding(.trailing, insets.trailing)
@@ -186,10 +272,13 @@ public struct PaperWorkspace<MenuRows: View>: View {
                     Color(uiColor: .systemBackground).opacity(1 - oldOpacity).allowsHitTesting(false)
                 }
                 .accessibilityAction(named: "Start new note", filePage)
+                .accessibilityAction(named: "Open previous note") { if hasPrevious { step(forward: false) } }
+                .accessibilityAction(named: "Open next note") { if hasNext { step(forward: true) } }
+                .accessibilityAction(named: "Open sync") { setSync(true) }
 
             // One placeholder for both the filing transition and the blank
             // page, so the hand-off to the new editor never crossfades.
-            if text.isEmpty || filing {
+            if (text.isEmpty || filing) && !viewing {
                 VStack {
                     HStack { Text("Start typing…").font(.body).foregroundStyle(.secondary); Spacer() }
                     Spacer()
@@ -210,12 +299,17 @@ public struct PaperWorkspace<MenuRows: View>: View {
                     .opacity(reveal * stripOpacity)
                 VStack(spacing: 7) {
                     Text("↑").font(.system(size: 26, weight: .light))
-                    Text(ready || filing ? "Release to start a new note" : "Pull to start a new note")
+                    Text(pullTitle)
                         .font(.system(size: 12))
                         .padding(.horizontal, 16)
                         .multilineTextAlignment(.center)
+                    // Browsing: say what pulling farther does.
+                    if hasNext && pullLevel == 1 && !turning {
+                        Text("Keep pulling for a new note")
+                            .font(.system(size: 11)).foregroundStyle(.secondary)
+                    }
                 }
-                .foregroundStyle(ready || filing ? .primary : .secondary)
+                .foregroundStyle(pullLevel > 0 || filing || steppingForward ? .primary : .secondary)
                 .frame(maxWidth: .infinity, minHeight: 68)
                 .padding(.bottom, 20 + (keyboardUp ? 0 : insets.bottom))
                 .opacity(reveal * hintOpacity)
@@ -223,36 +317,103 @@ public struct PaperWorkspace<MenuRows: View>: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
             .padding(.bottom, keyboardUp ? insets.bottom : 0)
             .allowsHitTesting(false).accessibilityHidden(true)
+
+            // Pulling down from the top: the text rubber-bands down and the
+            // hint shows in the gap above it, like React Native's browsing.
+            VStack(spacing: 7) {
+                Text(readyDown || browsing ? "Release to open previous note" : "Pull down to open previous note")
+                    .font(.system(size: 12))
+                    .padding(.horizontal, 16)
+                    .multilineTextAlignment(.center)
+                Text("↓").font(.system(size: 26, weight: .light))
+            }
+            .foregroundStyle(readyDown || browsing ? .primary : .secondary)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            .padding(.top, insets.top + 48 + headerDrop)
+            .opacity(min(1, max(0, (pullDown - 52) / 20)) * topHintOpacity)
+            .allowsHitTesting(false).accessibilityHidden(true)
+        }
+        .overlay(alignment: .top) {
+            if viewing { header(insets: insets).opacity(oldOpacity) }
         }
         .overlay(alignment: .topLeading) {
             // Icons keep their state through pulling and filing.
             if controlsVisible || voiceOver {
                 iconButton("Open menu", "line.3.horizontal", size: 38) { setMenu(true) }
                     .padding(.leading, insets.leading + 20).padding(.top, insets.top + 8)
-                    .disabled(working || !editable || filing)
+                    .disabled(working || !editable || turning)
             }
         }
         .overlay(alignment: .bottomTrailing) {
-            let shown = controlsVisible || voiceOver
-            let onPage = microphone.recording || (shown && (attached || recordedPage == pageID || text.allSatisfy(\.isWhitespace)))
+            let onPage = recordOnPage
             // The blank page offers Record; it fades in with the placeholder.
-            if onPage || (filing && shown) {
+            if onPage || (turning && !viewing && (controlsVisible || voiceOver)) {
                 // Show the controls in the same update as Stop, so a writer who
                 // typed while recording does not see the button blink out.
-                RecordingControl(microphone: microphone) { controlsVisible = true; mic() }
+                RecordingControl(microphone: microphone, playback: viewing ? nil : playback) {
+                    controlsVisible = true
+                    playback.stop() // Release playback before the recorder takes the session.
+                    mic()
+                }
                     .padding(.leading, insets.leading + 20)
                     .padding(.trailing, insets.trailing + 32).padding(.bottom, insets.bottom + 36)
-                    .disabled(working || !editable || filing)
+                    .disabled(working || !editable || turning)
                     .opacity(recordFades ? freshOpacity : 1)
             }
         }
     }
 
+    /// Record shows on the page being written (and a recording keeps Stop).
+    private var recordOnPage: Bool {
+        microphone.recording || (!viewing && (controlsVisible || voiceOver)
+            && (attached || recordedPage == pageID || text.allSatisfy(\.isWhitespace)))
+    }
+
+    /// Room under the date line for the player while viewing an audio note.
+    private var headerDrop: CGFloat { viewing && audio != nil ? 64 : 0 }
+
+    private var dateTitle: String? {
+        guard let date else { return nil }
+        let time = date.formatted(date: .omitted, time: .shortened)
+        let calendar = Calendar.current
+        if calendar.isDateInToday(date) { return "Today, \(time)" }
+        if calendar.isDateInYesterday(date) { return "Yesterday, \(time)" }
+        let day = calendar.isDate(date, equalTo: .now, toGranularity: .year)
+            ? date.formatted(.dateTime.day().month(.abbreviated))
+            : date.formatted(.dateTime.day().month(.abbreviated).year())
+        return "\(day), \(time)"
+    }
+
+    /// The date sits on the menu button's line; the player below it. Text
+    /// scrolling up passes under this paper-colored band.
+    private func header(insets: EdgeInsets) -> some View {
+        VStack(spacing: 4) {
+            Text(dateTitle ?? "")
+                .font(.subheadline).foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .padding(.horizontal, 72) // Clear of the menu button.
+                .accessibilityHidden(dateTitle == nil)
+            if audio != nil {
+                AudioPlayerRow(playback: playback)
+                    .padding(.horizontal, 20)
+            }
+        }
+        .padding(.top, insets.top + 8)
+        .padding(.leading, insets.leading).padding(.trailing, insets.trailing)
+        .padding(.bottom, 8)
+        .background {
+            if audio != nil {
+                Color(uiColor: .systemBackground)
+                    .mask(LinearGradient(stops: [.init(color: .black, location: 0.85), .init(color: .clear, location: 1)],
+                                         startPoint: .top, endPoint: .bottom))
+            }
+        }
+    }
+
     private func filePage() {
-        guard editable, !working, !filing, !menuOpen, drag == 0 else { return }
+        guard editable, !working, !turning, !menuOpen, !syncOpen, drag == 0 else { return }
         filedPage = pageID
-        recordFades = !(microphone.recording || ((controlsVisible || voiceOver)
-            && (attached || recordedPage == pageID || text.allSatisfy(\.isWhitespace))))
+        recordFades = !recordOnPage
         var still = Transaction()
         still.disablesAnimations = true
         withTransaction(still) { filing = true; freshOpacity = 0 }
@@ -278,7 +439,7 @@ public struct PaperWorkspace<MenuRows: View>: View {
                 withTransaction(still) {
                     filing = false
                     oldOpacity = 1; hintOpacity = 1; stripOpacity = 1
-                    pull = 0; ready = false
+                    pull = 0; pullLevel = 0
                 }
                 // The caret appears in this update. The placeholder starts at
                 // its scheduled time, or in this same frame if the save ran late.
@@ -290,9 +451,48 @@ public struct PaperWorkspace<MenuRows: View>: View {
                 filedPage = nil
                 withAnimation(reduceMotion ? nil : .easeOut(duration: 0.22)) {
                     oldOpacity = 1; freshOpacity = 1; hintOpacity = 1; stripOpacity = 1
-                    filing = false; pull = 0; ready = false
+                    filing = false; pull = 0; pullLevel = 0
                 }
             }
+        }
+    }
+
+    private var pullTitle: String {
+        if filing || pullLevel == 2 || (!hasNext && pullLevel == 1) { return "Release to start a new note" }
+        if !hasNext { return "Pull to start a new note" }
+        return pullLevel == 1 || steppingForward ? "Release to open next note" : "Pull up to open next note"
+    }
+
+    /// Browsing the list: the page dissolves (as in filing), the previous or
+    /// next note replaces it under the cover, then fades in. The keyboard
+    /// stays as it was.
+    private func step(forward: Bool) {
+        let open = forward ? (hasNext ? nextPage : nil) : (hasPrevious ? previousPage : nil)
+        guard editable, !working, !turning, !menuOpen, !syncOpen, drag == 0, let open else {
+            pullDown = 0; readyDown = false; pull = 0; pullLevel = 0
+            return
+        }
+        recordFades = true
+        // Opened notes are read first; tap to write.
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+        var still = Transaction()
+        still.disablesAnimations = true
+        withTransaction(still) { browsing = true; steppingForward = forward }
+        let cover = 0.16
+        withAnimation(reduceMotion ? nil : .linear(duration: 0.1)) {
+            if forward { hintOpacity = 0; stripOpacity = 0 } else { topHintOpacity = 0 }
+        }
+        withAnimation(reduceMotion ? nil : .linear(duration: cover)) { oldOpacity = 0; freshOpacity = 0 }
+        Task { @MainActor in
+            if !reduceMotion { try? await Task.sleep(for: .seconds(cover)) }
+            _ = await open()
+            withTransaction(still) {
+                browsing = false; steppingForward = false
+                pullDown = 0; readyDown = false; topHintOpacity = 1
+                pull = 0; pullLevel = 0; hintOpacity = 1; stripOpacity = 1
+            }
+            // Opened or not, whatever page is current fades back in.
+            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.22)) { oldOpacity = 1; freshOpacity = 1 }
         }
     }
 
@@ -394,6 +594,46 @@ public struct PaperWorkspace<MenuRows: View>: View {
         .buttonStyle(.plain).disabled(working || !editable)
     }
 
+    /// Swipe left from the paper. For now it holds sync; the menu keeps its
+    /// own Sync rows too.
+    private var syncPanel: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack {
+                Text("Sync").font(.title2.weight(.semibold))
+                Spacer()
+                iconButton("Return to note", "xmark", size: 38) { setSync(false) }
+            }.padding(.bottom, 22)
+            VStack(alignment: .leading, spacing: 6) {
+                Label(configured ? desktop ?? "Paired desktop" : "Not paired",
+                      systemImage: configured ? "desktopcomputer" : "desktopcomputer.trianglebadge.exclamationmark")
+                    .font(.headline)
+                Text(status ?? (configured ? "Notes sync with this desktop." : "Pair with Type on your Mac to send notes."))
+                    .font(.subheadline).foregroundStyle(.secondary)
+                if let pending {
+                    Text(pending == 0 ? "Nothing queued" : "\(pending) queued")
+                        .font(.subheadline).foregroundStyle(.secondary)
+                }
+            }
+            Divider().padding(.top, 16)
+            if configured {
+                Button { Task { await performSync() } } label: {
+                    menuLabel("Sync now", icon: "arrow.triangle.2.circlepath")
+                }
+            }
+            Button {
+                scanOnOpen = !configured
+                settings = true
+            } label: {
+                if configured { menuLabel("Sync settings", icon: "slider.horizontal.3") }
+                else { menuLabel("Pair desktop", icon: "qrcode.viewfinder") }
+            }
+            Spacer()
+        }
+        .padding(.horizontal, 24).padding(.top, 8)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .buttonStyle(.plain).disabled(working || !editable)
+    }
+
     private func menuLabel(_ title: String, icon: String) -> some View {
         Label(title, systemImage: icon)
             .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
@@ -408,4 +648,10 @@ public struct PaperWorkspace<MenuRows: View>: View {
         do { try await sync(); status = "Synced" }
         catch { status = nil; failure = error.localizedDescription }
     }
+}
+
+private struct PlaybackSource: Equatable {
+    var page: UUID
+    var audio: URL?
+    var takes: Int
 }

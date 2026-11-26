@@ -75,3 +75,76 @@ import Testing
         #expect(try restored.pendingCount() == 1)
     }
 }
+
+@MainActor @Test func pullingDownReopensEarlierQueuedPagesInOrder() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let box = try CaptureOutbox(root: root)
+    #expect(try !box.hasPrevious())
+    #expect(try !box.reopenPrevious())
+
+    try box.save("First")
+    try box.seal()
+    try await Task.sleep(for: .milliseconds(2))
+    try box.save("Second")
+    try Data("audio".utf8).write(to: box.recordingURL)
+    try box.seal()
+    try await Task.sleep(for: .milliseconds(2))
+    try box.save("Third, still open")
+
+    // The open page is queued and the newest earlier one comes back, with its audio.
+    #expect(try box.reopenPrevious())
+    #expect(box.current.body == "Second")
+    #expect(box.hasRecording)
+    #expect(try box.pendingCount() == 2)
+
+    // Only pages captured before the current one count as previous.
+    #expect(try box.reopenPrevious())
+    #expect(box.current.body == "First")
+    #expect(!box.hasRecording)
+    #expect(try !box.hasPrevious())
+    #expect(try box.pendingCount() == 2)
+
+    // An emptied reopened page is dropped, and the next page is new.
+    let reopened = box.current.id
+    try box.save("  ")
+    try box.seal()
+    #expect(box.current.id != reopened)
+    #expect(box.current.body.isEmpty)
+    #expect(try box.pendingCount() == 2)
+    #expect(try box.hasPrevious())
+
+    // From a blank page, previous is the newest queued page; the blank page is not queued.
+    #expect(try box.reopenPrevious())
+    #expect(box.current.body == "Third, still open")
+    #expect(try box.pendingCount() == 1)
+
+    var sent: [String] = []
+    try box.seal()
+    try await box.deliver { page, _ in sent.append(page.body) }
+    #expect(Set(sent) == ["Second", "Third, still open"])
+}
+
+@MainActor @Test func browsingForwardReturnsToNewerQueuedPages() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let box = try CaptureOutbox(root: root)
+    for body in ["One", "Two", "Three"] {
+        try box.save(body)
+        try box.seal()
+        try await Task.sleep(for: .milliseconds(2))
+    }
+    #expect(try !box.hasNext())
+    #expect(try !box.reopenNext())
+    try box.reopenPrevious()
+    try box.reopenPrevious()
+    #expect(box.current.body == "Two")
+    #expect(try box.hasNext())
+    #expect(try box.reopenNext())
+    #expect(box.current.body == "Three")
+    #expect(try !box.hasNext())
+    #expect(try box.reopenPrevious())
+    #expect(try box.reopenPrevious())
+    #expect(box.current.body == "One")
+    #expect(try box.pendingCount() == 2)
+}

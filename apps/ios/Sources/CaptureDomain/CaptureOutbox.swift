@@ -6,6 +6,9 @@ public struct CapturePage: Codable, Sendable {
     // nil identifies pages written before the sealed audio length was recorded.
     fileprivate var sealedAudioBytes: Int?
     public var body: String
+    /// Reopened from the queue (browsing) rather than a page still being written.
+    public var wasQueued: Bool { sealedAudioBytes != nil }
+    public var created: Date { Date(timeIntervalSince1970: Double(createdMs) / 1000) }
     public init() {
         let timestamp = Int64(Date().timeIntervalSince1970 * 1000)
         createdMs = timestamp
@@ -65,7 +68,13 @@ public struct CapturePage: Codable, Sendable {
     }
 
     public func seal() throws {
-        guard hasRecording || !current.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        guard hasRecording || !current.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            // Nothing to send. A blank page starts over, so a reopened page
+            // that was emptied does not keep its old place in the queue.
+            current = CapturePage()
+            try save("")
+            return
+        }
         // Leave oversize captures editable so they cannot wedge the sealed queue.
         guard try JSONEncoder().encode(current.body).count + 256 <= 4 * 1024 * 1024 else {
             throw NSError(domain: "Capture", code: 1, userInfo: [NSLocalizedDescriptionKey: "Split this note into smaller pages before sending."])
@@ -85,6 +94,38 @@ public struct CapturePage: Codable, Sendable {
     }
 
     public func pendingCount() throws -> Int { try directories(pending).count }
+
+    /// The queued page just before (or after) the current one. UUIDv7 names
+    /// sort by capture time.
+    private func neighbor(newer: Bool) throws -> URL? {
+        let id = current.id.uuidString
+        let folders = try directories(pending)
+        return newer
+            ? folders.filter { $0.lastPathComponent > id }.min { $0.lastPathComponent < $1.lastPathComponent }
+            : folders.filter { $0.lastPathComponent < id }.max { $0.lastPathComponent < $1.lastPathComponent }
+    }
+
+    public func hasPrevious() throws -> Bool { try neighbor(newer: false) != nil }
+    /// True while browsing back: a page captured after this one is queued.
+    public func hasNext() throws -> Bool { try neighbor(newer: true) != nil }
+
+    /// Takes the newest queued page captured before the current one back into
+    /// the editor. The current page is sealed first (a blank one is dropped).
+    /// Returns false, changing nothing, when there is no earlier queued page.
+    @discardableResult public func reopenPrevious() throws -> Bool { try reopen(newer: false) }
+    /// The oldest queued page captured after the current one, the same way.
+    @discardableResult public func reopenNext() throws -> Bool { try reopen(newer: true) }
+
+    private func reopen(newer: Bool) throws -> Bool {
+        guard !sending, let folder = try neighbor(newer: newer) else { return false }
+        let page = try read(folder)
+        try seal()
+        // Sealing moved a written page away; a blank one is still here.
+        if files.fileExists(atPath: draft.path) { try files.removeItem(at: draft) }
+        try files.moveItem(at: folder, to: draft)
+        current = page
+        return true
+    }
 
     public func deliver(using send: (CapturePage, URL?) async throws -> Void) async throws {
         guard !sending else { return }
