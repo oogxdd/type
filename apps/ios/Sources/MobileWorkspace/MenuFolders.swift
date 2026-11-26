@@ -1,0 +1,213 @@
+import SwiftUI
+
+/// A folder as the menu browses it, shaped like the core's `FolderNode`: a
+/// folder holds subfolders and notes. Subfolders come first, then the notes in
+/// the folder's own order (its `.notes-order.json`), as on the desktop.
+struct LibraryFolder: Identifiable {
+    let path: String
+    let name: String
+    var folders: [LibraryFolder] = []
+    var notes: [NoteListItem] = []
+    var id: String { path }
+
+    /// Notes here and in every folder below that the filter keeps.
+    func count(_ filter: NoteFilter) -> Int {
+        notes.filter(filter.matches).count + folders.reduce(0) { $0 + $1.count(filter) }
+    }
+
+    func find(_ target: String) -> LibraryFolder? {
+        path == target ? self : folders.lazy.compactMap { $0.find(target) }.first
+    }
+}
+
+/// A folder page on the navigation stack, by path.
+struct FolderRoute: Hashable {
+    let path: String
+}
+
+/// Placeholder library: synthetic folders and notes, only to try browsing on
+/// the phone. Nothing here is read from or written to disk.
+enum SampleLibrary {
+    private struct Spec {
+        let name: String
+        let notes: Int
+        var children: [Spec] = []
+        init(_ name: String, _ notes: Int, _ children: [Spec] = []) {
+            self.name = name; self.notes = notes; self.children = children
+        }
+    }
+
+    static let root = LibraryFolder(path: "", name: "Notes", folders: [
+        Spec("Projects", 3, [
+            Spec("Type", 6, [
+                Spec("iOS", 7), Spec("Desktop", 5),
+                Spec("Sync", 4, [Spec("Pairing", 2)]),
+            ]),
+            Spec("House", 5),
+        ]),
+        Spec("Reading", 2, [Spec("Books", 9), Spec("Articles", 12)]),
+        Spec("Journal", 0, [
+            Spec("2026", 0, [Spec("November", 11), Spec("October", 8)]),
+            Spec("2025", 14),
+        ]),
+        Spec("Ideas", 10),
+        Spec("Inbox", 6),
+    ].map { build($0, parent: "") }, notes: notes(in: "", count: 2))
+
+    /// `_system/archive`: pinned below the tree, never browsed into from it.
+    static let archive = LibraryFolder(path: "_system/archive", name: "Archive",
+                                       notes: notes(in: "_system/archive", count: 7))
+
+    static func find(_ path: String) -> LibraryFolder? {
+        root.find(path) ?? archive.find(path)
+    }
+
+    private static func build(_ spec: Spec, parent: String) -> LibraryFolder {
+        let path = parent.isEmpty ? spec.name : "\(parent)/\(spec.name)"
+        return LibraryFolder(path: path, name: spec.name,
+                             folders: spec.children.map { build($0, parent: path) },
+                             notes: notes(in: path, count: spec.notes))
+    }
+
+    private static let titles = [
+        "Call about the lease", "Ideas for the weekend", "Questions for Monday", "Draft reply",
+        "What went well", "Plan for the trip", "Pull gauge flickers", "Quotes", "Sketch of the menu",
+        "Things to try", "Shopping", "Notes from the call", "Why sync waits", "Morning pages",
+    ]
+    private static let details = [
+        "Check the dates first", "Two options, both fine", "Ask about the second draft", nil,
+        "Keep it short", "Train or night bus?", "Only on the first pull", nil, "Tabs stay put",
+    ]
+
+    /// Stable synthetic notes for a folder: titles, dates and markers vary by
+    /// path so folders look different, and stay the same between launches.
+    private static func notes(in path: String, count: Int) -> [NoteListItem] {
+        let seed = path.unicodeScalars.reduce(7) { ($0 &* 31 &+ Int($1.value)) % 9973 }
+        return (0..<count).map { index in
+            let n = seed + index * 5
+            return NoteListItem(
+                id: "sample:\(path)/\(index)",
+                title: titles[n % titles.count],
+                detail: details[n % details.count],
+                date: Date(timeIntervalSinceNow: -Double((seed % 40 + index * 3) * 86_400 + n % 20 * 3_600)),
+                audio: n % 5 == 2, current: false,
+                archived: path.hasPrefix("_system/archive") || n % 6 == 0,
+                reviewed: n % 3 == 0, reflection: n % 9 == 4)
+        }
+    }
+}
+
+/// One folder: icon, name and how many notes the filter keeps inside it.
+struct FolderLabel: View {
+    let folder: LibraryFolder
+    let filter: NoteFilter
+    var icon = "folder"
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: icon).imageScale(.small).foregroundStyle(.secondary)
+            Text(folder.name).lineLimit(1)
+            Spacer(minLength: 8)
+            let count = folder.count(filter)
+            if count > 0 {
+                Text("\(count)").font(.footnote).foregroundStyle(.secondary).monospacedDigit()
+            }
+        }
+        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+        .contentShape(Rectangle())
+    }
+}
+
+/// The menu's Folders tab: the folder tree. The chevron expands a folder in
+/// place; the rest of the row opens it on its own page. Notes at the root
+/// follow the folders, and Archive is pinned at the bottom, as on the desktop.
+struct FolderTree: View {
+    let root: LibraryFolder
+    let archive: LibraryFolder?
+    let filter: NoteFilter
+    @Binding var expanded: Set<String>
+    let open: (NoteListItem) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(root.folders) { rows($0, depth: 0) }
+            ForEach(root.notes.filter(filter.matches)) { note in
+                Button { open(note) } label: { NoteRow(note: note) }.buttonStyle(.plain)
+                Divider()
+            }
+            if let archive {
+                NavigationLink(value: FolderRoute(path: archive.path)) {
+                    FolderLabel(folder: archive, filter: filter, icon: "archivebox")
+                        .padding(.leading, 28)
+                }
+                .buttonStyle(.plain)
+                .padding(.top, 12)
+            }
+        }
+    }
+
+    private func rows(_ folder: LibraryFolder, depth: Int) -> AnyView {
+        let open = expanded.contains(folder.path)
+        return AnyView(VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 0) {
+                Button {
+                    withAnimation(.easeInOut(duration: 0.2)) {
+                        if open { expanded.remove(folder.path) } else { expanded.insert(folder.path) }
+                    }
+                } label: {
+                    Image(systemName: "chevron.right")
+                        .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                        .rotationEffect(.degrees(open ? 90 : 0))
+                        .frame(width: 28, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .opacity(folder.folders.isEmpty ? 0 : 1)
+                .disabled(folder.folders.isEmpty)
+                .accessibilityLabel(open ? "Collapse \(folder.name)" : "Expand \(folder.name)")
+                NavigationLink(value: FolderRoute(path: folder.path)) {
+                    FolderLabel(folder: folder, filter: filter, icon: open && !folder.folders.isEmpty ? "folder.fill" : "folder")
+                }
+                .buttonStyle(.plain)
+            }
+            .padding(.leading, CGFloat(depth) * 18)
+            if open {
+                ForEach(folder.folders) { rows($0, depth: depth + 1) }
+            }
+        })
+    }
+}
+
+/// One folder on its own page, pushed from the right: its subfolders, then
+/// its notes. A subfolder pushes the next page; swipe back to go up.
+struct FolderPage: View {
+    let folder: LibraryFolder
+    @Binding var filter: NoteFilter
+    let open: (NoteListItem) -> Void
+
+    var body: some View {
+        let notes = folder.notes.filter(filter.matches)
+        List {
+            ForEach(folder.folders) { child in
+                NavigationLink(value: FolderRoute(path: child.path)) {
+                    FolderLabel(folder: child, filter: filter)
+                }
+            }
+            ForEach(notes) { note in
+                Button { open(note) } label: { NoteRow(note: note) }.buttonStyle(.plain)
+            }
+            if folder.folders.isEmpty && notes.isEmpty {
+                Text(folder.notes.isEmpty ? "Empty folder." : "\(filter.empty) here.")
+                    .font(.footnote).foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, minHeight: 96)
+                    .listRowSeparator(.hidden)
+            }
+        }
+        .listStyle(.plain)
+        .navigationTitle(folder.name)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) { FilterMenu(filter: $filter, capsule: false) }
+        }
+    }
+}

@@ -34,6 +34,11 @@ public struct PaperWorkspace<MenuRows: View>: View {
     let openNote: (String) async -> Bool
     @State private var menuNotes: [NoteListItem] = []
     @State private var menuTab = MenuTab.stream
+    @AppStorage(NoteFilter.storageKey) private var filter = NoteFilter.active
+    /// Folder pages pushed from the menu, and the tree's open folders; both
+    /// survive closing the menu.
+    @State private var folderPath: [FolderRoute] = []
+    @State private var expandedFolders: Set<String> = ["Projects"]
     let rows: MenuRows
 
     /// Which panel lies under the paper: the menu (swipe right) or sync (swipe left).
@@ -155,11 +160,16 @@ public struct PaperWorkspace<MenuRows: View>: View {
     /// Settings slides in from the right over the menu, like React Native's
     /// native stack, and swipes back to it.
     public var body: some View {
-        NavigationStack {
+        NavigationStack(path: $folderPath) {
             workspace
                 .navigationTitle("Menu")
                 .toolbar(.hidden, for: .navigationBar)
                 .navigationDestination(isPresented: $preferences) { SettingsView() }
+                .navigationDestination(for: FolderRoute.self) { route in
+                    if let folder = SampleLibrary.find(route.path) {
+                        FolderPage(folder: folder, filter: $filter, open: openSample)
+                    }
+                }
         }
     }
 
@@ -647,9 +657,10 @@ public struct PaperWorkspace<MenuRows: View>: View {
     /// screen's right edge rather than inside the menu's margin.
     private func menu(insets: EdgeInsets) -> some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack {
+            HStack(spacing: 4) {
                 Text("Menu").font(.title2.weight(.semibold))
                 Spacer()
+                FilterMenu(filter: $filter)
                 iconButton("Return to note", "xmark", size: 38) { setMenu(false) }
             }
             .padding(.bottom, 22)
@@ -668,8 +679,10 @@ public struct PaperWorkspace<MenuRows: View>: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
                     switch menuTab {
-                    case .stream: StreamList(notes: menuNotes, open: openFromMenu)
-                    case .folders: DemoFolders()
+                    case .stream: StreamList(notes: menuNotes, filter: filter, open: openFromMenu)
+                    case .folders:
+                        FolderTree(root: SampleLibrary.root, archive: SampleLibrary.archive,
+                                   filter: filter, expanded: $expandedFolders, open: openSample)
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -788,6 +801,11 @@ public struct PaperWorkspace<MenuRows: View>: View {
         setMenu(false)
         guard !note.current else { return }
         Task { _ = await openNote(note.id) }
+    }
+
+    /// Sample notes have nothing to open yet; a tap only answers.
+    private func openSample(_ note: NoteListItem) {
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
     }
 
     private func menuLabel(_ title: String, icon: String) -> some View {

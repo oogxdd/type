@@ -9,9 +9,16 @@ public struct NoteListItem: Identifiable, Sendable {
     public let audio: Bool
     /// The page open in the editor.
     public let current: Bool
-    public init(id: String, title: String, detail: String?, date: Date?, audio: Bool, current: Bool) {
+    /// Frontmatter markers the menu filter reads (`archived_ms`,
+    /// `reviewed_ms`, `reflection: true`). Capture pages have none.
+    public let archived: Bool
+    public let reviewed: Bool
+    public let reflection: Bool
+    public init(id: String, title: String, detail: String?, date: Date?, audio: Bool, current: Bool,
+                archived: Bool = false, reviewed: Bool = false, reflection: Bool = false) {
         self.id = id; self.title = title; self.detail = detail
         self.date = date; self.audio = audio; self.current = current
+        self.archived = archived; self.reviewed = reviewed; self.reflection = reflection
     }
 
     /// Title and second line from a note's first non-empty lines.
@@ -30,28 +37,120 @@ enum MenuTab: String, CaseIterable, Identifiable {
     var title: String { self == .stream ? "Stream" : "Folders" }
 }
 
+/// The desktop's note filter (`navigation::Filter`), with the same meanings.
+/// It narrows Stream and the notes inside folders; folders always show.
+enum NoteFilter: String, CaseIterable, Identifiable {
+    case active, all, reviewed, unreviewed, archived, reflections
+    static let storageKey = "menuFilter"
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .active: "Active"
+        case .all: "All"
+        case .reviewed: "Reviewed"
+        case .unreviewed: "Unreviewed"
+        case .archived: "Archived"
+        case .reflections: "Reflections"
+        }
+    }
+    var icon: String {
+        switch self {
+        case .active: "circle"
+        case .all: "tray.full"
+        case .reviewed: "checkmark.circle"
+        case .unreviewed: "circle.dashed"
+        case .archived: "archivebox"
+        case .reflections: "sparkles"
+        }
+    }
+    func matches(_ note: NoteListItem) -> Bool {
+        switch self {
+        case .all: true
+        case .active: !note.archived && !note.reflection
+        case .reviewed: note.reviewed
+        case .unreviewed: !note.reviewed && !note.archived
+        case .archived: note.archived
+        case .reflections: note.reflection
+        }
+    }
+    /// What an empty list says under this filter.
+    var empty: String {
+        switch self {
+        case .active, .all: "No notes"
+        case .reviewed: "No reviewed notes"
+        case .unreviewed: "No unreviewed notes"
+        case .archived: "No archived notes"
+        case .reflections: "No reflections"
+        }
+    }
+}
+
+/// The filter button: a native menu of the filters. The button names the
+/// filter in use, so it is always clear what the lists show.
+struct FilterMenu: View {
+    @Binding var filter: NoteFilter
+    /// The menu header's capsule; plain in a navigation bar.
+    var capsule = true
+
+    var body: some View {
+        Menu {
+            Picker("Show", selection: $filter) {
+                ForEach(NoteFilter.allCases) { Label($0.title, systemImage: $0.icon).tag($0) }
+            }
+        } label: {
+            if capsule {
+                HStack(spacing: 6) {
+                    Image(systemName: "line.3.horizontal.decrease").imageScale(.small)
+                    Text(filter.title)
+                }
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(.primary)
+                .padding(.horizontal, 14)
+                .frame(height: 38)
+                .background(Color(uiColor: .secondarySystemBackground), in: Capsule())
+                .overlay(Capsule().strokeBorder(.primary.opacity(0.12), lineWidth: 0.5))
+                .frame(height: 44)
+                .contentShape(Rectangle())
+            } else {
+                Label(filter.title, systemImage: "line.3.horizontal.decrease").labelStyle(.titleAndIcon)
+            }
+        }
+        // The new title swaps in place, without the label morphing.
+        .transaction { $0.animation = nil }
+        .accessibilityLabel("Filter")
+        .accessibilityValue(filter.title)
+    }
+}
+
 /// The notes on this device, newest first. Tapping one opens it.
 struct StreamList: View {
     let notes: [NoteListItem]
+    let filter: NoteFilter
     let open: (NoteListItem) -> Void
 
     var body: some View {
-        if notes.isEmpty {
-            Text("No notes on this phone yet.")
+        let shown = notes.filter(filter.matches)
+        if shown.isEmpty {
+            Text(notes.isEmpty ? "No notes on this phone yet." : "\(filter.empty).")
                 .font(.footnote).foregroundStyle(.secondary)
                 .frame(maxWidth: .infinity, minHeight: 96)
         } else {
             LazyVStack(alignment: .leading, spacing: 0) {
-                ForEach(notes) { note in
-                    Button { open(note) } label: { row(note) }
+                ForEach(shown) { note in
+                    Button { open(note) } label: { NoteRow(note: note) }
                         .buttonStyle(.plain)
                     Divider()
                 }
             }
         }
     }
+}
 
-    private func row(_ note: NoteListItem) -> some View {
+/// One note: title, second line, date, and a dot on the open page.
+struct NoteRow: View {
+    let note: NoteListItem
+
+    var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 10) {
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 6) {
@@ -87,76 +186,5 @@ struct StreamList: View {
             : Calendar.current.isDate(date, equalTo: .now, toGranularity: .year)
                 ? date.formatted(.dateTime.day().month(.abbreviated))
                 : date.formatted(.dateTime.day().month(.abbreviated).year(.twoDigits))
-    }
-}
-
-/// Placeholder: sample nested folders, only to see how a tree feels here.
-struct DemoFolders: View {
-    struct Node: Identifiable {
-        let name: String
-        var notes = 0
-        var children: [Node] = []
-        var id: String { name }
-    }
-
-    private static let sample: [Node] = [
-        Node(name: "Projects", notes: 3, children: [
-            Node(name: "Type", notes: 12, children: [
-                Node(name: "iOS", notes: 7), Node(name: "Desktop", notes: 9),
-                Node(name: "Sync", notes: 4, children: [Node(name: "Pairing", notes: 2)]),
-            ]),
-            Node(name: "House", notes: 5),
-        ]),
-        Node(name: "Reading", notes: 2, children: [
-            Node(name: "Books", notes: 14), Node(name: "Articles", notes: 31),
-        ]),
-        Node(name: "Journal", children: [
-            Node(name: "2026", children: [Node(name: "November", notes: 18), Node(name: "October", notes: 22)]),
-            Node(name: "2025", notes: 140),
-        ]),
-        Node(name: "Ideas", notes: 27),
-        Node(name: "Inbox", notes: 6),
-    ]
-
-    @State private var expanded: Set<String> = ["Projects"]
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            ForEach(Self.sample) { rows($0, depth: 0) }
-        }
-    }
-
-    private func rows(_ node: Node, depth: Int) -> AnyView {
-        let open = expanded.contains(node.name)
-        return AnyView(VStack(alignment: .leading, spacing: 0) {
-            Button {
-                withAnimation(.easeInOut(duration: 0.2)) {
-                    if open { expanded.remove(node.name) } else { expanded.insert(node.name) }
-                }
-            } label: {
-                HStack(spacing: 8) {
-                    Image(systemName: "chevron.right")
-                        .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-                        .rotationEffect(.degrees(open ? 90 : 0))
-                        .opacity(node.children.isEmpty ? 0 : 1)
-                        .frame(width: 12)
-                    Image(systemName: open && !node.children.isEmpty ? "folder.fill" : "folder")
-                        .foregroundStyle(.secondary)
-                    Text(node.name)
-                    Spacer()
-                    if node.notes > 0 {
-                        Text("\(node.notes)").font(.footnote).foregroundStyle(.secondary).monospacedDigit()
-                    }
-                }
-                .padding(.leading, CGFloat(depth) * 20)
-                .frame(minHeight: 44)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityValue(node.children.isEmpty ? "" : open ? "Expanded" : "Collapsed")
-            if open {
-                ForEach(node.children) { rows($0, depth: depth + 1) }
-            }
-        })
     }
 }

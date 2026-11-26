@@ -7,6 +7,10 @@ the queue); on a saved note, swiping left instead shifts it and slides in a
 strip of quick actions (Publish, Share, Move, Archive, Delete — placeholders
 for now). The menu lists the notes on this phone (**Stream**, newest first;
 tap one to open it) and, for now, sample **Folders**; only the list scrolls.
+The filter button next to Close narrows the notes like the desktop's filter
+(Active, All, Reviewed, Unreviewed, Archived, Reflections). In Folders, the
+chevron expands a folder in place and the row opens it on its own page
+(subfolders, then notes), pushed from the right; Archive is pinned below.
 **Settings** slides in from the right, like a native stack. **Settings → Appearance**
 picks a theme (System, Light, Paper, Sepia, Slate, Black) or custom background
 and text colors, the note font (including the bundled Intel One Mono, SIL OFL
