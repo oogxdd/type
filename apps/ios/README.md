@@ -5,7 +5,13 @@ menu button at the top left or swipe right from anywhere on the page to open the
 full-width menu. Swipe left from the page to open Sync (pairing, Sync now and
 the queue); on a saved note, swiping left instead shifts it and slides in a
 strip of quick actions (Publish, Share, Move, Archive, Delete — placeholders
-for now). Menu → Note actions and Note shifts left try other looks. Swipe back or tap the close button to return to your text. The
+for now). The menu lists the notes on this phone (**Stream**, newest first;
+tap one to open it) and, for now, sample **Folders**; only the list scrolls.
+**Settings** slides in from the right, like a native stack. **Settings → Appearance**
+picks a theme (System, Light, Paper, Sepia, Slate, Black) or custom background
+and text colors, the note font (including the bundled Intel One Mono, SIL OFL
+1.1) and size. **Settings → Additional appearance** holds the experiments:
+page transition, record button looks, pull gauge and note actions. Swipe back or tap the close button to return to your text. The
 menu and record buttons hide while you type; tap the page to show them again.
 Pull up past the bottom to file a page and start the next one. Pull down past
 the top to open the previous note, and again for the one before it. While
@@ -24,7 +30,7 @@ records on the next page. Type imports the previous take first, then records.
 ## Pair and sync
 
 1. On the desktop, open **Settings → Sync** and start hosting the intended notes folder.
-2. On the iPhone, open **Menu → Pair desktop** and point at the desktop QR.
+2. On the iPhone, open **Menu → Sync** and point at the desktop QR.
    You can also scan with the iPhone Camera. For TypeCapture, expand
    **Type Capture QR** on the desktop and aim at that code. Tap the Camera
    banner, then **Pair desktop** to confirm the destination.

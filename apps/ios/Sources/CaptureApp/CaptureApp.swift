@@ -68,7 +68,8 @@ private struct CaptureScreen: View {
         newPage: filePage, mic: microphoneTapped, sync: sync, pair: { try await delivery.pair($0) },
         previousPage: { await browse(forward: false) }, hasPrevious: hasPrevious,
         nextPage: { await browse(forward: true) }, hasNext: hasNext, audio: hasAudio ? box.recordingURL : nil,
-        viewing: box.current.wasQueued, date: box.current.created) {
+        viewing: box.current.wasQueued, date: box.current.created,
+        notes: listedPages, openNote: openListed) {
             EmptyView()
         }
         .onAppear { refreshCount() }
@@ -134,6 +135,34 @@ private struct CaptureScreen: View {
                 throw CaptureFailure.message("This recording cannot be read. Your text is still saved.")
             }
         }
+    }
+
+    /// The phone's queue and the open page (if it holds anything), newest first.
+    private func listedPages() -> [NoteListItem] {
+        func item(_ page: CapturePage, body: String, audio: Bool, current: Bool) -> NoteListItem {
+            let lines = NoteListItem.lines(of: body)
+            return NoteListItem(id: page.id.uuidString, title: lines.title ?? (audio ? "Audio note" : "Empty page"),
+                                detail: lines.detail, date: page.created, audio: audio, current: current)
+        }
+        var pages = ((try? box.queuedPages()) ?? []).map { item($0.page, body: $0.page.body, audio: $0.hasAudio, current: false) }
+        if box.current.wasQueued || hasAudio || !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            pages.append(item(box.current, body: text, audio: hasAudio, current: true))
+        }
+        return pages.sorted { ($0.date ?? .distantPast) > ($1.date ?? .distantPast) }
+    }
+
+    /// A page picked in the menu comes back to the editor; this one is queued.
+    private func openListed(_ id: String) async -> Bool {
+        guard !busy, let uuid = UUID(uuidString: id) else { return false }
+        busy = true
+        defer { busy = false }
+        await microphone.stop()?.value
+        do {
+            try saveCheckingAudio()
+            let opened = try box.reopen(id: uuid)
+            showCurrent()
+            return opened
+        } catch { self.error = error.localizedDescription; return false }
     }
 
     private func showCurrent() {

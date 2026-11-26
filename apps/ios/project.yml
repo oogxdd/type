@@ -17,7 +17,11 @@ targets:
   MobileWorkspace:
     type: framework
     platform: iOS
-    sources: [Sources/MobileWorkspace]
+    sources:
+      - Sources/MobileWorkspace
+      # Intel One Mono (SIL OFL 1.1), registered at runtime by BundledFonts.
+      - path: Resources/Fonts
+        buildPhase: resources
     dependencies:
       - target: TypeCoreBindings
     settings:

@@ -29,6 +29,11 @@ public struct PaperWorkspace<MenuRows: View>: View {
     let viewing: Bool
     let date: Date?
     @State private var playback = AudioPlayback()
+    /// The notes on this device for the menu, and opening one of them.
+    let notes: () -> [NoteListItem]
+    let openNote: (String) async -> Bool
+    @State private var menuNotes: [NoteListItem] = []
+    @State private var menuTab = MenuTab.stream
     let rows: MenuRows
 
     /// Which panel lies under the paper: the menu (swipe right) or sync (swipe left).
@@ -51,17 +56,20 @@ public struct PaperWorkspace<MenuRows: View>: View {
     @State private var freshOpacity = 1.0
     @State private var recordFades = false
     @AppStorage(FilingTransition.storageKey) private var filingTransition = FilingTransition.quick
-    @AppStorage(RecordButtonStyle.storageKey) private var recordButtonStyle = RecordButtonStyle.mic
-    @AppStorage(SavedFeedback.storageKey) private var savedFeedback = SavedFeedback.label
-    @AppStorage(MicIconSize.storageKey) private var micIconSize = MicIconSize.medium
-    @AppStorage(StopTransition.storageKey) private var stopTransition = StopTransition.sequentialFast
+    @AppStorage(AppearanceKey.preset) private var themePreset = ThemePreset.system
+    @AppStorage(AppearanceKey.background) private var themeBackground = "#EFE7FF"
+    @AppStorage(AppearanceKey.text) private var themeText = "#251536"
+    @AppStorage(AppearanceKey.font) private var noteFont = NoteFont.system
+    @AppStorage(AppearanceKey.fontSize) private var noteFontSize = PaperTheme.defaultFontSize
+    /// Read so a Dynamic Type change rescales the note font.
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @AppStorage(PullGauge.storageKey) private var pullGauge = true
     @AppStorage(NoteActionsStyle.storageKey) private var actionsStyle = NoteActionsStyle.overlayFlat
     /// Experiment: the note's left edge moves with quick actions.
     @AppStorage(NoteActionsStyle.shiftKey) private var actionsShift = true
     @AppStorage(NoteActionsWidth.storageKey) private var actionsWidthChoice = NoteActionsWidth.standard
     /// Experiment: the actions share the whole screen height, safe areas included.
-    @AppStorage("noteActionsFullHeight") private var actionsFullHeight = false
+    @AppStorage(NoteActionsStyle.fullHeightKey) private var actionsFullHeight = false
     @State private var hintOpacity = 1.0
     @State private var stripOpacity = 1.0
     @State private var controlsVisible = true
@@ -91,6 +99,8 @@ public struct PaperWorkspace<MenuRows: View>: View {
                 previousPage: (() async -> Bool)? = nil, hasPrevious: Bool = false,
                 nextPage: (() async -> Bool)? = nil, hasNext: Bool = false, audio: URL? = nil,
                 viewing: Bool = false, date: Date? = nil,
+                notes: @escaping () -> [NoteListItem] = { [] },
+                openNote: @escaping (String) async -> Bool = { _ in false },
                 @ViewBuilder menuRows: () -> MenuRows) {
         _text = text; _menuOpen = menuOpen; _invitation = invitation
         self.pageID = pageID; self.editable = editable
@@ -100,6 +110,7 @@ public struct PaperWorkspace<MenuRows: View>: View {
         self.previousPage = previousPage; self.hasPrevious = previousPage != nil && hasPrevious
         self.nextPage = nextPage; self.hasNext = nextPage != nil && hasNext
         self.audio = audio; self.viewing = viewing; self.date = date
+        self.notes = notes; self.openNote = openNote
         rows = menuRows()
     }
 
@@ -141,7 +152,18 @@ public struct PaperWorkspace<MenuRows: View>: View {
     /// A pull, filing or browsing transition owns the page.
     private var turning: Bool { filing || browsing }
 
+    /// Settings slides in from the right over the menu, like React Native's
+    /// native stack, and swipes back to it.
     public var body: some View {
+        NavigationStack {
+            workspace
+                .navigationTitle("Menu")
+                .toolbar(.hidden, for: .navigationBar)
+                .navigationDestination(isPresented: $preferences) { SettingsView() }
+        }
+    }
+
+    private var workspace: some View {
         GeometryReader { safe in
             GeometryReader { canvas in
                 let width = max(1, canvas.size.width)
@@ -159,8 +181,7 @@ public struct PaperWorkspace<MenuRows: View>: View {
                 }
                 let panelOpen = menuOpen || syncOpen || actionsOpen
                 ZStack(alignment: .leading) {
-                    menu
-                        .padding(safe.safeAreaInsets)
+                    menu(insets: safe.safeAreaInsets)
                         .frame(width: width)
                         .offset(x: (offset - width) * 0.25)
                         .opacity(showing == .menu ? 1 : 0)
@@ -196,7 +217,7 @@ public struct PaperWorkspace<MenuRows: View>: View {
                         .allowsHitTesting(!panelOpen) // Not while filing: that would drop the keyboard.
                         .accessibilityElement(children: .contain)
                         .accessibilityHidden(panelOpen)
-                        .background(Color(uiColor: .systemBackground))
+                        .background(theme.background)
                         .overlay(alignment: .trailing) {
                             if narrows && offset < 0 {
                                 Rectangle().fill(Color(uiColor: .separator)).frame(width: 0.5)
@@ -220,7 +241,7 @@ public struct PaperWorkspace<MenuRows: View>: View {
                             // pull beyond the strip never shows where it ends.
                             .background(alignment: .leading) {
                                 ZStack {
-                                    Color(uiColor: .systemBackground)
+                                    theme.background
                                     // Flat: the same tint as the panels under the paper.
                                     if flat { Color.black.opacity(0.08 * (1 - strip / width)) }
                                 }
@@ -265,6 +286,9 @@ public struct PaperWorkspace<MenuRows: View>: View {
             // bar, home indicator and keyboard once; nothing else insets it.
             .ignoresSafeArea()
         }
+        // The theme's paper is behind every panel too.
+        .background(theme.background.ignoresSafeArea())
+        .preferredColorScheme(theme.scheme)
         .tint(.primary)
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in keyboardUp = true }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in keyboardUp = false }
@@ -283,7 +307,7 @@ public struct PaperWorkspace<MenuRows: View>: View {
             controlsVisible = true
         }
         .onChange(of: menuOpen) { _, open in
-            if open { side = .menu }
+            if open { side = .menu; menuNotes = notes() }
             panelChanged(open)
         }
         .onChange(of: syncOpen) { _, open in
@@ -298,7 +322,6 @@ public struct PaperWorkspace<MenuRows: View>: View {
         .onChange(of: invitation != nil && editable && !working && !turning, initial: true) { _, present in
             if present { menuOpen = true; scanOnOpen = false; settings = true }
         }
-        .sheet(isPresented: $preferences) { SettingsView() }
         .sheet(isPresented: $settings, onDismiss: { invitation = nil }) {
             SyncSetupView(connection: connection, invitation: $invitation, scanOnOpen: scanOnOpen) { value in
                 try await pair(value)
@@ -322,8 +345,14 @@ public struct PaperWorkspace<MenuRows: View>: View {
 
     /// The editor's 1.53x line height adds its extra space above the glyphs,
     /// so the first line sits this much below a plain SwiftUI `Text`.
+    private var theme: PaperTheme {
+        _ = dynamicTypeSize
+        return PaperTheme(preset: themePreset, background: themeBackground, text: themeText,
+                          font: noteFont, size: noteFontSize)
+    }
+
     private var firstLineDrop: CGFloat {
-        let font = UIFont.preferredFont(forTextStyle: .body)
+        let font = theme.font
         return max(0, 1.53 * font.pointSize - font.lineHeight)
     }
 
@@ -349,7 +378,8 @@ public struct PaperWorkspace<MenuRows: View>: View {
                            },
                            previous: { step(forward: false) },
                            canPullFar: hasNext && !turning,
-                           next: { step(forward: true) })
+                           next: { step(forward: true) },
+                           font: theme.font, textColor: theme.text)
                 // Full screen without the keyboard (text scrolls under the
                 // status bar); with it, the editor ends at the keyboard.
                 .padding(.leading, insets.leading).padding(.trailing, insets.trailing)
@@ -357,7 +387,7 @@ public struct PaperWorkspace<MenuRows: View>: View {
                 // Cover rather than fade the UITextView itself, so it keeps
                 // first responder and the keyboard through the transition.
                 .overlay {
-                    Color(uiColor: .systemBackground).opacity(1 - oldOpacity).allowsHitTesting(false)
+                    theme.background.opacity(1 - oldOpacity).allowsHitTesting(false)
                 }
                 .accessibilityAction(named: "Start new note", filePage)
                 .accessibilityAction(named: "Open previous note") { if hasPrevious { step(forward: false) } }
@@ -370,7 +400,7 @@ public struct PaperWorkspace<MenuRows: View>: View {
             // page, so the hand-off to the new editor never crossfades.
             if (text.isEmpty || filing) && !viewing {
                 VStack {
-                    HStack { Text("Start typing…").font(.body).foregroundStyle(.secondary); Spacer() }
+                    HStack { Text("Start typing…").font(Font(theme.font)).foregroundStyle(Color(uiColor: theme.text).opacity(0.4)); Spacer() }
                     Spacer()
                 }.padding(.leading, 20).padding(.top, 56 + firstLineDrop).padding(insets)
                 .opacity(freshOpacity)
@@ -379,7 +409,7 @@ public struct PaperWorkspace<MenuRows: View>: View {
             // React Native capture feedback: the text stays put while a
             // background gradient rises over its last lines with the hint.
             let reveal = min(1, max(0, (pull - 52) / 20))
-            let paper = Color(uiColor: .systemBackground)
+            let paper = theme.background
             ZStack(alignment: .bottom) {
                 LinearGradient(stops: [.init(color: paper.opacity(0), location: 0),
                                        .init(color: paper.opacity(0.88), location: 0.37),
@@ -508,7 +538,7 @@ public struct PaperWorkspace<MenuRows: View>: View {
         .padding(.bottom, 8)
         .background {
             if audio != nil {
-                Color(uiColor: .systemBackground)
+                theme.background
                     .mask(LinearGradient(stops: [.init(color: .black, location: 0.85), .init(color: .clear, location: 1)],
                                          startPoint: .top, endPoint: .bottom))
             }
@@ -612,90 +642,39 @@ public struct PaperWorkspace<MenuRows: View>: View {
         }.buttonStyle(.plain).accessibilityLabel(label)
     }
 
-    private var menu: some View {
+    /// The header and the bottom rows (Sync and Settings) stay put; the list
+    /// between them scrolls edge to edge, so its indicator sits at the
+    /// screen's right edge rather than inside the menu's margin.
+    private func menu(insets: EdgeInsets) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack {
                 Text("Menu").font(.title2.weight(.semibold))
                 Spacer()
                 iconButton("Return to note", "xmark", size: 38) { setMenu(false) }
-            }.padding(.bottom, 22)
+            }
+            .padding(.bottom, 22)
+            .padding(.horizontal, 24)
+            .padding(.top, insets.top + 8)
+            // The header, rows and tabs stay put; only the list scrolls.
+            VStack(alignment: .leading, spacing: 0) {
+                rows
+                Picker("Notes", selection: $menuTab) {
+                    ForEach(MenuTab.allCases) { Text($0.title).tag($0) }
+                }
+                .pickerStyle(.segmented)
+                .padding(.vertical, 8)
+            }
+            .padding(.horizontal, 24)
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
-                    rows
-                    // History and folders will live here.
-                    Text("History and folders will appear here.")
-                        .font(.footnote).foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity, minHeight: 96)
-                        .background(RoundedRectangle(cornerRadius: 12)
-                            .strokeBorder(.secondary.opacity(0.3), style: StrokeStyle(lineWidth: 1, dash: [4, 4])))
-                        .padding(.top, 8)
-                        .accessibilityHidden(true)
-                    Divider().padding(.top, 16)
-                    // Experiments, compared without leaving the menu. Every
-                    // default is the owner's current pick (2026-11-26): Mic,
-                    // Medium, Seq. fast, Pull gauge on, Overlay flat, Note
-                    // shifts left on, Actions full height off, Standard width, Label.
-                    HStack {
-                        Label("Record button", systemImage: "mic")
-                        Spacer()
-                        Picker("Record button", selection: $recordButtonStyle) {
-                            ForEach(RecordButtonStyle.allCases) { Text($0.title).tag($0) }
-                        }
-                        .pickerStyle(.menu).labelsHidden()
+                    switch menuTab {
+                    case .stream: StreamList(notes: menuNotes, open: openFromMenu)
+                    case .folders: DemoFolders()
                     }
-                    .frame(minHeight: 48)
-                    HStack {
-                        Label("Mic icon size", systemImage: "mic")
-                        Spacer()
-                        Picker("Mic icon size", selection: $micIconSize) {
-                            ForEach(MicIconSize.allCases) { Text($0.title).tag($0) }
-                        }
-                        .pickerStyle(.menu).labelsHidden()
-                    }
-                    .frame(minHeight: 48)
-                    HStack {
-                        Label("Stop transition", systemImage: "stop.circle")
-                        Spacer()
-                        Picker("Stop transition", selection: $stopTransition) {
-                            ForEach(StopTransition.allCases) { Text($0.title).tag($0) }
-                        }
-                        .pickerStyle(.menu).labelsHidden()
-                    }
-                    .frame(minHeight: 48)
-                    Toggle(isOn: $pullGauge) { Label("Pull gauge", systemImage: "ruler") }
-                        .frame(minHeight: 48)
-                    HStack {
-                        Label("Note actions", systemImage: "sidebar.right")
-                        Spacer()
-                        Picker("Note actions", selection: $actionsStyle) {
-                            ForEach(NoteActionsStyle.allCases) { Text($0.title).tag($0) }
-                        }
-                        .pickerStyle(.menu).labelsHidden()
-                    }
-                    .frame(minHeight: 48)
-                    Toggle(isOn: $actionsShift) { Label("Note shifts left", systemImage: "arrow.left.to.line") }
-                        .frame(minHeight: 48)
-                    Toggle(isOn: $actionsFullHeight) { Label("Actions full height", systemImage: "arrow.up.and.down") }
-                        .frame(minHeight: 48)
-                    HStack {
-                        Label("Actions width", systemImage: "arrow.left.and.right")
-                        Spacer()
-                        Picker("Actions width", selection: $actionsWidthChoice) {
-                            ForEach(NoteActionsWidth.allCases) { Text($0.title).tag($0) }
-                        }
-                        .pickerStyle(.menu).labelsHidden()
-                    }
-                    .frame(minHeight: 48)
-                    HStack {
-                        Label("Saved feedback", systemImage: "checkmark.circle")
-                        Spacer()
-                        Picker("Saved feedback", selection: $savedFeedback) {
-                            ForEach(SavedFeedback.allCases) { Text($0.title).tag($0) }
-                        }
-                        .pickerStyle(.menu).labelsHidden()
-                    }
-                    .frame(minHeight: 48)
-                }.frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 24)
+                .padding(.bottom, 8)
             }
             // Sync and Settings stay pinned to the bottom of the menu.
             VStack(alignment: .leading, spacing: 0) {
@@ -710,19 +689,18 @@ public struct PaperWorkspace<MenuRows: View>: View {
                     settings = true
                 } label: {
                     if configured { menuLabel("Sync settings", icon: "slider.horizontal.3") }
-                    else { menuLabel("Pair desktop", icon: "qrcode.viewfinder") }
+                    else { menuLabel("Sync", icon: "arrow.triangle.2.circlepath") }
                 }
                 if let detail = status ?? desktop {
                     Text(detail).font(.footnote).foregroundStyle(.secondary)
                 }
-                if let pending, pending > 0 {
-                    Text("\(pending) queued").font(.footnote).foregroundStyle(.secondary)
-                }
-                Divider().padding(.top, (status ?? desktop) != nil || (pending ?? 0) > 0 ? 12 : 0)
-                Divider()
+                Divider().padding(.top, (status ?? desktop) != nil ? 12 : 0)
                 Button { preferences = true } label: { menuLabel("Settings", icon: "gearshape") }
             }
-        }.padding(.horizontal, 24).padding(.top, 8)
+            .padding(.horizontal, 24)
+            .padding(.bottom, max(insets.bottom, 12))
+        }
+        .padding(.leading, insets.leading).padding(.trailing, insets.trailing)
         .buttonStyle(.plain).disabled(working || !editable)
     }
 
@@ -805,8 +783,16 @@ public struct PaperWorkspace<MenuRows: View>: View {
         .buttonStyle(.plain).disabled(working || !editable)
     }
 
+    /// The menu closes as the note opens beneath it, unfocused.
+    private func openFromMenu(_ note: NoteListItem) {
+        setMenu(false)
+        guard !note.current else { return }
+        Task { _ = await openNote(note.id) }
+    }
+
     private func menuLabel(_ title: String, icon: String) -> some View {
         Label(title, systemImage: icon)
+            .imageScale(.small) // Icons a step under the title, not level with it.
             .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
             .contentShape(Rectangle())
     }
@@ -844,6 +830,7 @@ enum NoteActionsStyle: String, CaseIterable, Identifiable {
     case overlayFlat
     static let storageKey = "noteActionsStyle"
     static let shiftKey = "noteActionsShift"
+    static let fullHeightKey = "noteActionsFullHeight"
     var id: String { rawValue }
     var title: String {
         switch self {

@@ -148,3 +148,26 @@ import Testing
     #expect(box.current.body == "One")
     #expect(try box.pendingCount() == 2)
 }
+
+@MainActor @Test func menuListsQueuedPagesNewestFirstAndOpensOneById() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let box = try CaptureOutbox(root: root)
+    var ids: [UUID] = []
+    for body in ["Oldest", "Middle", "Newest"] {
+        try box.save(body)
+        if body == "Middle" { try Data("audio".utf8).write(to: box.recordingURL) }
+        ids.append(box.current.id)
+        try box.seal()
+        try await Task.sleep(for: .milliseconds(2))
+    }
+    let listed = try box.queuedPages()
+    #expect(listed.map(\.page.body) == ["Newest", "Middle", "Oldest"])
+    #expect(listed.map(\.hasAudio) == [false, true, false])
+
+    try box.save("Being written")
+    #expect(try box.reopen(id: ids[0]))
+    #expect(box.current.body == "Oldest")
+    #expect(try box.queuedPages().map(\.page.body) == ["Being written", "Newest", "Middle"])
+    #expect(try !box.reopen(id: UUID()))
+}

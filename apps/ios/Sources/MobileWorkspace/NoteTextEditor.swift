@@ -23,17 +23,15 @@ struct NoteTextEditor: UIViewRepresentable {
     /// the page and starts a new note.
     var canPullFar = false
     var next: () -> Void = {}
+    var font = UIFont.preferredFont(forTextStyle: .body)
+    var textColor = UIColor.label
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
     func makeUIView(context: Context) -> UITextView {
         let view = UITextView()
-        let font = UIFont.preferredFont(forTextStyle: .body)
-        let paragraph = NSMutableParagraphStyle()
-        // The React Native paper uses a line height of 1.53 times the font size.
-        paragraph.lineHeightMultiple = 1.53 * font.pointSize / font.lineHeight
-        view.font = font
-        view.typingAttributes[.paragraphStyle] = paragraph
-        view.adjustsFontForContentSizeCategory = true
+        view.backgroundColor = .clear // The paper behind it carries the theme.
+        applyStyle(to: view)
+        context.coordinator.style = styleKey
         view.contentInsetAdjustmentBehavior = .never
         view.textContainerInset = textInsets
         view.textContainer.lineFragmentPadding = 0
@@ -55,8 +53,32 @@ struct NoteTextEditor: UIViewRepresentable {
         UIEdgeInsets(top: 56 + chrome.top, left: 20, bottom: chrome.bottom, right: 20)
     }
 
+    /// The React Native paper uses a line height of 1.53 times the font size.
+    private var attributes: [NSAttributedString.Key: Any] {
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.lineHeightMultiple = 1.53 * font.pointSize / font.lineHeight
+        return [.font: font, .foregroundColor: textColor, .paragraphStyle: paragraph]
+    }
+
+    private var styleKey: String { "\(font.fontName) \(font.pointSize) \(textColor.hex)" }
+
+    private func applyStyle(to view: UITextView) {
+        view.font = font
+        view.textColor = textColor
+        view.tintColor = textColor
+        view.typingAttributes = attributes
+    }
+
     func updateUIView(_ view: UITextView, context: Context) {
         if view.textContainerInset != textInsets { view.textContainerInset = textInsets }
+        // A new theme, font or size restyles the text in place.
+        if context.coordinator.style != styleKey && view.markedTextRange == nil {
+            context.coordinator.style = styleKey
+            let selection = view.selectedRange
+            applyStyle(to: view)
+            replaceText(in: view)
+            view.selectedRange = selection
+        }
         let previousPage = context.coordinator.editor.pageID
         context.coordinator.editor = self
         if previousPage != pageID {
@@ -90,6 +112,7 @@ struct NoteTextEditor: UIViewRepresentable {
     final class Coordinator: NSObject, UITextViewDelegate, UIGestureRecognizerDelegate {
         var editor: NoteTextEditor
         var level = 0
+        var style = ""
         /// Fixed once the drag is recognized: true up (new note), false down (previous).
         var upward: Bool?
         var declined = false

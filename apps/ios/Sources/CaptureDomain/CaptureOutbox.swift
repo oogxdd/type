@@ -116,8 +116,29 @@ public struct CapturePage: Codable, Sendable {
     /// The oldest queued page captured after the current one, the same way.
     @discardableResult public func reopenNext() throws -> Bool { try reopen(newer: true) }
 
+    /// Queued pages, newest first, with whether each holds audio.
+    public func queuedPages() throws -> [(page: CapturePage, hasAudio: Bool)] {
+        try directories(pending)
+            .sorted { $0.lastPathComponent > $1.lastPathComponent }
+            .compactMap { folder in
+                guard let page = try? read(folder) else { return nil }
+                return (page, files.fileExists(atPath: folder.appendingPathComponent("audio.m4a").path))
+            }
+    }
+
+    /// Takes a specific queued page back into the editor, the same way.
+    @discardableResult public func reopen(id: UUID) throws -> Bool {
+        let folder = pending.appendingPathComponent(id.uuidString)
+        guard !sending, files.fileExists(atPath: folder.path) else { return false }
+        return try reopen(folder)
+    }
+
     private func reopen(newer: Bool) throws -> Bool {
         guard !sending, let folder = try neighbor(newer: newer) else { return false }
+        return try reopen(folder)
+    }
+
+    private func reopen(_ folder: URL) throws -> Bool {
         let page = try read(folder)
         try seal()
         // Sealing moved a written page away; a blank one is still here.

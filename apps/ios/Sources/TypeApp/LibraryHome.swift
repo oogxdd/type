@@ -43,14 +43,15 @@ struct LibraryHome: View {
                        nextPage: { await browse(forward: true) },
                        hasNext: loaded && neighbor(forward: true) != nil,
                        audio: hasAudio ? recordingURL : nil,
-                       viewing: browsed, date: noteDate) {
+                       viewing: browsed, date: noteDate,
+                       notes: streamNotes, openNote: openListed) {
             Button {
                 perform {
                     try await leavePage()
                     library = true
                 }
             } label: {
-                Label("Library", systemImage: "books.vertical").padding(.vertical, 14)
+                Label("Library", systemImage: "books.vertical").imageScale(.small).padding(.vertical, 14)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }.disabled(!loaded || busy)
             Divider()
@@ -100,11 +101,23 @@ struct LibraryHome: View {
     }
 
     /// Stream notes are named by their UUIDv7, which starts with the time.
-    private var noteDate: Date? {
-        guard let path = model.draft?.path else { return nil }
+    private var noteDate: Date? { model.draft?.path.flatMap(Self.date(of:)) }
+
+    private static func date(of path: String) -> Date? {
         let hex = ((path as NSString).lastPathComponent).replacingOccurrences(of: "-", with: "").prefix(12)
         guard hex.count == 12, let ms = UInt64(hex, radix: 16) else { return nil }
         return Date(timeIntervalSince1970: Double(ms) / 1000)
+    }
+
+    /// Stream, newest first, for the menu.
+    private func streamNotes() -> [NoteListItem] {
+        (model.tree?.find("_system/stream")?.notes ?? []).map { note in
+            let summary = model.summaries[note.path]
+            return NoteListItem(id: note.path, title: summary?.title.isEmpty == false ? summary!.title : "Untitled",
+                                detail: summary?.second_line.isEmpty == false ? summary?.second_line : nil,
+                                date: Self.date(of: note.path), audio: false,
+                                current: note.path == model.draft?.path)
+        }
     }
 
     /// The previous note is listed after this one in its folder (Stream is
@@ -122,14 +135,24 @@ struct LibraryHome: View {
     /// Pull down, or a short pull up while browsing: save and leave this
     /// page, then open its neighbor.
     private func browse(forward: Bool) async -> Bool {
+        // Chosen before leaving: an emptied note is deleted on the way out.
+        await open { neighbor(forward: forward) }
+    }
+
+    /// From the menu's Stream list.
+    private func openListed(_ path: String) async -> Bool {
+        await open { model.tree?.find("_system/stream")?.notes.first { $0.path == path } }
+    }
+
+    /// Save and leave this page, then open `target` (chosen after the save).
+    private func open(_ target: () -> NoteEntry?) async -> Bool {
         guard !busy else { return false }
         busy = true
         defer { busy = false }
         do {
             try await finishAudio().value
             guard await model.flush() else { throw CaptureFailure.message(model.error ?? "Could not save the current note.") }
-            // Chosen before leaving: an emptied note is deleted on the way out.
-            guard let target = neighbor(forward: forward) else { return false }
+            guard let target = target() else { return false }
             try await leavePage()
             await model.open(target)
             guard model.draft != nil else { startPage(); return false }
