@@ -56,6 +56,10 @@ public struct PaperWorkspace<MenuRows: View>: View {
     @AppStorage(MicIconSize.storageKey) private var micIconSize = MicIconSize.medium
     @AppStorage(StopTransition.storageKey) private var stopTransition = StopTransition.sequentialFast
     @AppStorage(PullGauge.storageKey) private var pullGauge = true
+    @AppStorage(NoteActionsStyle.storageKey) private var actionsStyle = NoteActionsStyle.overlayFlat
+    /// Experiment: the note's left edge moves with quick actions.
+    @AppStorage(NoteActionsStyle.shiftKey) private var actionsShift = true
+    @AppStorage(NoteActionsWidth.storageKey) private var actionsWidthChoice = NoteActionsWidth.standard
     @State private var hintOpacity = 1.0
     @State private var stripOpacity = 1.0
     @State private var controlsVisible = true
@@ -127,8 +131,10 @@ public struct PaperWorkspace<MenuRows: View>: View {
         withAnimation(motion) { actionsOpen = open }
     }
 
-    /// The quick actions strip: a little under a third of the screen.
-    private func actionsWidth(_ width: CGFloat) -> CGFloat { min(136, (width * 0.3).rounded()) }
+    /// The quick actions strip, from a little under a third of the screen.
+    private func actionsWidth(_ width: CGFloat) -> CGFloat {
+        min(actionsWidthChoice.limit, (width * actionsWidthChoice.fraction).rounded())
+    }
 
     /// A pull, filing or browsing transition owns the page.
     private var turning: Bool { filing || browsing }
@@ -140,9 +146,9 @@ public struct PaperWorkspace<MenuRows: View>: View {
                 let strip = actionsWidth(width)
                 let showing = menuOpen ? Side.menu : syncOpen ? .sync : actionsOpen ? .actions : side
                 let base: CGFloat = menuOpen ? width : syncOpen ? -width : actionsOpen ? -strip : 0
-                // The paper moves right over the menu, or left over sync or
-                // (on a saved note) only as far as the quick actions, with
-                // some resistance beyond them.
+                // The paper moves right over the menu or left over sync. On a
+                // saved note it narrows as far as the quick actions, with some
+                // resistance beyond them.
                 let raw = base + drag
                 let offset: CGFloat = switch showing {
                 case .menu: min(width, max(0, raw))
@@ -167,31 +173,67 @@ public struct PaperWorkspace<MenuRows: View>: View {
                         .allowsHitTesting(syncOpen)
                         .accessibilityElement(children: .contain)
                         .accessibilityHidden(!syncOpen)
-                    quickActions(insets: safe.safeAreaInsets, width: strip)
-                        .frame(maxWidth: .infinity, alignment: .trailing)
-                        .opacity(showing == .actions ? 1 : 0)
-                        .allowsHitTesting(actionsOpen)
-                        .accessibilityElement(children: .contain)
-                        .accessibilityHidden(!actionsOpen)
+                    if actionsStyle == .narrow {
+                        quickActions(insets: safe.safeAreaInsets, width: strip)
+                            .frame(maxWidth: .infinity, alignment: .trailing)
+                            .opacity(showing == .actions ? 1 : 0)
+                            .allowsHitTesting(actionsOpen)
+                            .accessibilityElement(children: .contain)
+                            .accessibilityHidden(!actionsOpen)
+                    }
                     // The covered panel is dimmed and brightens as the page
                     // slides away, instead of an edge shadow.
                     Color.black.opacity(0.08 * (1 - abs(offset) / width))
                         .allowsHitTesting(false)
                         .accessibilityHidden(true)
+                    // Quick actions keep the note's left edge in place: either
+                    // the note narrows from the right (the text reflows) or
+                    // the actions slide over it. Menu and sync move the page.
+                    let narrows = showing == .actions && actionsStyle == .narrow && !actionsShift
                     paper(insets: safe.safeAreaInsets)
                         .allowsHitTesting(!panelOpen) // Not while filing: that would drop the keyboard.
                         .accessibilityElement(children: .contain)
                         .accessibilityHidden(panelOpen)
                         .background(Color(uiColor: .systemBackground))
+                        .overlay(alignment: .trailing) {
+                            if narrows && offset < 0 {
+                                Rectangle().fill(Color(uiColor: .separator)).frame(width: 0.5)
+                                    .accessibilityHidden(true)
+                            }
+                        }
                         .overlay {
-                            // Tapping the shifted note puts it back.
+                            // Tapping the narrowed note puts it back.
                             if actionsOpen {
                                 Color.clear.contentShape(Rectangle())
                                     .onTapGesture { setActions(false) }
                                     .accessibilityHidden(true)
                             }
                         }
-                        .offset(x: offset)
+                        .frame(width: narrows ? width + offset : width)
+                        .offset(x: showing == .actions && !actionsShift ? 0 : offset)
+                    if actionsStyle != .narrow && showing == .actions {
+                        let flat = actionsStyle == .overlayFlat
+                        quickActions(insets: safe.safeAreaInsets, width: strip)
+                            // The background runs on past the right edge, so a
+                            // pull beyond the strip never shows where it ends.
+                            .background(alignment: .leading) {
+                                ZStack {
+                                    Color(uiColor: .systemBackground)
+                                    // Flat: the same tint as the panels under the paper.
+                                    if flat { Color.black.opacity(0.08 * (1 - strip / width)) }
+                                }
+                                .frame(width: strip + width)
+                            }
+                            .overlay(alignment: .leading) {
+                                Rectangle().fill(Color(uiColor: .separator)).frame(width: 0.5)
+                            }
+                            .shadow(color: .black.opacity(flat ? 0 : 0.1 * min(1, -offset / strip)), radius: 12)
+                            .offset(x: strip + offset)
+                            .frame(maxWidth: .infinity, alignment: .trailing)
+                            .allowsHitTesting(actionsOpen)
+                            .accessibilityElement(children: .contain)
+                            .accessibilityHidden(!actionsOpen)
+                    }
                 }
                 .clipped()
                 .contentShape(Rectangle())
@@ -587,7 +629,10 @@ public struct PaperWorkspace<MenuRows: View>: View {
                         .padding(.top, 8)
                         .accessibilityHidden(true)
                     Divider().padding(.top, 16)
-                    // Experiment: compare record-button looks without leaving the menu.
+                    // Experiments, compared without leaving the menu. Every
+                    // default is the owner's current pick (2026-11-26): Mic,
+                    // Medium, Seq. fast, Pull gauge on, Overlay flat, Note
+                    // shifts left on, Standard width, Label.
                     HStack {
                         Label("Record button", systemImage: "mic")
                         Spacer()
@@ -617,6 +662,26 @@ public struct PaperWorkspace<MenuRows: View>: View {
                     .frame(minHeight: 48)
                     Toggle(isOn: $pullGauge) { Label("Pull gauge", systemImage: "ruler") }
                         .frame(minHeight: 48)
+                    HStack {
+                        Label("Note actions", systemImage: "sidebar.right")
+                        Spacer()
+                        Picker("Note actions", selection: $actionsStyle) {
+                            ForEach(NoteActionsStyle.allCases) { Text($0.title).tag($0) }
+                        }
+                        .pickerStyle(.menu).labelsHidden()
+                    }
+                    .frame(minHeight: 48)
+                    Toggle(isOn: $actionsShift) { Label("Note shifts left", systemImage: "arrow.left.to.line") }
+                        .frame(minHeight: 48)
+                    HStack {
+                        Label("Actions width", systemImage: "arrow.left.and.right")
+                        Spacer()
+                        Picker("Actions width", selection: $actionsWidthChoice) {
+                            ForEach(NoteActionsWidth.allCases) { Text($0.title).tag($0) }
+                        }
+                        .pickerStyle(.menu).labelsHidden()
+                    }
+                    .frame(minHeight: 48)
                     HStack {
                         Label("Saved feedback", systemImage: "checkmark.circle")
                         Spacer()
@@ -751,4 +816,64 @@ private struct PlaybackSource: Equatable {
     var page: UUID
     var audio: URL?
     var takes: Int
+}
+
+/// Experiment: how quick actions appear on a saved note, combined with
+/// "Note shifts left" (`shiftKey`).
+///
+/// Owner's ranking so far (2026-11-26):
+/// 1. Overlay flat + shift — the default.
+/// 2. Overlay without shift.
+/// 3. Overlay flat without shift — so-so, kept as a fallback.
+/// Narrow (with or without shift) is out of the running.
+enum NoteActionsStyle: String, CaseIterable, Identifiable {
+    /// The note narrows from the right; its left edge stays put.
+    case narrow
+    /// The actions slide in over the note's right edge, with a shadow.
+    case overlay
+    /// The same, on the tinted background of Narrow and without a shadow.
+    case overlayFlat
+    static let storageKey = "noteActionsStyle"
+    static let shiftKey = "noteActionsShift"
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .narrow: "Narrow"
+        case .overlay: "Overlay"
+        case .overlayFlat: "Overlay flat"
+        }
+    }
+}
+
+/// Experiment: the quick actions strip's width (share of the screen, capped).
+enum NoteActionsWidth: String, CaseIterable, Identifiable {
+    /// 30%, at most 136 pt (~117 pt on a 390 pt iPhone).
+    case standard
+    /// 36%, at most 164 pt (~140 pt).
+    case wider
+    /// 44%, at most 200 pt (~172 pt).
+    case widest
+    static let storageKey = "noteActionsWidth"
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .standard: "Standard"
+        case .wider: "Wider"
+        case .widest: "Widest"
+        }
+    }
+    var fraction: CGFloat {
+        switch self {
+        case .standard: 0.30
+        case .wider: 0.36
+        case .widest: 0.44
+        }
+    }
+    var limit: CGFloat {
+        switch self {
+        case .standard: 136
+        case .wider: 164
+        case .widest: 200
+        }
+    }
 }
