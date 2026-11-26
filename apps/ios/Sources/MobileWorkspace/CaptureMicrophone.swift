@@ -79,7 +79,8 @@ private actor RecordingDevice {
         sampling = Task {
             while !Task.isCancelled, let sample = await device.sample(), request == token {
                 elapsed = sample.duration
-                if levels.count == 28 { levels.removeFirst() }
+                // ~12 s at 75 ms: enough to fill a full-width meter.
+                if levels.count >= 160 { levels.removeFirst() }
                 levels.append(min(1, max(0, (sample.power + 55) / 55)))
                 try? await Task.sleep(for: .milliseconds(75))
             }

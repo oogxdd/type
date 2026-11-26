@@ -233,7 +233,10 @@ public struct PaperWorkspace<MenuRows: View>: View {
             let onPage = microphone.recording || (shown && (attached || recordedPage == pageID || text.allSatisfy(\.isWhitespace)))
             // The blank page offers Record; it fades in with the placeholder.
             if onPage || (filing && shown) {
-                RecordingControl(microphone: microphone, action: mic)
+                // Show the controls in the same update as Stop, so a writer who
+                // typed while recording does not see the button blink out.
+                RecordingControl(microphone: microphone) { controlsVisible = true; mic() }
+                    .padding(.leading, insets.leading + 20)
                     .padding(.trailing, insets.trailing + 32).padding(.bottom, insets.bottom + 36)
                     .disabled(working || !editable || filing)
                     .opacity(recordFades ? freshOpacity : 1)
