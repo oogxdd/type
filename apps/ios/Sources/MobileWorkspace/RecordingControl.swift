@@ -27,6 +27,48 @@ enum MicIconSize: String, CaseIterable, Identifiable {
     var points: CGFloat { self == .large ? 24 : self == .medium ? 20 : 17 }
 }
 
+/// Experimental ways the mic returns after Stop (start stays as it is).
+enum StopTransition: String, CaseIterable, Identifiable {
+    /// The reverse of start: the square shrinks while the mic fades in.
+    case mirror
+    /// The square shrinks first; the mic fades in just after.
+    case sequential
+    /// The mic grows in from slightly smaller while the square shrinks.
+    case grow
+    /// Nothing changes size: the square fades out as the mic fades in.
+    case crossfade
+    static let storageKey = "stopTransition"
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .mirror: "Mirror"
+        case .sequential: "Sequential"
+        case .grow: "Grow"
+        case .crossfade: "Crossfade"
+        }
+    }
+
+    /// Insertion of the mic glyph after Stop; removal at start stays a fade.
+    var micTransition: AnyTransition {
+        switch self {
+        case .mirror, .crossfade:
+            return .opacity
+        case .sequential:
+            return .asymmetric(insertion: .opacity.animation(.easeOut(duration: 0.18).delay(0.16)),
+                               removal: .opacity)
+        case .grow:
+            return .asymmetric(insertion: .scale(scale: 0.6).combined(with: .opacity), removal: .opacity)
+        }
+    }
+
+    /// The stop square grows in at start in every variant; at Stop it
+    /// shrinks away, except Crossfade, where it fades in place.
+    var squareTransition: AnyTransition {
+        .asymmetric(insertion: .scale(scale: 0.01),
+                    removal: self == .crossfade ? .opacity : .scale(scale: 0.01))
+    }
+}
+
 /// How Stop confirms that the take was written.
 enum SavedFeedback: String, CaseIterable, Identifiable {
     /// The button turns green with a check, then returns.
@@ -47,9 +89,10 @@ struct RecordingControl: View {
     private enum Confirmation { case idle, closing, saved }
     @State private var confirmation = Confirmation.idle
     @State private var confirmationID = 0
-    @AppStorage(RecordButtonStyle.storageKey) private var style = RecordButtonStyle.redDot
-    @AppStorage(SavedFeedback.storageKey) private var feedback = SavedFeedback.check
-    @AppStorage(MicIconSize.storageKey) private var micSize = MicIconSize.large
+    @AppStorage(RecordButtonStyle.storageKey) private var style = RecordButtonStyle.mic
+    @AppStorage(SavedFeedback.storageKey) private var feedback = SavedFeedback.label
+    @AppStorage(MicIconSize.storageKey) private var micSize = MicIconSize.medium
+    @AppStorage(StopTransition.storageKey) private var stopTransition = StopTransition.sequential
     private let diameter: CGFloat = 62
 
     /// Quieter than `.red` / `.green`, so the control does not shout on the paper.
@@ -103,11 +146,17 @@ struct RecordingControl: View {
                     RoundedRectangle(cornerRadius: innerSize / (microphone.recording ? 4.4 : 2))
                         .fill(showsCheck ? done : idle && style == .grayDot ? gray : tint)
                         .frame(width: innerSize, height: innerSize)
+                    if style.glyph && microphone.recording {
+                        RoundedRectangle(cornerRadius: 5)
+                            .fill(tint)
+                            .frame(width: (diameter * 0.355).rounded(), height: (diameter * 0.355).rounded())
+                            .transition(stopTransition.squareTransition)
+                    }
                     if style.glyph && idle {
                         Image(systemName: "mic")
                             .font(.system(size: micSize.points))
                             .foregroundStyle(style == .outline ? .secondary : .primary)
-                            .transition(.opacity)
+                            .transition(stopTransition.micTransition)
                     }
                     if showsCheck && confirmation == .saved {
                         Image(systemName: "checkmark")
@@ -146,7 +195,7 @@ struct RecordingControl: View {
     /// the style's own mark when idle (zero size where a glyph stands in).
     private var innerSize: CGFloat {
         let full = (diameter * 0.71).rounded()
-        if microphone.recording { return (diameter * 0.355).rounded() }
+        if microphone.recording { return style.glyph ? 0 : (diameter * 0.355).rounded() }
         if showsCheck { return full }
         switch style {
         case .redDot, .grayDot: return full

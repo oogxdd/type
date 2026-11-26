@@ -26,9 +26,10 @@ public struct PaperWorkspace<MenuRows: View>: View {
     @State private var freshOpacity = 1.0
     @State private var recordFades = false
     @AppStorage(FilingTransition.storageKey) private var filingTransition = FilingTransition.quick
-    @AppStorage(RecordButtonStyle.storageKey) private var recordButtonStyle = RecordButtonStyle.redDot
-    @AppStorage(SavedFeedback.storageKey) private var savedFeedback = SavedFeedback.check
-    @AppStorage(MicIconSize.storageKey) private var micIconSize = MicIconSize.large
+    @AppStorage(RecordButtonStyle.storageKey) private var recordButtonStyle = RecordButtonStyle.mic
+    @AppStorage(SavedFeedback.storageKey) private var savedFeedback = SavedFeedback.label
+    @AppStorage(MicIconSize.storageKey) private var micIconSize = MicIconSize.medium
+    @AppStorage(StopTransition.storageKey) private var stopTransition = StopTransition.sequential
     @State private var hintOpacity = 1.0
     @State private var stripOpacity = 1.0
     @State private var controlsVisible = true
@@ -340,6 +341,15 @@ public struct PaperWorkspace<MenuRows: View>: View {
                         Spacer()
                         Picker("Mic icon size", selection: $micIconSize) {
                             ForEach(MicIconSize.allCases) { Text($0.title).tag($0) }
+                        }
+                        .pickerStyle(.menu).labelsHidden()
+                    }
+                    .frame(minHeight: 48)
+                    HStack {
+                        Label("Stop transition", systemImage: "stop.circle")
+                        Spacer()
+                        Picker("Stop transition", selection: $stopTransition) {
+                            ForEach(StopTransition.allCases) { Text($0.title).tag($0) }
                         }
                         .pickerStyle(.menu).labelsHidden()
                     }
