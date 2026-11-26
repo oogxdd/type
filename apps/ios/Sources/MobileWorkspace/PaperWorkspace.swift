@@ -147,6 +147,13 @@ public struct PaperWorkspace<MenuRows: View>: View {
         } message: { Text(failure ?? "") }
     }
 
+    /// The editor's 1.53x line height adds its extra space above the glyphs,
+    /// so the first line sits this much below a plain SwiftUI `Text`.
+    private var firstLineDrop: CGFloat {
+        let font = UIFont.preferredFont(forTextStyle: .body)
+        return max(0, 1.53 * font.pointSize - font.lineHeight)
+    }
+
     private func paper(insets: EdgeInsets) -> some View {
         ZStack {
             NoteTextEditor(text: Binding(get: { text }, set: { value in
@@ -179,7 +186,7 @@ public struct PaperWorkspace<MenuRows: View>: View {
                 VStack {
                     HStack { Text("Start typing…").font(.body).foregroundStyle(.secondary); Spacer() }
                     Spacer()
-                }.padding(.leading, 20).padding(.top, 56).padding(insets)
+                }.padding(.leading, 20).padding(.top, 56 + firstLineDrop).padding(insets)
                 .opacity(freshOpacity)
                 .allowsHitTesting(false).accessibilityHidden(true)
             }
@@ -239,21 +246,22 @@ public struct PaperWorkspace<MenuRows: View>: View {
         var still = Transaction()
         still.disablesAnimations = true
         withTransaction(still) { filing = true; freshOpacity = 0 }
-        // React Native's "pause" transition (capture-motion.ts, 818 ms): the
+        // React Native's "pause" transition (capture-motion.ts), quickened: the
         // page stays put, the release hint fades, the old text dissolves, a
         // beat of blank paper, then the fresh placeholder appears. The editor
         // is replaced (and focused) as soon as the old text is fully covered
-        // and the save succeeds; the placeholder finishes fading over it.
+        // and the save succeeds; the placeholder fades in with the caret.
         if reduceMotion {
             oldOpacity = 0; hintOpacity = 0; stripOpacity = 0; freshOpacity = 1
         } else {
-            withAnimation(.linear(duration: 0.179)) { hintOpacity = 0 }
-            withAnimation(.linear(duration: 0.303).delay(0.078)) { oldOpacity = 0 }
-            withAnimation(.linear(duration: 0.078).delay(0.370)) { stripOpacity = 0 }
-            withAnimation(.linear(duration: 0.314).delay(0.459)) { freshOpacity = 1 }
+            // RN's first half compressed ~0.52x so the text is covered by
+            // 200 ms. The placeholder starts with the caret (see below).
+            withAnimation(.linear(duration: 0.094)) { hintOpacity = 0 }
+            withAnimation(.linear(duration: 0.159).delay(0.041)) { oldOpacity = 0 }
+            withAnimation(.linear(duration: 0.041).delay(0.194)) { stripOpacity = 0 }
         }
         Task { @MainActor in
-            if !reduceMotion { try? await Task.sleep(for: .milliseconds(381)) }
+            if !reduceMotion { try? await Task.sleep(for: .milliseconds(200)) }
             let saved = await newPage()
             if saved {
                 // A still update: the new page is blank under the cover, and
@@ -263,6 +271,9 @@ public struct PaperWorkspace<MenuRows: View>: View {
                     oldOpacity = 1; hintOpacity = 1; stripOpacity = 1
                     pull = 0; ready = false
                 }
+                // The caret appears in this update; the placeholder (RN's
+                // 314 ms fade) starts in the same frame, however long the save took.
+                withAnimation(reduceMotion ? nil : .linear(duration: 0.314)) { freshOpacity = 1 }
             } else {
                 // Keep the intact draft; bring it back where it was.
                 filedPage = nil
