@@ -53,6 +53,7 @@ public struct PaperWorkspace<MenuRows: View>: View {
     @AppStorage(SavedFeedback.storageKey) private var savedFeedback = SavedFeedback.label
     @AppStorage(MicIconSize.storageKey) private var micIconSize = MicIconSize.medium
     @AppStorage(StopTransition.storageKey) private var stopTransition = StopTransition.sequentialFast
+    @AppStorage(PullGauge.storageKey) private var pullGauge = true
     @State private var hintOpacity = 1.0
     @State private var stripOpacity = 1.0
     @State private var controlsVisible = true
@@ -332,6 +333,21 @@ public struct PaperWorkspace<MenuRows: View>: View {
             .padding(.top, insets.top + 48 + headerDrop)
             .opacity(min(1, max(0, (pullDown - 52) / 20)) * topHintOpacity)
             .allowsHitTesting(false).accessibilityHidden(true)
+
+            if pullGauge {
+                // Experiment: how far to pull, at the right edge.
+                PullGauge(distance: pull, thresholds: hasNext ? [100, 150] : [100], level: pullLevel)
+                    .padding(.trailing, insets.trailing + 6)
+                    .padding(.bottom, (keyboardUp ? 0 : insets.bottom) + 16)
+                    .padding(.bottom, keyboardUp ? insets.bottom : 0)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+                    .opacity(min(1, pull / 24) * hintOpacity)
+                PullGauge(distance: pullDown, thresholds: [100], level: readyDown ? 1 : 0, fromTop: true)
+                    .padding(.trailing, insets.trailing + 6)
+                    .padding(.top, insets.top + 60 + headerDrop)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+                    .opacity(min(1, pullDown / 24) * topHintOpacity)
+            }
         }
         .overlay(alignment: .top) {
             if viewing { header(insets: insets).opacity(oldOpacity) }
@@ -554,6 +570,8 @@ public struct PaperWorkspace<MenuRows: View>: View {
                         .pickerStyle(.menu).labelsHidden()
                     }
                     .frame(minHeight: 48)
+                    Toggle(isOn: $pullGauge) { Label("Pull gauge", systemImage: "ruler") }
+                        .frame(minHeight: 48)
                     HStack {
                         Label("Saved feedback", systemImage: "checkmark.circle")
                         Spacer()
