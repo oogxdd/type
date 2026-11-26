@@ -25,12 +25,14 @@ public struct PaperWorkspace<MenuRows: View>: View {
     /// on this; it may keep fading after the editor has been handed over.
     @State private var freshOpacity = 1.0
     @State private var recordFades = false
+    @AppStorage(FilingTransition.storageKey) private var filingTransition = FilingTransition.quick
     @State private var hintOpacity = 1.0
     @State private var stripOpacity = 1.0
     @State private var controlsVisible = true
     @State private var keyboardUp = false
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
     @State private var settings = false
+    @State private var preferences = false
     @State private var scanOnOpen = false
     @State private var filing = false
     @State private var status: String?
@@ -134,6 +136,7 @@ public struct PaperWorkspace<MenuRows: View>: View {
         .onChange(of: invitation != nil && editable && !working && !filing, initial: true) { _, present in
             if present { menuOpen = true; scanOnOpen = false; settings = true }
         }
+        .sheet(isPresented: $preferences) { SettingsView() }
         .sheet(isPresented: $settings, onDismiss: { invitation = nil }) {
             SyncSetupView(connection: connection, invitation: $invitation, scanOnOpen: scanOnOpen) { value in
                 try await pair(value)
@@ -246,22 +249,21 @@ public struct PaperWorkspace<MenuRows: View>: View {
         var still = Transaction()
         still.disablesAnimations = true
         withTransaction(still) { filing = true; freshOpacity = 0 }
-        // React Native's "pause" transition (capture-motion.ts), quickened: the
-        // page stays put, the release hint fades, the old text dissolves, a
-        // beat of blank paper, then the fresh placeholder appears. The editor
-        // is replaced (and focused) as soon as the old text is fully covered
-        // and the save succeeds; the placeholder fades in with the caret.
+        // React Native's "pause" transition (capture-motion.ts): the page
+        // stays put, the release hint fades, the old text dissolves, then the
+        // fresh placeholder appears. The editor is replaced (and focused) as
+        // soon as the old text is fully covered and the save succeeds.
+        let timing = filingTransition
+        let released = ContinuousClock.now
         if reduceMotion {
             oldOpacity = 0; hintOpacity = 0; stripOpacity = 0; freshOpacity = 1
         } else {
-            // RN's first half compressed ~0.52x so the text is covered by
-            // 200 ms. The placeholder starts with the caret (see below).
-            withAnimation(.linear(duration: 0.094)) { hintOpacity = 0 }
-            withAnimation(.linear(duration: 0.159).delay(0.041)) { oldOpacity = 0 }
-            withAnimation(.linear(duration: 0.041).delay(0.194)) { stripOpacity = 0 }
+            withAnimation(.linear(duration: timing.hint.duration).delay(timing.hint.delay)) { hintOpacity = 0 }
+            withAnimation(.linear(duration: timing.oldText.duration).delay(timing.oldText.delay)) { oldOpacity = 0 }
+            withAnimation(.linear(duration: timing.strip.duration).delay(timing.strip.delay)) { stripOpacity = 0 }
         }
         Task { @MainActor in
-            if !reduceMotion { try? await Task.sleep(for: .milliseconds(200)) }
+            if !reduceMotion { try? await Task.sleep(for: .seconds(timing.handoff)) }
             let saved = await newPage()
             if saved {
                 // A still update: the new page is blank under the cover, and
@@ -271,9 +273,11 @@ public struct PaperWorkspace<MenuRows: View>: View {
                     oldOpacity = 1; hintOpacity = 1; stripOpacity = 1
                     pull = 0; ready = false
                 }
-                // The caret appears in this update; the placeholder (RN's
-                // 314 ms fade) starts in the same frame, however long the save took.
-                withAnimation(reduceMotion ? nil : .linear(duration: 0.314)) { freshOpacity = 1 }
+                // The caret appears in this update. The placeholder starts at
+                // its scheduled time, or in this same frame if the save ran late.
+                let elapsed = (ContinuousClock.now - released) / .seconds(1)
+                let wait = max(0, timing.placeholderStart - elapsed)
+                withAnimation(reduceMotion ? nil : .linear(duration: timing.placeholderDuration).delay(wait)) { freshOpacity = 1 }
             } else {
                 // Keep the intact draft; bring it back where it was.
                 filedPage = nil
@@ -325,6 +329,8 @@ public struct PaperWorkspace<MenuRows: View>: View {
                     if let pending, pending > 0 {
                         Text("\(pending) queued").font(.footnote).foregroundStyle(.secondary)
                     }
+                    Divider().padding(.top, 12)
+                    Button { preferences = true } label: { menuLabel("Settings", icon: "gearshape") }
                 }.frame(maxWidth: .infinity, alignment: .leading)
             }
         }.padding(.horizontal, 24).padding(.top, 8)
