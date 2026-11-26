@@ -11,6 +11,7 @@ struct NoteTextEditor: UIViewRepresentable {
     var filedPage: UUID?
     var pullChanged: (CGFloat, Bool) -> Void
     var seal: () -> Void
+    var tapped: () -> Void = {}
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
     func makeUIView(context: Context) -> UITextView {
@@ -30,6 +31,12 @@ struct NoteTextEditor: UIViewRepresentable {
         view.accessibilityLabel = "Current note"
         view.delegate = context.coordinator
         view.panGestureRecognizer.addTarget(context.coordinator, action: #selector(Coordinator.pan(_:)))
+        // Observe taps without taking them from caret placement or selection.
+        let tap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.tap(_:)))
+        tap.cancelsTouchesInView = false
+        tap.delaysTouchesEnded = false
+        tap.delegate = context.coordinator
+        view.addGestureRecognizer(tap)
         return view
     }
     func updateUIView(_ view: UITextView, context: Context) {
@@ -59,7 +66,7 @@ struct NoteTextEditor: UIViewRepresentable {
         view.typingAttributes = attributes
     }
 
-    final class Coordinator: NSObject, UITextViewDelegate {
+    final class Coordinator: NSObject, UITextViewDelegate, UIGestureRecognizerDelegate {
         var editor: NoteTextEditor
         var armed = false
         var vertical: Bool?
@@ -88,6 +95,12 @@ struct NoteTextEditor: UIViewRepresentable {
             CATransaction.commit()
             if distance == 0 { holdingContent = false }
         }
+
+        @objc func tap(_ gesture: UITapGestureRecognizer) {
+            if gesture.state == .ended { editor.tapped() }
+        }
+        func gestureRecognizer(_ gesture: UIGestureRecognizer,
+                               shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool { true }
 
         @objc func pan(_ gesture: UIPanGestureRecognizer) {
             guard let view = gesture.view as? UITextView else { return }

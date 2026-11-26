@@ -16,6 +16,7 @@ struct LibraryHome: View {
     @State private var loaded = false
     @State private var microphone = CaptureMicrophone()
     @State private var hasAudio = false
+    @State private var importing: Task<Void, Error>?
     @State private var message: String?
     @State private var discard = false
     private var sync: LibrarySync { LibrarySync(connection: DesktopConnection(root: root)) }
@@ -24,7 +25,7 @@ struct LibraryHome: View {
     var body: some View {
         PaperWorkspace(text: Binding(get: { model.draft?.body ?? "" }, set: { model.edit($0) }),
                        menuOpen: $menu, invitation: $invitation, pageID: pageID, editable: loaded && !library && !busy && !model.isBusy,
-                       recording: microphone.recording, attached: hasAudio, connection: sync.connection,
+                       microphone: microphone, attached: hasAudio, connection: sync.connection,
                        newPage: {
                            guard !busy else { return false }
                            busy = true
@@ -32,7 +33,7 @@ struct LibraryHome: View {
                            do { try await leavePage(refreshLibrary: false); startPage(); return true }
                            catch { message = error.localizedDescription; return false }
                        },
-                       mic: { perform { try await toggleMic() } },
+                       mic: microphoneTapped,
                        sync: { try await syncAction { try await sync.sync() } },
                        pair: { link in try await syncAction { try await sync.pair(link) } }) {
             Button {
@@ -70,8 +71,10 @@ struct LibraryHome: View {
                 menu = false
             }
         }
-        .onChange(of: phase) { _, next in if next == .background { stopMic() } }
-        .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification)) { _ in stopMic() }
+        .onChange(of: phase) { _, next in if next == .background { microphone.stop() } }
+        .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification)) { notification in
+            if CaptureMicrophone.interruptionBegan(notification) { microphone.stop() }
+        }
         .onChange(of: model.error) { _, error in if error != nil { menu = true } }
         .alert("Type", isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })) {
             Button("OK") {}
@@ -96,41 +99,51 @@ struct LibraryHome: View {
     }
 
     private func leavePage(refreshLibrary: Bool = true) async throws {
-        stopMic()
-        try await importAudio()
+        try await finishAudio().value
         guard await model.close(refreshLibrary: refreshLibrary) else { throw CaptureFailure.message(model.error ?? "Could not save the current note.") }
     }
 
     private func syncAction(_ action: () async throws -> Void) async throws {
-        stopMic()
-        try await importAudio()
+        try await finishAudio().value
         guard await model.flush() else { throw CaptureFailure.message(model.error ?? "Could not save the current note.") }
         do { try await action() }
         catch { await model.refreshAfterSync(); throw error }
         await model.refreshAfterSync()
     }
 
-    private func toggleMic() async throws {
-        if microphone.recording || hasAudio {
-            stopMic()
-            try await importAudio()
+    private func microphoneTapped() {
+        if microphone.recording {
+            let completion = finishAudio()
+            Task {
+                do { try await completion.value } catch { message = error.localizedDescription }
+            }
         } else {
-            try await microphone.start(at: recordingURL)
-            hasAudio = FileManager.default.fileExists(atPath: recordingURL.path)
+            perform {
+                try await finishAudio().value
+                guard phase == .active else { return }
+                try await microphone.start { recordingURL }
+                hasAudio = FileManager.default.fileExists(atPath: recordingURL.path)
+            }
         }
     }
 
-    private func stopMic() {
-        microphone.stop()
-        hasAudio = FileManager.default.fileExists(atPath: recordingURL.path)
-    }
-
-    private func importAudio() async throws {
-        guard hasAudio else { return }
-        let options = ["mime_type": "audio/mp4", "folder_path": model.draft?.folder ?? "_system/stream"]
-        let json = try JSONEncoder().encode(options)
-        _ = try await saveAudioRecordingFromFile(sourcePath: recordingURL.path, argsJson: String(decoding: json, as: UTF8.self))
-        try FileManager.default.removeItem(at: recordingURL)
-        hasAudio = false
+    /// Repeated Record, navigation and sync all await the same pending import.
+    private func finishAudio() -> Task<Void, Error> {
+        if let importing { return importing }
+        let closed = microphone.stop()
+        let url = recordingURL
+        let folder = model.draft?.folder ?? "_system/stream"
+        let task = Task {
+            defer { importing = nil }
+            await closed?.value
+            guard FileManager.default.fileExists(atPath: url.path) else { return }
+            let options = ["mime_type": "audio/mp4", "folder_path": folder]
+            let json = try JSONEncoder().encode(options)
+            _ = try await saveAudioRecordingFromFile(sourcePath: url.path, argsJson: String(decoding: json, as: UTF8.self))
+            try FileManager.default.removeItem(at: url)
+            hasAudio = false
+        }
+        importing = task
+        return task
     }
 }

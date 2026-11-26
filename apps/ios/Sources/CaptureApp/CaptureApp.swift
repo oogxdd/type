@@ -42,7 +42,7 @@ private struct CaptureScreen: View {
     @State private var pageID: UUID
     @State private var pending = 0
     @State private var microphone = CaptureMicrophone()
-    @State private var removeAudio = false
+    @State private var unreadableAudio = false
     @State private var menuOpen = false
     @State private var hasAudio: Bool
     @State private var busy = false
@@ -62,43 +62,59 @@ private struct CaptureScreen: View {
             text = value
             do { try box.save(value) } catch { self.error = error.localizedDescription }
         }), menuOpen: $menuOpen, invitation: $invitation, pageID: pageID, editable: !busy,
-        recording: microphone.recording, attached: hasAudio, pending: pending, connection: delivery,
+        microphone: microphone, attached: hasAudio, pending: pending, connection: delivery,
         newPage: filePage, mic: microphoneTapped, sync: sync, pair: { try await delivery.pair($0) }) {
             EmptyView()
         }
         .onAppear { refreshCount() }
-        .onChange(of: phase) { _, next in if next == .background { stop() } }
-        .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification)) { _ in stop() }
-        .confirmationDialog("Remove audio from this draft?", isPresented: $removeAudio) {
-            Button("Remove audio", role: .destructive) {
-                do {
-                    try FileManager.default.removeItem(at: box.recordingURL)
-                    hasAudio = false
-                } catch { self.error = error.localizedDescription }
-            }
+        .onChange(of: phase) { _, next in if next == .background { microphone.stop() } }
+        .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification)) { notification in
+            if CaptureMicrophone.interruptionBegan(notification) { microphone.stop() }
         }
         .alert("Capture", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
+            if unreadableAudio {
+                Button("Discard unusable audio", role: .destructive) {
+                    do {
+                        try FileManager.default.removeItem(at: box.recordingURL)
+                        hasAudio = false
+                        unreadableAudio = false
+                    } catch { self.error = error.localizedDescription }
+                }
+            }
             Button("OK") {}
         } message: { Text(error ?? "") }
     }
 
     private func microphoneTapped() {
-        if microphone.recording { stop() }
-        else if hasAudio { removeAudio = true }
-        else { Task { await record() } }
+        if microphone.recording {
+            microphone.stop()
+            return
+        }
+        guard !busy else { return }
+        busy = true
+        Task {
+            defer { busy = false; hasAudio = box.hasRecording }
+            do {
+                try await microphone.start {
+                    // A finished take files its page (with the text typed so
+                    // far); the new take starts on the next blank page.
+                    if box.hasRecording { try sealClosedPage() } else { try box.save(text) }
+                    return box.recordingURL
+                }
+            } catch { self.error = error.localizedDescription }
+        }
     }
 
     private func refreshCount() {
         do { pending = try box.pendingCount() } catch { self.error = error.localizedDescription }
     }
 
-    private func seal() throws {
-        stop()
+    private func sealClosedPage() throws {
         try box.save(text)
-        if hasAudio {
-            let audio = try AVAudioFile(forReading: box.recordingURL)
-            guard audio.length > 0 else {
-                throw CaptureFailure.message("The recording is empty. Tap Audio attached to remove it and record again.")
+        if box.hasRecording {
+            guard let audio = try? AVAudioFile(forReading: box.recordingURL), audio.length > 0 else {
+                unreadableAudio = true
+                throw CaptureFailure.message("This recording cannot be read. Your text is still saved.")
             }
         }
         try box.seal()
@@ -108,29 +124,17 @@ private struct CaptureScreen: View {
         refreshCount()
     }
 
-    private func filePage() -> Bool {
+    private func filePage() async -> Bool {
         guard !busy else { return false }
-        do { try seal(); return true } catch { self.error = error.localizedDescription; return false }
-    }
-
-    private func record() async {
-        guard !busy, !hasAudio else { return }
         busy = true
         defer { busy = false }
-        do {
-            try box.save(text)
-            try await microphone.start(at: box.recordingURL)
-        } catch { self.error = error.localizedDescription }
-        hasAudio = box.hasRecording
-    }
-
-    private func stop() {
-        microphone.stop()
-        hasAudio = box.hasRecording
+        await microphone.stop()?.value
+        do { try sealClosedPage(); return true } catch { self.error = error.localizedDescription; return false }
     }
 
     private func sync() async throws {
-        try seal()
+        await microphone.stop()?.value
+        try sealClosedPage()
         defer { refreshCount() }
         try await delivery.prepare()
         try await box.deliver { page, audio in

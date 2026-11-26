@@ -1,9 +1,16 @@
 # Type for iOS — native Swift shell
 
 **TypeCapture** and **Type** open on the same native Markdown editor. Tap the
-menu button at the top left or swipe right to open the menu. Swipe left or tap
-the visible edge of the page to return to your text. Pull up past the bottom to file a page
-and start the next one. Type also has a **Library** row for Stream and folders.
+menu button at the top left or swipe right from anywhere on the page to open the
+full-width menu. Swipe left or tap the close button to return to your text. The
+menu and record buttons hide while you type; tap the page to show them again.
+Pull up past the bottom to file a page and start the next one. Type also has a
+**Library** row for Stream and folders.
+
+Recording works like Voice Memos: the red button turns into Stop, with a live
+level meter and timer. Tapping Record again after stopping starts a new take.
+TypeCapture files the page that holds the previous take (with its text) and
+records on the next page. Type imports the previous take first, then records.
 
 ## Pair and sync
 

@@ -75,7 +75,7 @@ public struct CapturePage: Codable, Sendable {
         if hasRecording {
             let size = try recordingURL.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
             guard size > 0, size <= 2 * 1024 * 1024 * 1024 else {
-                throw NSError(domain: "Capture", code: 2, userInfo: [NSLocalizedDescriptionKey: "Audio must be between 1 byte and 2 GiB. Tap Audio attached to replace it."])
+                throw NSError(domain: "Capture", code: 2, userInfo: [NSLocalizedDescriptionKey: "Audio must be between 1 byte and 2 GiB. The draft remains on this phone."])
             }
             sealed.sealedAudioBytes = size
         }

@@ -2,16 +2,14 @@ import AVFoundation
 import Observation
 import UIKit
 
-@Observable @MainActor public final class CaptureMicrophone {
-    public init() {}
+/// Session activation, AAC finalization and audio-route changes can all block.
+private actor RecordingDevice {
     private var recorder: AVAudioRecorder?
-    public var recording: Bool { recorder != nil }
 
-    public func start(at url: URL) async throws {
-        guard await AVAudioApplication.requestRecordPermission() else {
-            throw CaptureFailure.message("Allow microphone access in iOS Settings to record.")
+    func start(at url: URL) throws {
+        guard recorder == nil, !FileManager.default.fileExists(atPath: url.path) else {
+            throw CaptureFailure.message("Save the previous recording before starting another.")
         }
-        guard UIApplication.shared.applicationState == .active else { return }
         let session = AVAudioSession.sharedInstance()
         try session.setCategory(.record)
         try session.setActive(true)
@@ -20,21 +18,87 @@ import UIKit
                 AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: 44100,
                 AVNumberOfChannelsKey: 1, AVEncoderBitRateKey: 64000
             ])
+            device.isMeteringEnabled = true
             guard device.record() else {
                 device.deleteRecording()
                 throw CaptureFailure.message("Could not start recording.")
             }
             recorder = device
         } catch {
-            try? session.setActive(false)
+            try? session.setActive(false, options: .notifyOthersOnDeactivation)
             throw error
         }
     }
 
-    public func stop() {
+    func sample() -> (duration: TimeInterval, power: Float)? {
+        guard let recorder else { return nil }
+        recorder.updateMeters()
+        return (recorder.currentTime, recorder.averagePower(forChannel: 0))
+    }
+
+    func stop() {
         guard let recorder else { return }
         recorder.stop()
         self.recorder = nil
-        try? AVAudioSession.sharedInstance().setActive(false)
+        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+    }
+}
+
+@Observable @MainActor public final class CaptureMicrophone {
+    public init() {}
+    public private(set) var recording = false
+    private(set) var elapsed: TimeInterval = 0
+    private(set) var levels: [Float] = []
+    private let device = RecordingDevice()
+    @ObservationIgnored private var sampling: Task<Void, Never>?
+    @ObservationIgnored private var finishing: Task<Void, Never>?
+    @ObservationIgnored private var request: UUID?
+
+    public static func interruptionBegan(_ notification: Notification) -> Bool {
+        (notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? NSNumber)?.uintValue
+            == AVAudioSession.InterruptionType.began.rawValue
+    }
+
+    public func start(destination: () throws -> URL) async throws {
+        guard request == nil else { return }
+        let token = UUID()
+        request = token
+        defer { if !recording && request == token { request = nil } }
+        await finishing?.value
+        guard request == token else { return }
+        guard await AVAudioApplication.requestRecordPermission() else {
+            throw CaptureFailure.message("Allow microphone access in iOS Settings to record.")
+        }
+        guard request == token, UIApplication.shared.applicationState != .background else { return }
+        let url = try destination()
+        try await device.start(at: url)
+        guard request == token else { return } // stop() already queued the close.
+        elapsed = 0
+        levels = []
+        recording = true
+        sampling = Task {
+            while !Task.isCancelled, let sample = await device.sample(), request == token {
+                elapsed = sample.duration
+                if levels.count == 28 { levels.removeFirst() }
+                levels.append(min(1, max(0, (sample.power + 55) / 55)))
+                try? await Task.sleep(for: .milliseconds(75))
+            }
+        }
+    }
+
+    /// Changes the button in the tap handler. File consumers and subsequent
+    /// starts await the same close before reading or moving the AAC file.
+    @discardableResult public func stop() -> Task<Void, Never>? {
+        guard request != nil else { return finishing }
+        request = nil
+        recording = false
+        sampling?.cancel()
+        sampling = nil
+        let previous = finishing
+        finishing = Task { [device] in
+            await previous?.value
+            await device.stop()
+        }
+        return finishing
     }
 }

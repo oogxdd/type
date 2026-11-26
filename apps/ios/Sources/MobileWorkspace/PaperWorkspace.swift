@@ -8,7 +8,7 @@ public struct PaperWorkspace<MenuRows: View>: View {
     @Binding var invitation: URL?
     let pageID: UUID
     let editable: Bool
-    let recording: Bool
+    let microphone: CaptureMicrophone
     let attached: Bool
     let pending: Int?
     let connection: DesktopConnection
@@ -18,6 +18,9 @@ public struct PaperWorkspace<MenuRows: View>: View {
     let pair: (String) async throws -> Void
     let rows: MenuRows
 
+    @State private var recordedPage: UUID?
+    @State private var controlsVisible = true
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
     @State private var settings = false
     @State private var scanOnOpen = false
     @State private var filing = false
@@ -33,13 +36,13 @@ public struct PaperWorkspace<MenuRows: View>: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     public init(text: Binding<String>, menuOpen: Binding<Bool>, invitation: Binding<URL?>, pageID: UUID,
-                editable: Bool, recording: Bool, attached: Bool, pending: Int? = nil,
+                editable: Bool, microphone: CaptureMicrophone, attached: Bool, pending: Int? = nil,
                 connection: DesktopConnection, newPage: @escaping () async -> Bool,
                 mic: @escaping () -> Void, sync: @escaping () async throws -> Void,
                 pair: @escaping (String) async throws -> Void, @ViewBuilder menuRows: () -> MenuRows) {
         _text = text; _menuOpen = menuOpen; _invitation = invitation
         self.pageID = pageID; self.editable = editable
-        self.recording = recording; self.attached = attached; self.pending = pending
+        self.microphone = microphone; self.attached = attached; self.pending = pending
         self.connection = connection; self.newPage = newPage; self.mic = mic
         self.sync = sync; self.pair = pair; rows = menuRows()
     }
@@ -47,50 +50,55 @@ public struct PaperWorkspace<MenuRows: View>: View {
     private var motion: Animation? { reduceMotion ? nil : .easeOut(duration: 0.22) }
 
     public var body: some View {
-        GeometryReader { frame in
-            let width = max(1, min(frame.size.width - 56, 344))
-            let offset = min(width, max(0, (menuOpen ? width : 0) + drag))
-            ZStack(alignment: .leading) {
-                menu
-                    .frame(width: width)
-                    .offset(x: (offset - width) * 0.25)
-                    .allowsHitTesting(menuOpen)
-                    .accessibilityElement(children: .contain)
-                    .accessibilityHidden(!menuOpen)
-                paper
-                    .allowsHitTesting(!menuOpen && !filing)
-                    .accessibilityElement(children: .contain)
-                    .accessibilityHidden(menuOpen)
-                    .background(Color(uiColor: .systemBackground))
-                    .overlay {
-                        if menuOpen {
-                            Button { menuOpen = false } label: {
-                                Color.primary.opacity(0.035).contentShape(Rectangle())
-                            }
-                                .buttonStyle(.plain)
-                                .accessibilityHidden(true)
+        GeometryReader { safe in
+            GeometryReader { canvas in
+                let width = max(1, canvas.size.width)
+                let offset = min(width, max(0, (menuOpen ? width : 0) + drag))
+                ZStack(alignment: .leading) {
+                    menu
+                        .padding(safe.safeAreaInsets)
+                        .frame(width: width)
+                        .offset(x: (offset - width) * 0.25)
+                        .allowsHitTesting(menuOpen)
+                        .accessibilityElement(children: .contain)
+                        .accessibilityHidden(!menuOpen)
+                    paper(insets: safe.safeAreaInsets)
+                        .allowsHitTesting(!menuOpen && !filing)
+                        .accessibilityElement(children: .contain)
+                        .accessibilityHidden(menuOpen)
+                        .background(Color(uiColor: .systemBackground))
+                        .background(alignment: .leading) {
+                            LinearGradient(colors: [.clear, .black.opacity(0.12)], startPoint: .leading, endPoint: .trailing)
+                                .frame(width: 12).offset(x: -12)
+                                .opacity(min(1, min(offset, width - offset) / 12))
                         }
-                    }
-                    .shadow(color: offset > 0 ? .black.opacity(0.12) : .clear, radius: 12)
-                    .offset(x: offset)
-            }
-            .clipped()
-            .contentShape(Rectangle())
-            .gesture(MenuPan(open: menuOpen, enabled: editable && !working && !filing, moved: { drag = $0 }) { dx, speed, ended in
-                withAnimation(motion) {
-                    if ended {
-                        if speed > 500 { menuOpen = true }
-                        else if speed < -500 { menuOpen = false }
-                        else { menuOpen = menuOpen ? dx >= -width * 0.3 : dx >= width * 0.3 }
-                    }
-                    drag = 0
+                        .offset(x: offset)
                 }
-            })
-            .animation(motion, value: menuOpen)
+                .clipped()
+                .contentShape(Rectangle())
+                .gesture(MenuPan(open: menuOpen, enabled: editable && !working && !filing, moved: { drag = $0 }) { dx, speed, ended in
+                    withAnimation(motion) {
+                        if ended {
+                            if speed > 500 { menuOpen = true }
+                            else if speed < -500 { menuOpen = false }
+                            else { menuOpen = menuOpen ? dx >= -width * 0.3 : dx >= width * 0.3 }
+                        }
+                        drag = 0
+                    }
+                })
+                .animation(motion, value: menuOpen)
+            }
+            .ignoresSafeArea(.container)
         }
         .tint(.primary)
         .onAppear { configured = connection.configured; desktop = connection.desktopName }
+        .onChange(of: pageID) { controlsVisible = true }
+        .onChange(of: microphone.recording) { _, active in
+            if active { recordedPage = pageID }
+            controlsVisible = true
+        }
         .onChange(of: menuOpen) { _, open in
+            controlsVisible = true
             if open {
                 filedPage = nil
                 UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
@@ -112,24 +120,29 @@ public struct PaperWorkspace<MenuRows: View>: View {
         } message: { Text(failure ?? "") }
     }
 
-    private var paper: some View {
+    private func paper(insets: EdgeInsets) -> some View {
         ZStack {
-            NoteTextEditor(text: $text, pageID: pageID, editable: editable && !working && !menuOpen && !filing,
+            NoteTextEditor(text: Binding(get: { text }, set: { value in
+                text = value
+                if controlsVisible { withAnimation(motion) { controlsVisible = false } }
+            }), pageID: pageID, editable: editable && !working && !menuOpen && !filing,
                            keepKeyboard: filing, filedPage: filedPage, pullChanged: { value, armed in
                                guard !filing else { return }
                                pull = value; ready = armed
                            },
-                           seal: filePage)
+                           seal: filePage,
+                           tapped: { if !controlsVisible { withAnimation(motion) { controlsVisible = true } } })
+                .padding(insets)
                 .accessibilityAction(named: "Start new note", filePage)
 
             if text.isEmpty {
                 VStack {
                     HStack { Text("Start typing…").font(.body).foregroundStyle(.secondary); Spacer() }
                     Spacer()
-                }.padding(.leading, 20).padding(.top, 56).allowsHitTesting(false).accessibilityHidden(true)
+                }.padding(.leading, 20).padding(.top, 56).padding(insets).allowsHitTesting(false).accessibilityHidden(true)
             }
             GeometryReader { frame in
-                let revealed = min(92, pull * 0.8)
+                let revealed = min(92, pull * 0.8) + min(insets.bottom, pull * 0.4)
                 VStack(spacing: 5) {
                     Image(systemName: "arrow.up").font(.body)
                     Text(ready ? "Release for a new note" : "Pull for a new note").font(.footnote)
@@ -145,18 +158,16 @@ public struct PaperWorkspace<MenuRows: View>: View {
             .clipped().allowsHitTesting(false).accessibilityHidden(true)
         }
         .overlay(alignment: .topLeading) {
-            if !filing && pull < 52 {
+            if !filing && pull < 52 && (controlsVisible || voiceOver) {
                 iconButton("Open menu", "line.3.horizontal", size: 38) { menuOpen = true }
-                    .padding(.leading, 20).padding(.top, 8)
+                    .padding(.leading, insets.leading + 20).padding(.top, insets.top + 8)
                     .disabled(working || !editable)
             }
         }
         .overlay(alignment: .bottomTrailing) {
-            if !filing && pull < 52 && (text.allSatisfy(\.isWhitespace) || recording || attached) {
-                iconButton(recording ? "Stop recording" : attached ? "Audio attached" : "Record",
-                           recording ? "stop.fill" : attached ? "waveform" : "mic", size: 64, action: mic)
-                    .foregroundStyle(recording ? Color.red : .primary)
-                    .padding(.trailing, 32).padding(.bottom, 36)
+            if !filing && pull < 52 && (microphone.recording || ((controlsVisible || voiceOver) && (attached || recordedPage == pageID || text.allSatisfy(\.isWhitespace)))) {
+                RecordingControl(microphone: microphone, action: mic)
+                    .padding(.trailing, insets.trailing + 32).padding(.bottom, insets.bottom + 36)
                     .disabled(working || !editable)
             }
         }
