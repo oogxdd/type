@@ -127,8 +127,8 @@ public struct PaperWorkspace<MenuRows: View>: View {
         withAnimation(motion) { actionsOpen = open }
     }
 
-    /// The quick actions strip: about a quarter of the screen.
-    private func actionsWidth(_ width: CGFloat) -> CGFloat { min(112, (width * 0.24).rounded()) }
+    /// The quick actions strip: a little under a third of the screen.
+    private func actionsWidth(_ width: CGFloat) -> CGFloat { min(136, (width * 0.3).rounded()) }
 
     /// A pull, filing or browsing transition owns the page.
     private var turning: Bool { filing || browsing }
@@ -657,16 +657,18 @@ public struct PaperWorkspace<MenuRows: View>: View {
         .buttonStyle(.plain).disabled(working || !editable)
     }
 
-    /// Placeholders for now: each action only gives a light tap. Large
-    /// tiles share the strip's height, Publish on top and Delete at the bottom.
+    /// Placeholders for now: each action only gives a light tap. The actions
+    /// share the strip's height on its own background, split by dividers,
+    /// Publish on top and Delete at the bottom.
     private func quickActions(insets: EdgeInsets, width: CGFloat) -> some View {
         let actions: [(String, String, Bool)] = [
             ("Publish", "globe", false), ("Share", "square.and.arrow.up", false),
             ("Move", "folder", false), ("Archive", "archivebox", false),
             ("Delete", "trash", true),
         ]
-        return VStack(spacing: 8) {
+        return VStack(spacing: 0) {
             ForEach(actions, id: \.0) { title, symbol, destructive in
+                if title != actions[0].0 { Divider() }
                 Button {
                     UIImpactFeedbackGenerator(style: .light).impactOccurred()
                 } label: {
@@ -676,10 +678,6 @@ public struct PaperWorkspace<MenuRows: View>: View {
                     }
                     .foregroundStyle(destructive ? Color(uiColor: .systemRed) : .primary)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .background(destructive ? Color(uiColor: .systemRed).opacity(0.12) : Color(uiColor: .secondarySystemBackground),
-                                in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .strokeBorder(.primary.opacity(destructive ? 0 : 0.08), lineWidth: 0.5))
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -687,7 +685,6 @@ public struct PaperWorkspace<MenuRows: View>: View {
                 .accessibilityHint("Not available yet")
             }
         }
-        .padding(.horizontal, 8).padding(.vertical, 8)
         .frame(width: width)
         .frame(maxHeight: .infinity)
         .padding(.top, insets.top).padding(.bottom, insets.bottom)
