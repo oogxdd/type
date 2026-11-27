@@ -6,14 +6,16 @@ full-width menu. Swipe left from the page to open Sync (pairing, Sync now and
 the queue); on a saved note, swiping left instead shifts it and slides in a
 strip of quick actions (Publish, Share, Move, Archive, Delete — placeholders
 for now). The menu lists the notes on this phone (**Stream**, newest first;
-tap one to open it) and, for now, sample **Folders**; only the list scrolls.
+tap one to open it) and **Folders**; only the list scrolls. In Type both
+list the library's notes (Stream by creation time, folders in the core's
+order, `_system` hidden); TypeCapture's Folders are still sample data.
 The filter button next to Close narrows the notes like the desktop's filter
 (Active, All, Reviewed, Unreviewed, Archived, Reflections). In Folders, the
 row opens a folder on its own page and the chevron at the right edge expands
 it in place (two separate targets). A folder page looks like the menu and
 shows the same tree for its subfolders, then its notes; it is pushed from
 the right. Archive is pinned below the tree.
-**Settings** slides in from the right, like a native stack. **Settings → Appearance**
+**Settings** and **Sync** slide in from the right, like a native stack. **Settings → Appearance**
 picks a theme (System, Light, Paper, Sepia, Slate, Black) or custom background
 and text colors, the note font (including the bundled Intel One Mono, SIL OFL
 1.1) and size. **Settings → Additional appearance** holds the experiments:
@@ -25,13 +27,15 @@ browsing back, a short pull up opens the next note and a long pull starts a new
 note. In TypeCapture the list is the phone's queue (pages already sent to the
 desktop are no longer on the phone); in Type it is the note's folder (Stream is
 newest first). A page with a recording shows a player (play/pause, waveform with
-tap to seek, time) next to the record button. Type also has a **Library** row
-for Stream and folders.
+tap to seek, time) next to the record button. The menu relists when a library
+refresh lands (Type refreshes it each time the menu opens).
 
 Recording works like Voice Memos: the red button turns into Stop, with a live
 level meter and timer. Tapping Record again after stopping starts a new take.
-In TypeCapture, Stop files the page with its take and text, and a blank page
-replaces it at once, without the page transition. Type imports the previous take first, then records.
+Stop files the page and a blank page replaces it at once, without the page
+transition. TypeCapture files the take and text as one page. In Type the take
+becomes its own recording note (core's transcription replaces a recording
+note's body, so the typed text stays a separate note); an empty page is dropped.
 
 ## Pair and sync
 

@@ -3,12 +3,16 @@ import SwiftUI
 /// A folder as the menu browses it, shaped like the core's `FolderNode`: a
 /// folder holds subfolders and notes. Subfolders come first, then the notes in
 /// the folder's own order (its `.notes-order.json`), as on the desktop.
-struct LibraryFolder: Identifiable {
-    let path: String
-    let name: String
-    var folders: [LibraryFolder] = []
-    var notes: [NoteListItem] = []
-    var id: String { path }
+public struct LibraryFolder: Identifiable, Sendable {
+    public let path: String
+    public let name: String
+    public var folders: [LibraryFolder] = []
+    public var notes: [NoteListItem] = []
+    public var id: String { path }
+
+    public init(path: String, name: String, folders: [LibraryFolder] = [], notes: [NoteListItem] = []) {
+        self.path = path; self.name = name; self.folders = folders; self.notes = notes
+    }
 
     /// Notes here and in every folder below that the filter keeps.
     func count(_ filter: NoteFilter) -> Int {
@@ -17,6 +21,20 @@ struct LibraryFolder: Identifiable {
 
     func find(_ target: String) -> LibraryFolder? {
         path == target ? self : folders.lazy.compactMap { $0.find(target) }.first
+    }
+}
+
+/// What the menu's Folders tab browses: the user's folders (no `_system`)
+/// and the pinned Archive.
+public struct FolderLibrary: Sendable {
+    public let root: LibraryFolder
+    public let archive: LibraryFolder?
+    public init(root: LibraryFolder, archive: LibraryFolder?) {
+        self.root = root; self.archive = archive
+    }
+
+    func find(_ path: String) -> LibraryFolder? {
+        root.find(path) ?? archive?.find(path)
     }
 }
 
@@ -58,9 +76,7 @@ enum SampleLibrary {
     static let archive = LibraryFolder(path: "_system/archive", name: "Archive",
                                        notes: notes(in: "_system/archive", count: 7))
 
-    static func find(_ path: String) -> LibraryFolder? {
-        root.find(path) ?? archive.find(path)
-    }
+    static let library = FolderLibrary(root: root, archive: archive)
 
     private static func build(_ spec: Spec, parent: String) -> LibraryFolder {
         let path = parent.isEmpty ? spec.name : "\(parent)/\(spec.name)"

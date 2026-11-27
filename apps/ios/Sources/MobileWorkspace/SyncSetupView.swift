@@ -2,6 +2,8 @@ import AVFoundation
 import SwiftUI
 import VisionKit
 
+/// Pairing, pushed from the menu or the Sync panel like Settings; swipe
+/// back (or pair) to return.
 struct SyncSetupView: View {
     let connection: DesktopConnection
     @Binding var invitation: URL?
@@ -18,7 +20,6 @@ struct SyncSetupView: View {
     @State private var denied = false
 
     var body: some View {
-        NavigationStack {
             Form {
                 if working {
                     HStack(spacing: 12) { ProgressView(); Text("Pairing with desktop…") }
@@ -59,10 +60,9 @@ struct SyncSetupView: View {
                     }
                 }
             }
-            .navigationTitle("Sync settings").navigationBarTitleDisplayMode(.inline)
-            .toolbar { Button("Done") { dismiss() }.disabled(working) }
-        }
-        .interactiveDismissDisabled(working)
+            .navigationTitle(connection.configured ? "Sync settings" : "Sync").navigationBarTitleDisplayMode(.inline)
+            // Pairing finishes here; it returns on its own when done.
+            .navigationBarBackButtonHidden(working)
         .onChange(of: invitation, initial: true) { _, url in
             guard let url, !working else { return }
             link = url.absoluteString

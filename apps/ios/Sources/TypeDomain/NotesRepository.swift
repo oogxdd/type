@@ -23,6 +23,21 @@ public struct NoteSummary: Decodable, Sendable {
     public let path: String
     public let title: String
     public let second_line: String
+    /// Core's `NoteMeta`; absent in older payloads.
+    public let meta: NoteMeta?
+}
+
+/// The frontmatter fields the lists read. Core parses them; Swift never does.
+public struct NoteMeta: Decodable, Sendable {
+    public let created_ms: Int64?
+    public let archived_ms: Int64?
+    public let reviewed_ms: Int64?
+    public let recording_audio_path: String?
+    /// User flags such as `reflection: true`.
+    public let properties: [String: String]?
+
+    /// The desktop's `REFLECTION_FLAG` with core's `FLAG_VALUE`.
+    public var reflection: Bool { properties?["reflection"] == "true" }
 }
 
 /// Only the operations this shell owns. JSON and UniFFI stay in the adapter.

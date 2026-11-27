@@ -9,6 +9,8 @@ import Observation
     public private(set) var isSaving = false
     public private(set) var error: String?
     public private(set) var started = false
+    /// Bumped after each successful library refresh.
+    public private(set) var revision = 0
 
     private let repository: any NotesRepository
     private let recovery: any DraftRecovery
@@ -45,6 +47,7 @@ import Observation
                 }
             }
             summaries = nextSummaries
+            revision += 1
         } catch { self.error = error.localizedDescription }
     }
 

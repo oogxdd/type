@@ -32,7 +32,12 @@ public struct PaperWorkspace<MenuRows: View>: View {
     /// The notes on this device for the menu, and opening one of them.
     let notes: () -> [NoteListItem]
     let openNote: (String) async -> Bool
+    /// The library's folders; without them the Folders tab shows samples.
+    let folders: (() -> FolderLibrary)?
+    /// Changes whenever the owner's notes change, so an open menu relists.
+    let libraryRevision: Int
     @State private var menuNotes: [NoteListItem] = []
+    @State private var menuFolders: FolderLibrary?
     @State private var menuTab = MenuTab.stream
     @AppStorage(NoteFilter.storageKey) private var filter = NoteFilter.active
     /// Folder pages pushed from the menu, and the tree's open folders; both
@@ -107,6 +112,7 @@ public struct PaperWorkspace<MenuRows: View>: View {
                 viewing: Bool = false, date: Date? = nil,
                 notes: @escaping () -> [NoteListItem] = { [] },
                 openNote: @escaping (String) async -> Bool = { _ in false },
+                folders: (() -> FolderLibrary)? = nil, libraryRevision: Int = 0,
                 @ViewBuilder menuRows: () -> MenuRows) {
         _text = text; _menuOpen = menuOpen; _invitation = invitation
         self.pageID = pageID; self.editable = editable
@@ -117,6 +123,7 @@ public struct PaperWorkspace<MenuRows: View>: View {
         self.nextPage = nextPage; self.hasNext = nextPage != nil && hasNext
         self.audio = audio; self.viewing = viewing; self.date = date
         self.notes = notes; self.openNote = openNote
+        self.folders = folders; self.libraryRevision = libraryRevision
         rows = menuRows()
     }
 
@@ -166,10 +173,18 @@ public struct PaperWorkspace<MenuRows: View>: View {
                 .navigationTitle("Menu")
                 .toolbar(.hidden, for: .navigationBar)
                 .navigationDestination(isPresented: $preferences) { SettingsView() }
+                .navigationDestination(isPresented: $settings) {
+                    SyncSetupView(connection: connection, invitation: $invitation, scanOnOpen: scanOnOpen) { value in
+                        try await pair(value)
+                        configured = true
+                        desktop = connection.desktopName
+                        status = "Desktop paired"
+                    }
+                }
                 .navigationDestination(for: FolderRoute.self) { route in
-                    if let folder = SampleLibrary.find(route.path) {
+                    if let folder = shownFolders.find(route.path) {
                         FolderPage(folder: folder, filter: $filter, expanded: $expandedFolders,
-                                   background: theme.background, push: { folderPath.append($0) }, open: openSample)
+                                   background: theme.background, push: { folderPath.append($0) }, open: openFromFolder)
                             .tint(.primary)
                     }
                 }
@@ -325,9 +340,10 @@ public struct PaperWorkspace<MenuRows: View>: View {
             controlsVisible = true
         }
         .onChange(of: menuOpen) { _, open in
-            if open { side = .menu; menuNotes = notes() }
+            if open { side = .menu; relist() }
             panelChanged(open)
         }
+        .onChange(of: libraryRevision) { if menuOpen || !folderPath.isEmpty { relist() } }
         .onChange(of: syncOpen) { _, open in
             if open { side = .sync }
             panelChanged(open)
@@ -340,14 +356,7 @@ public struct PaperWorkspace<MenuRows: View>: View {
         .onChange(of: invitation != nil && editable && !working && !turning, initial: true) { _, present in
             if present { menuOpen = true; scanOnOpen = false; settings = true }
         }
-        .sheet(isPresented: $settings, onDismiss: { invitation = nil }) {
-            SyncSetupView(connection: connection, invitation: $invitation, scanOnOpen: scanOnOpen) { value in
-                try await pair(value)
-                configured = true
-                desktop = connection.desktopName
-                status = "Desktop paired"
-            }
-        }
+        .onChange(of: settings) { _, open in if !open { invitation = nil } }
         .alert("Sync", isPresented: Binding(get: { failure != nil && !settings }, set: { if !$0 { failure = nil } })) {
             Button("OK") {}
         } message: { Text(failure ?? "") }
@@ -689,9 +698,9 @@ public struct PaperWorkspace<MenuRows: View>: View {
                     switch menuTab {
                     case .stream: StreamList(notes: menuNotes, filter: filter, open: openFromMenu)
                     case .folders:
-                        FolderTree(root: SampleLibrary.root, archive: SampleLibrary.archive,
+                        FolderTree(root: shownFolders.root, archive: shownFolders.archive,
                                    filter: filter, expanded: $expandedFolders,
-                                   push: { folderPath.append($0) }, open: openSample)
+                                   push: { folderPath.append($0) }, open: openFromFolder)
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -812,9 +821,28 @@ public struct PaperWorkspace<MenuRows: View>: View {
         Task { _ = await openNote(note.id) }
     }
 
-    /// Sample notes have nothing to open yet; a tap only answers.
-    private func openSample(_ note: NoteListItem) {
-        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+    private var shownFolders: FolderLibrary { menuFolders ?? SampleLibrary.library }
+
+    private func relist() {
+        menuNotes = notes()
+        menuFolders = folders?()
+    }
+
+    /// From the Folders tab or a folder page. The menu is gone at once and
+    /// the folder pages slide away over the opened note. Sample notes have
+    /// nothing to open; a tap only answers.
+    private func openFromFolder(_ note: NoteListItem) {
+        guard folders != nil else {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            return
+        }
+        guard folderPath.isEmpty else {
+            withTransaction(Transaction(animation: nil)) { menuOpen = false }
+            folderPath = []
+            if !note.current { Task { _ = await openNote(note.id) } }
+            return
+        }
+        openFromMenu(note)
     }
 
     private func menuLabel(_ title: String, icon: String) -> some View {
