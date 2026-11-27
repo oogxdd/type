@@ -17,8 +17,10 @@ struct NoteTextEditor: UIViewRepresentable {
     var tapped: () -> Void = {}
     /// The caret was placed: the page is being written.
     var focused: () -> Void = {}
-    /// Whether the first line is at the top (or pulled past it).
-    var scrolledToTop: (Bool) -> Void = { _ in }
+    /// How far the first line has scrolled up, clamped to `scrollReportLimit`
+    /// (0 at the top or pulled past it). Reported only while it changes.
+    var scrolled: (CGFloat) -> Void = { _ in }
+    static let scrollReportLimit: CGFloat = 40
     /// Pulling down past the first line opens the previous note, when there is one.
     var canPullDown = false
     /// Whether the text stays put past either end instead of rubber-banding.
@@ -128,6 +130,7 @@ struct NoteTextEditor: UIViewRepresentable {
         var holding: Bool?
         init(_ editor: NoteTextEditor) { self.editor = editor }
         func textViewDidChange(_ view: UITextView) { editor.text = view.text }
+        var reportedOffset: CGFloat = 0
         /// The tap that places the caret must not bring the controls back.
         var focusedAt: TimeInterval = 0
         func textViewDidBeginEditing(_ view: UITextView) {
@@ -150,9 +153,14 @@ struct NoteTextEditor: UIViewRepresentable {
 
         func scrollViewDidScroll(_ view: UIScrollView) {
             // Reported after this pass: scrolling can happen inside a SwiftUI update.
-            let top = view.contentOffset.y <= 4 - view.adjustedContentInset.top
-            let report = editor.scrolledToTop
-            DispatchQueue.main.async { report(top) }
+            // Clamped, so a long scroll costs no SwiftUI updates.
+            let offset = min(NoteTextEditor.scrollReportLimit,
+                             max(0, (view.contentOffset.y + view.adjustedContentInset.top).rounded()))
+            if offset != reportedOffset {
+                reportedOffset = offset
+                let report = editor.scrolled
+                DispatchQueue.main.async { report(offset) }
+            }
             guard let bottom = holding else { return }
             let distance = bottom ? overscroll(view) : overscrollTop(view)
             // Only counter rubber-banding beyond the first or last line. UIKit

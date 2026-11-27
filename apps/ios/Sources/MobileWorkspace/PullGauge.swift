@@ -42,8 +42,9 @@ enum PullStyle: String, CaseIterable, Identifiable {
     var hints: Bool { self != .minimal }
 }
 
-/// Experiment: the menu button hides while the note is scrolled away from
-/// its first line, like the date; the swipe still opens the menu.
+/// Experiment: the menu button scrolls up and fades with the first line,
+/// like the date; the swipe still opens the menu. The owner may later let an
+/// extra tap bring it back on a scrolled note (undecided, 2026-11-27).
 enum MenuButtonAtTop {
     static let storageKey = "menuButtonAtTop"
 }

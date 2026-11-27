@@ -88,7 +88,7 @@ public struct PaperWorkspace<MenuRows: View>: View {
     @State private var stripOpacity = 1.0
     @State private var controlsVisible = true
     /// The editor is scrolled to its first line: only then does the date show.
-    @State private var atTop = true
+    @State private var scrollTop: CGFloat = 0
     @State private var keyboardUp = false
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
     @State private var settings = false
@@ -334,7 +334,7 @@ public struct PaperWorkspace<MenuRows: View>: View {
         .onChange(of: pageID) { old, _ in
             // Filing keeps whatever the writer had: hidden icons stay hidden.
             if filedPage != old { controlsVisible = true }
-            atTop = true
+            scrollTop = 0
         }
         // A page's audio keeps one path, so reload on every page and take.
         .onChange(of: PlaybackSource(page: pageID, audio: microphone.recording ? nil : audio,
@@ -407,7 +407,7 @@ public struct PaperWorkspace<MenuRows: View>: View {
                            // A saved note being written: the menu button and
                            // date step aside, as they do while typing.
                            focused: { if viewing && controlsVisible { withAnimation(motion) { controlsVisible = false } } },
-                           scrolledToTop: { top in if top != atTop { withAnimation(motion) { atTop = top } } },
+                           scrolled: { scrollTop = $0 },
                            canPullDown: hasPrevious && !turning,
                            holdUp: pullStyle.holdsUp, holdDown: pullStyle.holdsDown,
                            pullDownChanged: { value, armed in
@@ -545,9 +545,18 @@ public struct PaperWorkspace<MenuRows: View>: View {
         }
         .overlay(alignment: .topLeading) {
             // Icons keep their state through pulling and filing.
-            if voiceOver || (controlsVisible && (atTop || !menuButtonAtTop)) {
+            // Away from the top it scrolls up and fades with the first line,
+            // like the date (Menu button only at top).
+            // Open question (owner, 2026-11-27): maybe let a further tap bring
+            // the button back even on a scrolled note. Undecided; today only
+            // scrolling back to the top (or the swipe) gets to the menu.
+            let follows = menuButtonAtTop && !voiceOver
+            if controlsVisible || voiceOver {
                 iconButton("Open menu", "line.3.horizontal", size: 38) { setMenu(true) }
                     .padding(.leading, insets.leading + 20).padding(.top, insets.top + 8)
+                    .offset(y: follows ? -scrollTop : 0)
+                    .opacity(follows ? max(0, 1 - scrollTop / 28) : 1)
+                    .allowsHitTesting(!follows || scrollTop < 14)
                     .disabled(working || !editable || turning)
             }
         }
@@ -595,11 +604,14 @@ public struct PaperWorkspace<MenuRows: View>: View {
     /// scrolling up passes under this paper-colored band.
     private func header(insets: EdgeInsets) -> some View {
         VStack(spacing: 4) {
-            // Quieter than the other secondary text; only at the top of the
-            // note, and hidden with the menu button while writing.
+            // Quieter than the other secondary text. It scrolls up with the
+            // first line and fades over its first 28 pt, like an iOS title,
+            // and hides with the menu button while writing.
             Text(dateTitle ?? "")
                 .font(dateSize.font).foregroundStyle(Color(uiColor: theme.text).opacity(0.42))
-                .opacity(atTop && (controlsVisible || voiceOver) ? 1 : 0)
+                .offset(y: -scrollTop)
+                .opacity(max(0, 1 - scrollTop / 28))
+                .opacity(controlsVisible || voiceOver ? 1 : 0)
                 .frame(maxWidth: .infinity, minHeight: 44)
                 .padding(.horizontal, 72) // Clear of the menu button.
                 .accessibilityHidden(dateTitle == nil)
