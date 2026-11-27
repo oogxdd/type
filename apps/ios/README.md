@@ -20,7 +20,10 @@ picks a theme (System, Light, Paper, Sepia, Slate, Black) or custom background
 and text colors, the note font (including the bundled Intel One Mono, SIL OFL
 1.1) and size. **Settings → Additional appearance** holds the experiments:
 page transition, record button looks, pull style and gauge, and note actions. Swipe back or tap the close button to return to your text. The
-menu and record buttons hide while you type; tap the page to show them again.
+menu and record buttons hide while you type (and, on a saved note, once the
+caret is placed); tap the page to show them again. A saved note's date and the
+menu button show only while the note is at its first line. Text scrolled
+under the status bar fades out before it.
 Pull up past the bottom to file a page and start the next one. Pull down past
 the top to open the previous note, and again for the one before it; the
 hint takes the header's place, and on the first note it says so. While

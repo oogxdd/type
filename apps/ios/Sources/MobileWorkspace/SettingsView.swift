@@ -175,6 +175,8 @@ struct AdditionalAppearanceView: View {
     @AppStorage(SavedFeedback.storageKey) private var savedFeedback = SavedFeedback.label
     @AppStorage(PullGauge.storageKey) private var pullGauge = true
     @AppStorage(PullStyle.storageKey) private var pullStyle = PullStyle.header
+    @AppStorage(DateSize.storageKey) private var dateSize = DateSize.small
+    @AppStorage(MenuButtonAtTop.storageKey) private var menuButtonAtTop = true
     @AppStorage(NoteActionsStyle.storageKey) private var actionsStyle = NoteActionsStyle.overlayFlat
     @AppStorage(NoteActionsStyle.shiftKey) private var actionsShift = true
     @AppStorage(NoteActionsWidth.storageKey) private var actionsWidth = NoteActionsWidth.standard
@@ -189,6 +191,10 @@ struct AdditionalAppearanceView: View {
                 Picker("New page transition", selection: $filingTransition) {
                     ForEach(FilingTransition.allCases) { Text($0.title).tag($0) }
                 }
+                Picker("Date size", selection: $dateSize) {
+                    ForEach(DateSize.allCases) { Text($0.title).tag($0) }
+                }
+                Toggle("Menu button only at top", isOn: $menuButtonAtTop)
             } header: {
                 Text("Pages")
             } footer: {

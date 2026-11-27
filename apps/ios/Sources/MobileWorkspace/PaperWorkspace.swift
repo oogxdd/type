@@ -76,6 +76,8 @@ public struct PaperWorkspace<MenuRows: View>: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @AppStorage(PullGauge.storageKey) private var pullGauge = true
     @AppStorage(PullStyle.storageKey) private var pullStyle = PullStyle.header
+    @AppStorage(DateSize.storageKey) private var dateSize = DateSize.small
+    @AppStorage(MenuButtonAtTop.storageKey) private var menuButtonAtTop = true
     @AppStorage(NoteActionsStyle.storageKey) private var actionsStyle = NoteActionsStyle.overlayFlat
     /// Experiment: the note's left edge moves with quick actions.
     @AppStorage(NoteActionsStyle.shiftKey) private var actionsShift = true
@@ -85,6 +87,8 @@ public struct PaperWorkspace<MenuRows: View>: View {
     @State private var hintOpacity = 1.0
     @State private var stripOpacity = 1.0
     @State private var controlsVisible = true
+    /// The editor is scrolled to its first line: only then does the date show.
+    @State private var atTop = true
     @State private var keyboardUp = false
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
     @State private var settings = false
@@ -330,6 +334,7 @@ public struct PaperWorkspace<MenuRows: View>: View {
         .onChange(of: pageID) { old, _ in
             // Filing keeps whatever the writer had: hidden icons stay hidden.
             if filedPage != old { controlsVisible = true }
+            atTop = true
         }
         // A page's audio keeps one path, so reload on every page and take.
         .onChange(of: PlaybackSource(page: pageID, audio: microphone.recording ? nil : audio,
@@ -399,6 +404,10 @@ public struct PaperWorkspace<MenuRows: View>: View {
                            // otherwise it clears the record button.
                            chrome: UIEdgeInsets(top: insets.top + headerDrop, left: 0, bottom: keyboardUp ? 44 : 88 + insets.bottom, right: 0),
                            tapped: { if !controlsVisible { withAnimation(motion) { controlsVisible = true } } },
+                           // A saved note being written: the menu button and
+                           // date step aside, as they do while typing.
+                           focused: { if viewing && controlsVisible { withAnimation(motion) { controlsVisible = false } } },
+                           scrolledToTop: { top in if top != atTop { withAnimation(motion) { atTop = top } } },
                            canPullDown: hasPrevious && !turning,
                            holdUp: pullStyle.holdsUp, holdDown: pullStyle.holdsDown,
                            pullDownChanged: { value, armed in
@@ -424,6 +433,10 @@ public struct PaperWorkspace<MenuRows: View>: View {
                 .accessibilityAction(named: viewing ? "Note actions" : "Open sync") {
                     if viewing { setActions(true) } else { setSync(true) }
                 }
+
+            // Text scrolled under the status bar fades out before the time
+            // and battery, like the soft scroll edge of iOS apps.
+            statusBarEdge(height: insets.top)
 
             // One placeholder for both the filing transition and the blank
             // page, so the hand-off to the new editor never crossfades.
@@ -532,7 +545,7 @@ public struct PaperWorkspace<MenuRows: View>: View {
         }
         .overlay(alignment: .topLeading) {
             // Icons keep their state through pulling and filing.
-            if controlsVisible || voiceOver {
+            if voiceOver || (controlsVisible && (atTop || !menuButtonAtTop)) {
                 iconButton("Open menu", "line.3.horizontal", size: 38) { setMenu(true) }
                     .padding(.leading, insets.leading + 20).padding(.top, insets.top + 8)
                     .disabled(working || !editable || turning)
@@ -582,8 +595,11 @@ public struct PaperWorkspace<MenuRows: View>: View {
     /// scrolling up passes under this paper-colored band.
     private func header(insets: EdgeInsets) -> some View {
         VStack(spacing: 4) {
+            // Quieter than the other secondary text; only at the top of the
+            // note, and hidden with the menu button while writing.
             Text(dateTitle ?? "")
-                .font(.subheadline).foregroundStyle(.secondary)
+                .font(dateSize.font).foregroundStyle(Color(uiColor: theme.text).opacity(0.42))
+                .opacity(atTop && (controlsVisible || voiceOver) ? 1 : 0)
                 .frame(maxWidth: .infinity, minHeight: 44)
                 .padding(.horizontal, 72) // Clear of the menu button.
                 .accessibilityHidden(dateTitle == nil)
@@ -602,6 +618,18 @@ public struct PaperWorkspace<MenuRows: View>: View {
                                          startPoint: .top, endPoint: .bottom))
             }
         }
+    }
+
+    private func statusBarEdge(height: CGFloat) -> some View {
+        let paper = theme.background
+        let total = height + 20
+        return LinearGradient(stops: [.init(color: paper, location: 0),
+                                      .init(color: paper, location: max(0, height - 10) / total),
+                                      .init(color: paper.opacity(0), location: 1)],
+                              startPoint: .top, endPoint: .bottom)
+            .frame(height: total)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            .allowsHitTesting(false).accessibilityHidden(true)
     }
 
     /// Pulling down: what releasing does, or that there is nothing before.

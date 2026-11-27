@@ -42,6 +42,38 @@ enum PullStyle: String, CaseIterable, Identifiable {
     var hints: Bool { self != .minimal }
 }
 
+/// Experiment: the menu button hides while the note is scrolled away from
+/// its first line, like the date; the swipe still opens the menu.
+enum MenuButtonAtTop {
+    static let storageKey = "menuButtonAtTop"
+}
+
+/// Experiment: the size of the date at the top of a saved note.
+enum DateSize: String, CaseIterable, Identifiable {
+    /// Subheadline, about 15 pt.
+    case standard
+    /// Footnote, about 13 pt.
+    case small
+    /// 12 pt, the pull hints' size.
+    case hint
+    static let storageKey = "dateSize"
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .standard: "Standard"
+        case .small: "Small"
+        case .hint: "Hint"
+        }
+    }
+    var font: Font {
+        switch self {
+        case .standard: .subheadline
+        case .small: .footnote
+        case .hint: .system(size: 12)
+        }
+    }
+}
+
 /// Experiment: a thin track at the right edge that fills as the page is
 /// pulled, with a tick at each threshold (next note, new note). A tick turns
 /// solid once releasing there would act on it.
