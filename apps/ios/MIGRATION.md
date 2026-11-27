@@ -1,5 +1,28 @@
 # Native iOS migration journal
 
+## 2026-11-27 — auto-sync for Type
+
+Type syncs without Sync now, following React Native's policy (`SyncPolicy`,
+`AutoSync` in TypeDomain; README → Pair and sync). Notes are reported synced
+after the Git cycle; recordings move afterwards and never fail a note sync;
+the phone's audio cache is pruned after each audio pass. Failures explain the
+Iroh connection's own error and a hint (`SyncHint`, the shared
+`getSyncHint`). The menu and the Sync panel show the state, progress, last
+sync time and recordings. A cycle's `changed_paths`/`entries`/`tree_patch`
+patch the list (`Folder.applying`) instead of re-reading the library; the menu
+no longer refreshes the whole library on open (it reads only notes this phone
+saved since). Saves wait during a cycle, and a sync that changed a dirty open
+note offers Keep mine / Take theirs / Export. The pairing lives in the working
+folder's settings; `desktop.json` is TypeCapture's only. A desktop that
+refuses audio pairing no longer fails Type's pairing.
+
+Verified: `swift test` (32 tests: schedule, retries, states, joins,
+pre-suspend, tree patch, conflicts), `scripts/test-core.sh` with a real
+`gitSyncCycle` against a local bare repository, and both schemes build for the
+simulator. Not verified here: pairing and syncing with a real desktop over
+Iroh, the background window on a device, the status lines' look, and the
+conflict choice in the menu.
+
 ## 2026-11-26 — QR pairing and paper gestures
 
 The shared workspace checkpoint is `a45f146`. Both apps now scan the desktop

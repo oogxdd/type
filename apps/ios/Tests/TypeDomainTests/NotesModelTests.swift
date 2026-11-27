@@ -131,17 +131,17 @@ private actor Repository: NotesRepository {
     #expect(await repo.read(path: "note.md") == "External")
 }
 
-@MainActor @Test func syncRefreshFollowsRemoteEditsAndKeepsUnfiledChanges() async throws {
+@MainActor @Test func syncFollowsRemoteEditsAndKeepsUnfiledChanges() async throws {
     let repo = Repository()
     let model = NotesModel(repository: repo, recovery: Recovery())
     await repo.seed("Before sync")
     await model.open(NoteEntry(name: "note", path: "note.md"))
-    await repo.seed("From desktop")
-    await model.refreshAfterSync()
+    let touched = SyncChanges(changed_paths: ["note.md"], entries: [NoteEntry(name: "note.md", path: "note.md")])
+    try await model.syncing { await repo.seed("From desktop"); return touched }
     #expect(model.draft == Draft(path: "note.md", folder: "", body: "From desktop", baseline: "From desktop"))
     model.edit("")
-    await model.refreshAfterSync()
-    #expect(model.draft?.isDirty == true)
+    try await model.syncing { await repo.seed("Third"); return touched }
     #expect(model.draft?.body == "")
-    #expect(await repo.read(path: "note.md") == "From desktop")
+    #expect(model.incoming == "Third")
+    #expect(await repo.read(path: "note.md") == "Third")
 }

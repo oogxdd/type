@@ -6,6 +6,8 @@ import VisionKit
 /// back (or pair) to return.
 struct SyncSetupView: View {
     let connection: DesktopConnection
+    let paired: Bool
+    let desktop: String?
     @Binding var invitation: URL?
     let scanOnOpen: Bool
     let pair: (String) async throws -> Void
@@ -44,7 +46,7 @@ struct SyncSetupView: View {
                         LabeledContent("Desktop", value: target.desktop)
                         Button("Pair desktop") { submit(link) }
                     } else {
-                        if let name = connection.desktopName { LabeledContent("Paired desktop", value: name) }
+                        if paired { LabeledContent("Paired desktop", value: desktop ?? "Desktop") }
                         Button { Task { await openCamera() } } label: { Label("Scan desktop QR", systemImage: "qrcode.viewfinder") }
                     }
                     if mode == .paste {
@@ -60,7 +62,7 @@ struct SyncSetupView: View {
                     }
                 }
             }
-            .navigationTitle(connection.configured ? "Sync settings" : "Sync").navigationBarTitleDisplayMode(.inline)
+            .navigationTitle(paired ? "Sync settings" : "Sync").navigationBarTitleDisplayMode(.inline)
             // Pairing finishes here; it returns on its own when done.
             .navigationBarBackButtonHidden(working)
         .onChange(of: invitation, initial: true) { _, url in

@@ -18,6 +18,6 @@ swiftc -swift-version 6 -parse-as-library -emit-module -emit-library -module-nam
   -I "$BUILD_DIR" -I "$IOS_DIR/Generated" -L "$BUILD_DIR" -lTypeDomain -lTypeCoreBindings \
   -emit-module-path "$BUILD_DIR/TypeCoreAdapter.swiftmodule" -o "$BUILD_DIR/libTypeCoreAdapter.dylib"
 swiftc -swift-version 6 -parse-as-library "$IOS_DIR/IntegrationTests/CoreSmoke.swift" \
-  -I "$BUILD_DIR" -I "$IOS_DIR/Generated" -L "$BUILD_DIR" -lTypeDomain -lTypeCoreAdapter \
+  -I "$BUILD_DIR" -I "$IOS_DIR/Generated" -L "$BUILD_DIR" -lTypeDomain -lTypeCoreAdapter -lTypeCoreBindings \
   -Xlinker -rpath -Xlinker "$BUILD_DIR" -o "$BUILD_DIR/CoreSmoke"
 "$BUILD_DIR/CoreSmoke"

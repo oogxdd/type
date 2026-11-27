@@ -1,6 +1,7 @@
 import Foundation
 import TypeDomain
 import TypeCoreAdapter
+import TypeCoreBindings
 
 /// Runs against the real Rust adapter in a fresh fixture, never a personal profile.
 @main struct CoreSmoke {
@@ -37,6 +38,52 @@ import TypeCoreAdapter
         try await repository.delete(path: path, baseline: "Changed")
         let missing = try await repository.read(path: path)
         precondition(missing == nil)
-        print("Swift → UniFFI → Rust passed: Unicode, tree, summaries, frontmatter, checked writes/deletes, missing reads")
+        try await syncCycle(fixture: fixture, root: root, repository: repository)
+        print("Swift → UniFFI → Rust passed: Unicode, tree, summaries, frontmatter, checked writes/deletes, missing reads, sync cycle changes")
+    }
+
+    /// A desktop commit reaches the phone through `gitSyncCycle`, and the
+    /// cycle's changes patch the phone's tree into what the disk now holds.
+    static func syncCycle(fixture: URL, root: URL, repository: RustNotesRepository) async throws {
+        let remote = fixture.appendingPathComponent("desktop.git").path
+        let desktop = fixture.appendingPathComponent("desktop").path
+        func git(_ arguments: String...) throws {
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: "/usr/bin/git")
+            process.arguments = ["-c", "user.name=Smoke", "-c", "user.email=smoke@example.invalid",
+                                 "-c", "init.defaultBranch=main"] + arguments
+            process.standardOutput = FileHandle.nullDevice
+            process.standardError = FileHandle.nullDevice
+            try process.run()
+            process.waitUntilExit()
+            precondition(process.terminationStatus == 0, "git \(arguments.joined(separator: " "))")
+        }
+        func write(_ path: String, _ body: String) throws {
+            let file = URL(fileURLWithPath: desktop).appendingPathComponent(path)
+            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try body.write(to: file, atomically: true, encoding: .utf8)
+        }
+        try git("init", "--bare", remote)
+        try git("clone", remote, desktop)
+        try write("first.md", "First\n")
+        try git("-C", desktop, "add", "-A")
+        try git("-C", desktop, "commit", "-m", "first")
+        try git("-C", desktop, "push", "origin", "HEAD:main")
+        let args = String(decoding: try JSONEncoder().encode(["remote_url": remote, "branch": "main"]), as: UTF8.self)
+        _ = try await connectGitRepo(argsJson: args)
+        let before = try await repository.tree()
+        try write("Ideas/desktop.md", "From the desktop\n")
+        try git("-C", desktop, "add", "-A")
+        try git("-C", desktop, "commit", "-m", "second")
+        try git("-C", desktop, "push", "origin", "HEAD:main")
+        let json = try await gitSyncCycle(argsJson: args)
+        let changes = try JSONDecoder().decode(SyncChanges.self, from: Data(json.utf8))
+        precondition(changes.push_error == nil, changes.push_error ?? "")
+        precondition(changes.notePaths == ["Ideas/desktop.md"], "\(changes.changed_paths)")
+        precondition(changes.entries.map(\.path) == ["Ideas/desktop.md"], "\(changes.entries)")
+        let after = try await repository.tree()
+        let patched = before.applying(changes)
+        precondition(patched.find("Ideas") == after.find("Ideas"), "\(patched) vs \(after)")
+        precondition(patched.children.map(\.path) == after.children.map(\.path))
     }
 }

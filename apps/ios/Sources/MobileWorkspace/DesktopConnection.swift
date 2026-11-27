@@ -15,16 +15,31 @@ public struct DesktopConnection: Sendable {
         var branch: String?
         var name: String?
     }
-    private struct Status: Decodable {
-        let local_remote_url: String
-        let paired: Bool
-        let pair_error: String?
+    /// The Iroh tunnel to the desktop, as core reports it.
+    public struct Status: Decodable, Sendable {
+        /// The loopback Git remote that tunnels to the desktop.
+        public let local_remote_url: String
+        /// Whether the desktop authorized this phone for audio transfer.
+        /// Notes sync over the tunnel either way.
+        public let paired: Bool
+        public let pair_error: String?
     }
-    public init(root: URL, captureOnly: Bool = false) {
+    /// What pairing achieved: notes always; audio only when the desktop
+    /// authorized this phone for it.
+    public struct Paired: Sendable {
+        public let desktop: String
+        public let audio: Bool
+        public let audioError: String?
+    }
+    /// `saves: false` leaves the pairing to the owner (the full app keeps it
+    /// in the working folder's settings); `desktop.json` is TypeCapture's.
+    public init(root: URL, captureOnly: Bool = false, saves: Bool = true) {
         self.root = root
         self.captureOnly = captureOnly
+        self.saves = saves
     }
     private let captureOnly: Bool
+    private let saves: Bool
     let root: URL
     private var configuration: URL { root.appendingPathComponent("desktop.json") }
     public var configured: Bool { FileManager.default.fileExists(atPath: configuration.path) }
@@ -57,7 +72,8 @@ public struct DesktopConnection: Sendable {
                           fingerprint: value("hostKeySha256"), desktop: value("name") ?? host)
     }
 
-    public func pair(_ link: String, authorize: ((String, String, String?, String) async throws -> Void)? = nil) async throws {
+    @discardableResult
+    public func pair(_ link: String, authorize: ((String, String, String?, String) async throws -> Void)? = nil) async throws -> Paired {
         guard let invite = invitation(from: link), var ssh = URLComponents(string: invite.remote) else {
             throw CaptureFailure.message("Use the phone pairing code in desktop Settings → Sync.")
         }
@@ -65,12 +81,36 @@ public struct DesktopConnection: Sendable {
             throw CaptureFailure.message("Get a fresh pairing code from the desktop.")
         }
         let status = try await connect(Pairing(ticket: invite.ticket, remote_url: invite.remote))
-        guard status.paired else { throw CaptureFailure.message(status.pair_error ?? "Desktop did not confirm pairing.") }
+        // Captures travel only over the authorized channel; notes sync over
+        // Git through the tunnel even when audio pairing is refused.
+        if captureOnly && !status.paired {
+            throw CaptureFailure.message(status.pair_error ?? "Desktop did not confirm pairing.")
+        }
         try await authorize?(status.local_remote_url, invite.branch, invite.fingerprint, invite.ticket)
         ssh.user = nil
         ssh.password = nil
         guard let saved = ssh.string else { throw CaptureFailure.message("Invalid desktop address.") }
-        try JSONEncoder().encode(Pairing(ticket: invite.ticket, remote_url: saved, branch: invite.branch, name: invite.desktop)).write(to: configuration, options: .atomic)
+        if saves {
+            try JSONEncoder().encode(Pairing(ticket: invite.ticket, remote_url: saved, branch: invite.branch, name: invite.desktop)).write(to: configuration, options: .atomic)
+        }
+        return Paired(desktop: invite.desktop, audio: status.paired, audioError: status.pair_error)
+    }
+
+    /// Start (or reuse) the tunnel for a saved pairing.
+    public func start(ticket: String, remote: String) async throws -> Status {
+        try await connect(Pairing(ticket: ticket, remote_url: remote))
+    }
+
+    /// TypeCapture's saved pairing, read once by the full app to move it
+    /// into the working folder's settings.
+    public func legacyPairing() -> (ticket: String, remote: String, branch: String, name: String?)? {
+        guard let data = try? Data(contentsOf: configuration),
+              let pairing = try? JSONDecoder().decode(Pairing.self, from: data) else { return nil }
+        return (pairing.ticket, pairing.remote_url, pairing.branch ?? "main", pairing.name)
+    }
+
+    public func forgetLegacyPairing() {
+        try? FileManager.default.removeItem(at: configuration)
     }
 
     @discardableResult public func prepare() async throws -> (remote: String, branch: String) {

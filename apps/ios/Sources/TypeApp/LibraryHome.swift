@@ -6,6 +6,7 @@ import TypeDomain
 
 struct LibraryHome: View {
     @Bindable var model: NotesModel
+    let sync: LibrarySync
     let root: URL
     @Binding var invitation: URL?
     @Environment(\.scenePhase) private var phase
@@ -20,7 +21,7 @@ struct LibraryHome: View {
     @State private var importing: Task<Void, Error>?
     @State private var message: String?
     @State private var discard = false
-    private var sync: LibrarySync { LibrarySync(connection: DesktopConnection(root: root)) }
+    @State private var replace = false
     private var recordingURL: URL { root.appendingPathComponent("pending-recording.m4a") }
 
     var body: some View {
@@ -31,12 +32,19 @@ struct LibraryHome: View {
                            guard !busy else { return false }
                            busy = true
                            defer { busy = false }
-                           do { try await leavePage(refreshLibrary: false); startPage(); return true }
+                           do {
+                               try await leavePage(refreshLibrary: false)
+                               startPage()
+                               sync.auto.finishEdits()
+                               // The list catches up after the new page is up.
+                               Task { await model.updateTouched() }
+                               return true
+                           }
                            catch { message = error.localizedDescription; return false }
                        },
                        mic: microphoneTapped,
-                       sync: { try await syncAction { try await sync.sync() } },
-                       pair: { link in try await syncAction { try await sync.pair(link) } },
+                       sync: { try await sync.auto.syncNow() },
+                       pair: pairDesktop,
                        previousPage: { await browse(forward: false) },
                        hasPrevious: loaded && neighbor(forward: false) != nil,
                        nextPage: { await browse(forward: true) },
@@ -44,15 +52,25 @@ struct LibraryHome: View {
                        audio: hasAudio ? recordingURL : nil,
                        viewing: browsed, date: noteDate,
                        notes: streamNotes, openNote: openListed,
-                       folders: folderLibrary, libraryRevision: model.revision) {
+                       folders: folderLibrary, libraryRevision: model.revision,
+                       syncInfo: sync.info) {
             if let error = model.error {
                 Text(error).font(.footnote).foregroundStyle(.red)
                 if let draft = model.draft {
-                    HStack {
-                        Button("Retry save") { perform { _ = await model.flush() } }
-                        ShareLink("Export", item: draft.body)
-                        Button("Discard", role: .destructive) { discard = true }
-                    }.padding(.vertical, 8)
+                    if model.incoming != nil {
+                        // Both versions are kept until the user picks one.
+                        HStack {
+                            Button("Keep mine") { perform { await model.keepMine() } }
+                            Button("Take theirs") { replace = true }
+                            ShareLink("Export", item: draft.body)
+                        }.padding(.vertical, 8)
+                    } else {
+                        HStack {
+                            Button("Retry save") { perform { _ = await model.flush() } }
+                            ShareLink("Export", item: draft.body)
+                            Button("Discard", role: .destructive) { discard = true }
+                        }.padding(.vertical, 8)
+                    }
                 }
             }
         }
@@ -61,10 +79,17 @@ struct LibraryHome: View {
             if model.draft == nil { startPage() }
             hasAudio = FileManager.default.fileExists(atPath: recordingURL.path)
             loaded = true
+            sync.beforeCycle = {
+                // A take being recorded stays out of this sync; a stopped one
+                // is filed first so its note goes along.
+                guard !microphone.recording else { return }
+                try await finishAudio(scheduleSync: false).value
+            }
+            await sync.load()
+            sync.auto.schedule(.now)
         }
-        // Filing a page skips the refresh to stay quick; the menu relists
-        // when the refresh lands.
-        .onChange(of: menu) { _, open in if open && loaded { Task { await model.refresh() } } }
+        // The list catches up with this phone's own saves when it shows.
+        .onChange(of: menu) { _, open in if open && loaded { Task { await model.updateTouched() } } }
         .onChange(of: phase) { _, next in if next == .background { microphone.stop() } }
         .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification)) { notification in
             if CaptureMicrophone.interruptionBegan(notification) { microphone.stop() }
@@ -75,6 +100,10 @@ struct LibraryHome: View {
         } message: { Text(message ?? "") }
         .confirmationDialog("Discard unsaved changes?", isPresented: $discard) {
             Button("Discard", role: .destructive) { perform { await model.discardDraft(); if model.draft == nil { startPage() } } }
+        }
+        .confirmationDialog("Replace your text with the version from the other device?", isPresented: $replace,
+                            titleVisibility: .visible) {
+            Button("Take theirs", role: .destructive) { model.takeTheirs() }
         }
     }
 
@@ -186,6 +215,7 @@ struct LibraryHome: View {
             guard await model.flush() else { throw CaptureFailure.message(model.error ?? "Could not save the current note.") }
             guard let target = target() else { return false }
             try await leavePage()
+            sync.auto.finishEdits()
             await model.open(target)
             guard model.draft != nil else { startPage(); return false }
             pageID = UUID()
@@ -208,12 +238,16 @@ struct LibraryHome: View {
         guard await model.close(refreshLibrary: refreshLibrary) else { throw CaptureFailure.message(model.error ?? "Could not save the current note.") }
     }
 
-    private func syncAction(_ action: () async throws -> Void) async throws {
+    /// Pairing may check out the desktop's notes: the open note is saved
+    /// first, and the whole library is read again after.
+    private func pairDesktop(_ link: String) async throws {
         try await finishAudio().value
-        guard await model.flush() else { throw CaptureFailure.message(model.error ?? "Could not save the current note.") }
-        do { try await action() }
-        catch { await model.refreshAfterSync(); throw error }
-        await model.refreshAfterSync()
+        do {
+            try await model.syncing {
+                try await sync.pair(link)
+                return SyncChanges(reset_required: true)
+            }
+        } catch { throw CaptureFailure.message(LibrarySync.message(error)) }
     }
 
     private func microphoneTapped() {
@@ -247,12 +281,13 @@ struct LibraryHome: View {
             let folder = model.draft?.folder ?? "_system/stream"
             try await leavePage(refreshLibrary: false)
             startPage(folder: folder)
-            await model.refresh()
+            sync.auto.schedule(.action)
+            await model.updateTouched()
         }
     }
 
     /// Repeated Record, navigation and sync all await the same pending import.
-    private func finishAudio() -> Task<Void, Error> {
+    private func finishAudio(scheduleSync: Bool = true) -> Task<Void, Error> {
         if let importing { return importing }
         let closed = microphone.stop()
         let url = recordingURL
@@ -263,9 +298,12 @@ struct LibraryHome: View {
             guard FileManager.default.fileExists(atPath: url.path) else { return }
             let options = ["mime_type": "audio/mp4", "folder_path": folder]
             let json = try JSONEncoder().encode(options)
-            _ = try await saveAudioRecordingFromFile(sourcePath: url.path, argsJson: String(decoding: json, as: UTF8.self))
+            struct Saved: Decodable { let note_path: String }
+            let saved = try await saveAudioRecordingFromFile(sourcePath: url.path, argsJson: String(decoding: json, as: UTF8.self))
+            if let note = try? JSONDecoder().decode(Saved.self, from: Data(saved.utf8)) { model.noteChanged(note.note_path) }
             try FileManager.default.removeItem(at: url)
             hasAudio = false
+            if scheduleSync { sync.auto.schedule(.action) }
         }
         importing = task
         return task

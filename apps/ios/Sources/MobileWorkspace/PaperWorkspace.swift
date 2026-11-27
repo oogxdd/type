@@ -36,6 +36,8 @@ public struct PaperWorkspace<MenuRows: View>: View {
     let folders: (() -> FolderLibrary)?
     /// Changes whenever the owner's notes change, so an open menu relists.
     let libraryRevision: Int
+    /// The owner's sync state; nil keeps the paper's own Sync now status.
+    let syncInfo: SyncInfo?
     @State private var menuNotes: [NoteListItem] = []
     @State private var menuFolders: FolderLibrary?
     @State private var menuTab = MenuTab.stream
@@ -120,6 +122,7 @@ public struct PaperWorkspace<MenuRows: View>: View {
                 notes: @escaping () -> [NoteListItem] = { [] },
                 openNote: @escaping (String) async -> Bool = { _ in false },
                 folders: (() -> FolderLibrary)? = nil, libraryRevision: Int = 0,
+                syncInfo: SyncInfo? = nil,
                 @ViewBuilder menuRows: () -> MenuRows) {
         _text = text; _menuOpen = menuOpen; _invitation = invitation
         self.pageID = pageID; self.editable = editable
@@ -131,6 +134,7 @@ public struct PaperWorkspace<MenuRows: View>: View {
         self.audio = audio; self.viewing = viewing; self.date = date
         self.notes = notes; self.openNote = openNote
         self.folders = folders; self.libraryRevision = libraryRevision
+        self.syncInfo = syncInfo
         rows = menuRows()
     }
 
@@ -181,11 +185,12 @@ public struct PaperWorkspace<MenuRows: View>: View {
                 .toolbar(.hidden, for: .navigationBar)
                 .navigationDestination(isPresented: $preferences) { SettingsView() }
                 .navigationDestination(isPresented: $settings) {
-                    SyncSetupView(connection: connection, invitation: $invitation, scanOnOpen: scanOnOpen) { value in
+                    SyncSetupView(connection: connection, paired: paired, desktop: desktopName,
+                                  invitation: $invitation, scanOnOpen: scanOnOpen) { value in
                         try await pair(value)
                         configured = true
                         desktop = connection.desktopName
-                        status = "Desktop paired"
+                        if syncInfo == nil { status = "Desktop paired" }
                     }
                 }
                 .navigationDestination(for: FolderRoute.self) { route in
@@ -819,22 +824,24 @@ public struct PaperWorkspace<MenuRows: View>: View {
             // Sync and Settings stay pinned to the bottom of the menu.
             VStack(alignment: .leading, spacing: 0) {
                 Divider()
-                if configured {
+                if paired {
                     Button { Task { await performSync() } } label: {
                         menuLabel("Sync now", icon: "arrow.triangle.2.circlepath")
                     }
                 }
                 Button {
-                    scanOnOpen = !configured
+                    scanOnOpen = !paired
                     settings = true
                 } label: {
-                    if configured { menuLabel("Sync settings", icon: "slider.horizontal.3") }
+                    if paired { menuLabel("Sync settings", icon: "slider.horizontal.3") }
                     else { menuLabel("Sync", icon: "arrow.triangle.2.circlepath") }
                 }
-                if let detail = status ?? desktop {
+                if let syncInfo, syncInfo.paired {
+                    SyncStatusLines(info: syncInfo)
+                } else if syncInfo == nil, let detail = status ?? desktop {
                     Text(detail).font(.footnote).foregroundStyle(.secondary)
                 }
-                Divider().padding(.top, (status ?? desktop) != nil ? 12 : 0)
+                Divider().padding(.top, paired || status != nil || desktop != nil ? 12 : 0)
                 Button { preferences = true } label: { menuLabel("Settings", icon: "gearshape") }
             }
             .padding(.horizontal, 24)
@@ -893,27 +900,31 @@ public struct PaperWorkspace<MenuRows: View>: View {
                 iconButton("Return to note", "xmark", size: 38) { setSync(false) }
             }.padding(.bottom, 22)
             VStack(alignment: .leading, spacing: 6) {
-                Label(configured ? desktop ?? "Paired desktop" : "Not paired",
-                      systemImage: configured ? "desktopcomputer" : "desktopcomputer.trianglebadge.exclamationmark")
+                Label(paired ? desktopName ?? "Paired desktop" : "Not paired",
+                      systemImage: paired ? "desktopcomputer" : "desktopcomputer.trianglebadge.exclamationmark")
                     .font(.headline)
-                Text(status ?? (configured ? "Notes sync with this desktop." : "Pair with Type on your Mac to send notes."))
-                    .font(.subheadline).foregroundStyle(.secondary)
+                if let syncInfo, syncInfo.paired, syncInfo.state != nil || syncInfo.lastSynced != nil {
+                    SyncStatusLines(info: syncInfo, font: .subheadline)
+                } else {
+                    Text(status ?? (paired ? "Notes sync with this desktop." : "Pair with Type on your Mac to send notes."))
+                        .font(.subheadline).foregroundStyle(.secondary)
+                }
                 if let pending {
                     Text(pending == 0 ? "Nothing queued" : "\(pending) queued")
                         .font(.subheadline).foregroundStyle(.secondary)
                 }
             }
             Divider().padding(.top, 16)
-            if configured {
+            if paired {
                 Button { Task { await performSync() } } label: {
                     menuLabel("Sync now", icon: "arrow.triangle.2.circlepath")
                 }
             }
             Button {
-                scanOnOpen = !configured
+                scanOnOpen = !paired
                 settings = true
             } label: {
-                if configured { menuLabel("Sync settings", icon: "slider.horizontal.3") }
+                if paired { menuLabel("Sync settings", icon: "slider.horizontal.3") }
                 else { menuLabel("Pair desktop", icon: "qrcode.viewfinder") }
             }
             Spacer()
@@ -961,8 +972,18 @@ public struct PaperWorkspace<MenuRows: View>: View {
             .contentShape(Rectangle())
     }
 
+    /// Paired with a desktop, as the owner reports it when it does.
+    private var paired: Bool { syncInfo?.paired ?? configured }
+    private var desktopName: String? { syncInfo == nil ? desktop : syncInfo?.desktop }
+
     private func performSync() async {
         guard !working else { return }
+        // With the owner's status the menu stays usable: Sync now only joins
+        // or starts the same sync auto-sync runs, and its state shows below.
+        guard syncInfo == nil else {
+            do { try await sync() } catch { failure = error.localizedDescription }
+            return
+        }
         working = true
         status = "Syncing…"
         defer { working = false }

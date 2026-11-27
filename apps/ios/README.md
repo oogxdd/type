@@ -48,9 +48,35 @@ note's body, so the typed text stays a separate note); an empty page is dropped.
    You can also scan with the iPhone Camera. For TypeCapture, expand
    **Type Capture QR** on the desktop and aim at that code. Tap the Camera
    banner, then **Pair desktop** to confirm the destination.
-3. Tap **Menu → Sync now**. TypeCapture files the open page and sends its queue.
-   Type saves the open note, syncs the library in both directions and sends
-   pending recordings. Keep the app open during the transfer.
+3. TypeCapture: tap **Menu → Sync now**; it files the open page and sends its
+   queue. Type syncs on its own (below); **Sync now** runs the same sync at once.
+
+Type keeps the pairing in the working folder's settings (`git_remote_url`,
+`git_iroh_ticket`, `git_branch`, the pinned host key), as React Native does;
+the desktop's name is display-only. A `desktop.json` from earlier builds gives
+its name once and is removed. If the desktop refuses audio pairing, notes still
+pair and sync; the status says recordings stay on the phone.
+
+Type's auto-sync follows React Native's policy (docs/SYNC_TIMING.md):
+typing syncs 45 s after the last save, at most 3 min after the first unsynced
+one; a finished change (page filed by pull-up or Stop, note left, recording
+saved) syncs after 1.5 s; launch and return to the foreground sync at once.
+Failures retry after 2 s, 5 s, 10 s, 30 s, 60 s, then every 5 min. Going to
+the background saves the note and, if a sync is owed, runs it inside the time
+iOS grants (at most 25 s). Notes count as synced after the Git cycle;
+recordings follow over Iroh as a separate best-effort pass, then week-old
+recordings the desktop has confirmed are pruned from the phone.
+
+The status sits under the Sync rows of the menu and on the Sync panel:
+*Saved on phone*, *Syncing…* (with Git transfer progress), *Waiting for
+computer* (with the reason and what to do), *Synced* with the time, and a
+recordings line. Auto-sync never raises an alert; **Sync now** does.
+
+While a cycle runs, the open note keeps taking text but its saves wait. After
+the cycle, the list is patched from the changed paths (only changed summaries
+are read again), and the open note is checked: a clean note shows the new
+text, an equal one just moves its baseline, a different one keeps your text
+and offers **Keep mine / Take theirs / Export** in the menu.
 
 If camera access is unavailable, choose **Copy phone pairing link** on the
 desktop and **Paste pairing link** on the phone. Each app pairs independently.
@@ -153,7 +179,7 @@ Recovery is intentionally single-workspace and plaintext with iOS file protectio
 Known recovery boundary: process death between a successful Rust create and
 recording its returned path can recover an unsaved capture that duplicates the
 just-created note. Exactly-once capture needs a core idempotency contract; do
-not hide that gap by guessing filenames. No background sync is implemented.
+not hide that gap by guessing filenames.
 
 ## Checks
 
@@ -163,9 +189,13 @@ apps/ios/scripts/test-core.sh
 ```
 
 Swift tests cover edits during an in-flight create, conflicts, empty-note
-lifecycle, missing reads and restored drafts. The integration executable tests
+lifecycle, missing reads and restored drafts, and sync: schedule policy, retry
+backoff, auto-sync states, joining a running sync, the pre-suspend sync, the
+tree patch, and the open note during a cycle. The integration executable tests
 real Rust persistence, Unicode, summaries, unknown frontmatter, stale baselines,
-checked deletion and missing reads. It sets `NOTES_ROOT` to a fresh temporary
+checked deletion and missing reads, and runs a real `gitSyncCycle` against a
+local bare repository, checking that the decoded changes patch the tree into
+what the disk holds. It sets `NOTES_ROOT` to a fresh temporary
 fixture before initializing core and removes that fixture on completion.
 
 ## Next slices for the library app
@@ -173,7 +203,7 @@ fixture before initializing core and removes that fixture on completion.
 1. Validate editor/keyboard/scrolling on a phone; refine navigation and capture
    gestures against the existing app's `GESTURES.md`.
 2. Note organization (move/rename/trash), search, profiles and controlled import.
-3. Background sync and profile-switch lifecycle.
+3. Profile-switch lifecycle.
 4. Recording playback and transcription adapters.
 5. Encryption, sealed recovery, lock lifecycle and panic-state teardown.
 

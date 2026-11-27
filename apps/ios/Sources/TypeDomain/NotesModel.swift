@@ -9,13 +9,23 @@ import Observation
     public private(set) var isSaving = false
     public private(set) var error: String?
     public private(set) var started = false
-    /// Bumped after each successful library refresh.
+    /// Bumped after each change to the tree or summaries.
     public private(set) var revision = 0
+    /// The open note as another device left it, when that differs from the
+    /// draft: the user keeps theirs, takes this, or exports.
+    public private(set) var incoming: String?
+    /// Called after each write, creation or deletion on disk.
+    public var onSave: (@MainActor () -> Void)?
 
     private let repository: any NotesRepository
     private let recovery: any DraftRecovery
     private var debounce: Task<Void, Never>?
     private var saving: Task<Bool, Never>?
+    /// Notes written or deleted since the list last read them.
+    private var touched: Set<String> = []
+    /// Saves wait while a sync cycle owns the working folder.
+    private var holds = 0
+    private var waiters: [CheckedContinuation<Void, Never>] = []
 
     public init(repository: any NotesRepository, recovery: any DraftRecovery) {
         self.repository = repository
@@ -31,6 +41,7 @@ import Observation
     }
 
     public func refresh() async {
+        touched = []
         do {
             let next = try await repository.tree()
             tree = next
@@ -51,6 +62,34 @@ import Observation
         } catch { self.error = error.localizedDescription }
     }
 
+    /// A note written outside the editor (a recording's note) for the list.
+    public func noteChanged(_ path: String) {
+        touched.insert(path)
+    }
+
+    /// Bring the list up to date with this phone's own saves: the tree and
+    /// only the summaries of the notes written or deleted since.
+    public func updateTouched() async {
+        guard !touched.isEmpty else { return }
+        guard tree != nil else { await refresh(); return }
+        let paths = touched
+        touched = []
+        do {
+            let next = try await repository.tree()
+            let present = paths.filter { path in
+                next.find((path as NSString).deletingLastPathComponent)?.notes.contains { $0.path == path } == true
+            }
+            let fresh = try await repository.summaries(paths: present.sorted())
+            tree = next
+            for path in paths where !present.contains(path) { summaries[path] = nil }
+            for summary in fresh { summaries[summary.path] = summary }
+            revision += 1
+        } catch {
+            touched.formUnion(paths)
+            self.error = error.localizedDescription
+        }
+    }
+
     public func open(_ note: NoteEntry) async {
         guard draft == nil, !isBusy else { return }
         isBusy = true
@@ -67,20 +106,92 @@ import Observation
         } catch { self.error = error.localizedDescription }
     }
 
-    /// A sync can pull changes even if its push then fails. Keep the current
-    /// page open and reconcile a clean draft with the resulting worktree.
-    public func refreshAfterSync() async {
-        await refresh()
-        guard let current = draft, !current.isDirty, let path = current.path else { return }
-        do {
-            let body = try await repository.read(path: path)
-            guard draft == current else { return }
-            if let body {
-                draft = Draft(path: path, folder: current.folder, body: body, baseline: body)
-            } else {
-                draft = Draft(folder: "_system/stream")
+    /// Run a sync cycle around the open note: save it first, hold later
+    /// saves while the cycle owns the folder (typing goes on in the draft),
+    /// then apply what changed and check the open note against it.
+    public func syncing(_ cycle: () async throws -> SyncChanges) async throws {
+        debounce?.cancel()
+        _ = await flush()
+        holds += 1
+        defer {
+            holds -= 1
+            if holds == 0 {
+                waiters.forEach { $0.resume() }
+                waiters = []
+                if draft?.isDirty == true { Task { await self.flush() } }
             }
-        } catch { self.error = error.localizedDescription }
+        }
+        let changes = try await cycle()
+        await apply(changes)
+        await reconcile(changes)
+    }
+
+    /// The library after a sync: patch the tree and re-read only the changed
+    /// notes' summaries; a reset (or no tree yet) reads everything again.
+    public func apply(_ changes: SyncChanges) async {
+        guard tree != nil, !changes.reset_required else { await refresh(); return }
+        guard !changes.isEmpty else { return }
+        let existing = Set(changes.entries.map(\.path))
+        let paths = changes.notePaths.filter(existing.contains)
+        var fresh: [NoteSummary] = []
+        do {
+            for offset in stride(from: 0, to: paths.count, by: 200) {
+                fresh += try await repository.summaries(paths: Array(paths[offset..<min(offset + 200, paths.count)]))
+            }
+        } catch { await refresh(); return }
+        guard let current = tree else { await refresh(); return }
+        tree = current.applying(changes)
+        for path in changes.removed_paths where !existing.contains(path) { summaries[path] = nil }
+        for summary in fresh { summaries[summary.path] = summary }
+        revision += 1
+    }
+
+    /// The open note after a sync touched it. A clean draft takes the new
+    /// text; a draft equal to it just moves its baseline; a different one
+    /// keeps the user's text and offers the choice (`incoming`).
+    func reconcile(_ changes: SyncChanges) async {
+        guard let path = draft?.path,
+              changes.reset_required || changes.changed_paths.contains(path) || changes.removed_paths.contains(path)
+        else { return }
+        let disk: String?
+        do { disk = try await repository.read(path: path) }
+        catch { self.error = error.localizedDescription; return }
+        guard var current = draft, current.path == path else { return }
+        if disk == current.baseline { return }
+        if let disk, disk == current.body {
+            current.baseline = disk
+        } else if !current.isDirty {
+            current = disk.map { Draft(path: path, folder: current.folder, body: $0, baseline: $0) }
+                ?? Draft(folder: "_system/stream")
+        } else if disk == nil {
+            // Deleted elsewhere while being edited: keep the text as a new note.
+            current.path = nil
+            current.baseline = ""
+        } else {
+            incoming = disk
+            error = "This note changed on another device."
+        }
+        draft = current
+        persistRecovery()
+    }
+
+    /// Keep the draft over the other device's version.
+    public func keepMine() async {
+        guard let incoming, draft != nil else { return }
+        draft?.baseline = incoming
+        self.incoming = nil
+        error = nil
+        persistRecovery()
+        await flush()
+    }
+
+    /// Take the other device's version; the draft is dropped.
+    public func takeTheirs() {
+        guard let incoming, let current = draft else { return }
+        draft = Draft(path: current.path, folder: current.folder, body: incoming, baseline: incoming)
+        self.incoming = nil
+        error = nil
+        persistRecovery()
     }
 
     public func newNote(folder: String) {
@@ -106,6 +217,9 @@ import Observation
     @discardableResult public func flush() async -> Bool {
         if let saving { return await saving.value }
         let task = Task { [self] in
+            while holds > 0 { await withCheckedContinuation { waiters.append($0) } }
+            // The user decides between the two versions first.
+            if incoming != nil { return false }
             isSaving = true
             defer { isSaving = false }
             while let snapshot = draft, snapshot.isDirty {
@@ -122,9 +236,17 @@ import Observation
                     draft?.path = path
                     draft?.baseline = snapshot.body
                     error = nil
+                    touched.insert(path)
                     persistRecovery()
+                    onSave?()
                 } catch {
                     self.error = error.localizedDescription
+                    // Changed on disk since it was opened: offer the choice.
+                    if let path = snapshot.path, let disk = try? await repository.read(path: path),
+                       disk != snapshot.baseline, draft?.path == path {
+                        incoming = disk
+                        self.error = "This note changed on another device."
+                    }
                     return false
                 }
             }
@@ -148,11 +270,14 @@ import Observation
                draft.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                let path = draft.path {
                 try await repository.delete(path: path, baseline: draft.baseline)
+                touched.insert(path)
+                onSave?()
             }
             try recovery.store(nil)
             draft = nil
             error = nil
-            if refreshLibrary { await refresh() }
+            incoming = nil
+            if refreshLibrary { await updateTouched() }
             return true
         } catch {
             self.error = error.localizedDescription
@@ -174,6 +299,7 @@ import Observation
             try recovery.store(nil)
             draft = nil
             error = nil
+            incoming = nil
             await refresh()
         } catch { self.error = error.localizedDescription }
     }
