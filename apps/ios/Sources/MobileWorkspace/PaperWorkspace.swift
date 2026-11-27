@@ -552,7 +552,7 @@ public struct PaperWorkspace<MenuRows: View>: View {
             // scrolling back to the top (or the swipe) gets to the menu.
             let follows = menuButtonAtTop && !voiceOver
             if controlsVisible || voiceOver {
-                menuButton
+                iconButton("Open menu", "line.3.horizontal", size: 38) { setMenu(true) }
                     .padding(.leading, insets.leading + 20).padding(.top, insets.top + 8)
                     .offset(y: follows ? -scrollTop : 0)
                     .opacity(follows ? max(0, 1 - scrollTop / 28) : 1)
@@ -760,20 +760,6 @@ public struct PaperWorkspace<MenuRows: View>: View {
             // Opened or not, whatever page is current fades back in.
             withAnimation(reduceMotion ? nil : .easeOut(duration: 0.22)) { oldOpacity = 1; freshOpacity = 1 }
         }
-    }
-
-    /// The menu button is only the icon, in the theme's text color like the
-    /// date: it shows only at the top of the page, over bare paper, so it
-    /// needs no circle. It darkens while pressed. Same 44 pt target and the
-    /// same place as the 38 pt circle it replaced.
-    private var menuButton: some View {
-        Button { setMenu(true) } label: {
-            Image(systemName: "line.3.horizontal").font(.system(size: 19))
-                .frame(width: 44, height: 44)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(PaperIconStyle(color: Color(uiColor: theme.text)))
-        .accessibilityLabel("Open menu")
     }
 
     private func iconButton(_ label: String, _ symbol: String, size: CGFloat, action: @escaping () -> Void) -> some View {
@@ -1044,15 +1030,5 @@ enum NoteActionsWidth: String, CaseIterable, Identifiable {
         case .wider: 164
         case .widest: 200
         }
-    }
-}
-
-/// A bare icon on the paper: quiet at rest, near full strength while pressed.
-private struct PaperIconStyle: ButtonStyle {
-    let color: Color
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .foregroundStyle(color.opacity(configuration.isPressed ? 0.9 : 0.55))
-            .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
     }
 }
