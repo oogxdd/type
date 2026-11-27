@@ -89,6 +89,8 @@ public struct PaperWorkspace<MenuRows: View>: View {
     @State private var controlsVisible = true
     /// The editor is scrolled to its first line: only then does the date show.
     @State private var scrollTop: CGFloat = 0
+    /// The menu's Stream/Folders tabs, in window coordinates.
+    @State private var tabsFrame = CGRect.zero
     @State private var keyboardUp = false
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
     @State private var settings = false
@@ -294,7 +296,8 @@ public struct PaperWorkspace<MenuRows: View>: View {
                 }
                 .clipped()
                 .contentShape(Rectangle())
-                .gesture(MenuPan(right: !menuOpen, left: !syncOpen && !actionsOpen, enabled: editable && !working && !turning, moved: { dx, direction in
+                .gesture(MenuPan(right: !menuOpen, left: !syncOpen && !actionsOpen, enabled: editable && !working && !turning,
+                                 excluded: menuOpen ? [tabsFrame] : [], moved: { dx, direction in
                     swipeGate.swiping = true
                     // From the paper, the first direction picks the panel.
                     if !panelOpen { side = direction > 0 ? .menu : viewing ? .actions : .sync }
@@ -794,6 +797,8 @@ public struct PaperWorkspace<MenuRows: View>: View {
                     ForEach(MenuTab.allCases) { Text($0.title).tag($0) }
                 }
                 .pickerStyle(.segmented)
+                // Sliding between the tabs must not close the menu.
+                .onGeometryChange(for: CGRect.self) { $0.frame(in: .global).insetBy(dx: -4, dy: -8) } action: { tabsFrame = $0 }
                 .padding(.vertical, 8)
             }
             .padding(.horizontal, 24)

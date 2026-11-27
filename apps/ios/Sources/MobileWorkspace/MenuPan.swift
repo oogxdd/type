@@ -8,12 +8,16 @@ struct MenuPan: UIGestureRecognizerRepresentable {
     var right: Bool
     var left: Bool
     var enabled: Bool
+    /// Window rects where a touch belongs to a control that slides itself
+    /// (the menu's Stream/Folders tabs): the swipe never starts there.
+    var excluded: [CGRect] = []
     var moved: (CGFloat, CGFloat) -> Void
     var released: (CGFloat, CGFloat, Bool) -> Void
 
     final class Pan: UIGestureRecognizer {
         var allowsRight = true
         var allowsLeft = false
+        var excluded: [CGRect] = []
         private(set) var direction: CGFloat = 0
         private var tracking = false
         private var start = CGPoint.zero
@@ -30,14 +34,28 @@ struct MenuPan: UIGestureRecognizerRepresentable {
                 state = state == .possible ? .failed : .cancelled
                 return
             }
+            let point = touch.location(in: nil)
+            guard !excluded.contains(where: { $0.contains(point) }), !Self.onSegments(touch.view) else {
+                state = .failed
+                return
+            }
             tracking = true
-            start = touch.location(in: nil)
+            start = point
             previous = start
             beganAt = touch.timestamp
             previousTime = beganAt
             distance = 0
             speed = 0
             direction = 0
+        }
+        /// A segmented control slides its own selection.
+        private static func onSegments(_ view: UIView?) -> Bool {
+            var view = view
+            while let current = view {
+                if current is UISegmentedControl { return true }
+                view = current.superview
+            }
+            return false
         }
         override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) {
             guard let touch = touches.first else { return }
@@ -84,6 +102,7 @@ struct MenuPan: UIGestureRecognizerRepresentable {
         pan.allowsRight = right
         pan.allowsLeft = left
         pan.isEnabled = enabled
+        pan.excluded = excluded
     }
     func handleUIGestureRecognizerAction(_ pan: Pan, context: Context) {
         switch pan.state {

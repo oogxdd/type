@@ -107,33 +107,69 @@ struct FilterMenu: View {
     var capsule = true
 
     var body: some View {
-        Menu {
-            Picker("Show", selection: $filter) {
-                ForEach(NoteFilter.allCases) { Label($0.title, systemImage: $0.icon).tag($0) }
-            }
-        } label: {
-            if capsule {
-                HStack(spacing: 6) {
-                    Image(systemName: "line.3.horizontal.decrease").imageScale(.small)
-                    Text(filter.title)
-                }
-                .font(.subheadline.weight(.medium))
-                .foregroundStyle(.primary)
-                .padding(.horizontal, 14)
-                .frame(height: 38)
-                .background(Color(uiColor: .secondarySystemBackground), in: Capsule())
-                .overlay(Capsule().strokeBorder(.primary.opacity(0.12), lineWidth: 0.5))
+        if capsule {
+            // UIKit, not a SwiftUI Menu: a Menu's label was laid out again
+            // only well after its menu closed, so a longer filter's title was
+            // cut off for a second or two. This button retitles at once.
+            FilterButton(filter: $filter)
+                .fixedSize()
                 .frame(height: 44)
-                .contentShape(Rectangle())
-                // Only the new title swaps in place, without morphing; the
-                // button still slides with the menu.
-                .animation(nil, value: filter)
-            } else {
+        } else {
+            Menu {
+                Picker("Show", selection: $filter) {
+                    ForEach(NoteFilter.allCases) { Label($0.title, systemImage: $0.icon).tag($0) }
+                }
+            } label: {
                 Label(filter.title, systemImage: "line.3.horizontal.decrease").labelStyle(.titleAndIcon)
             }
+            .accessibilityLabel("Filter")
+            .accessibilityValue(filter.title)
         }
-        .accessibilityLabel("Filter")
-        .accessibilityValue(filter.title)
+    }
+}
+
+/// The menu header's filter capsule: icon and the filter in use, opening the
+/// filters as a native menu from the button.
+private struct FilterButton: UIViewRepresentable {
+    @Binding var filter: NoteFilter
+
+    func makeUIView(context: Context) -> UIButton {
+        let button = UIButton(configuration: .plain())
+        button.showsMenuAsPrimaryAction = true
+        button.setContentHuggingPriority(.required, for: .horizontal)
+        button.accessibilityLabel = "Filter"
+        return button
+    }
+
+    func updateUIView(_ button: UIButton, context: Context) {
+        var config = UIButton.Configuration.plain()
+        config.title = filter.title
+        config.image = UIImage(systemName: "line.3.horizontal.decrease",
+                               withConfiguration: UIImage.SymbolConfiguration(scale: .small))
+        config.imagePadding = 6
+        config.baseForegroundColor = .label
+        config.titleTextAttributesTransformer = .init { attributes in
+            var attributes = attributes
+            attributes.font = UIFont.systemFont(ofSize: UIFont.preferredFont(forTextStyle: .subheadline).pointSize, weight: .medium)
+            return attributes
+        }
+        config.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 14, bottom: 0, trailing: 14)
+        config.background.backgroundColor = .secondarySystemBackground
+        config.background.strokeColor = UIColor.label.withAlphaComponent(0.12)
+        config.background.strokeWidth = 0.5
+        config.cornerStyle = .capsule
+        button.configuration = config
+        button.accessibilityValue = filter.title
+        let current = filter
+        let choose = $filter
+        button.menu = UIMenu(options: .singleSelection, children: NoteFilter.allCases.map { option in
+            UIAction(title: option.title, image: UIImage(systemName: option.icon),
+                     state: option == current ? .on : .off) { _ in choose.wrappedValue = option }
+        })
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView button: UIButton, context: Context) -> CGSize? {
+        CGSize(width: button.intrinsicContentSize.width, height: 38)
     }
 }
 
