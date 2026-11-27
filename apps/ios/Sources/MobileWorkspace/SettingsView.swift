@@ -174,6 +174,7 @@ struct AdditionalAppearanceView: View {
     @AppStorage(StopTransition.storageKey) private var stopTransition = StopTransition.sequentialFast
     @AppStorage(SavedFeedback.storageKey) private var savedFeedback = SavedFeedback.label
     @AppStorage(PullGauge.storageKey) private var pullGauge = true
+    @AppStorage(PullStyle.storageKey) private var pullStyle = PullStyle.header
     @AppStorage(NoteActionsStyle.storageKey) private var actionsStyle = NoteActionsStyle.overlayFlat
     @AppStorage(NoteActionsStyle.shiftKey) private var actionsShift = true
     @AppStorage(NoteActionsWidth.storageKey) private var actionsWidth = NoteActionsWidth.standard
@@ -188,13 +189,23 @@ struct AdditionalAppearanceView: View {
                 Picker("New page transition", selection: $filingTransition) {
                     ForEach(FilingTransition.allCases) { Text($0.title).tag($0) }
                 }
-                Toggle("Pull gauge", isOn: $pullGauge)
             } header: {
                 Text("Pages")
             } footer: {
                 Text(filingTransition == .standard
                      ? "Standard: the page fades, then the blank page takes the cursor."
                      : "Quick: a shorter fade; the blank page takes the cursor almost immediately.")
+            }
+
+            Section {
+                Picker("Style", selection: $pullStyle) {
+                    ForEach(PullStyle.allCases) { Text($0.title).tag($0) }
+                }
+                Toggle("Pull gauge", isOn: $pullGauge).disabled(pullStyle == .minimal)
+            } header: {
+                Text("Pull")
+            } footer: {
+                Text(pullStyle.detail)
             }
 
             Section("Recording") {

@@ -1,5 +1,47 @@
 import SwiftUI
 
+/// Experiment: how the page answers a pull past either end. The editor
+/// holds the text still or lets it follow the finger; the workspace picks the
+/// hints. The gauge toggle is separate (Minimal always shows it).
+enum PullStyle: String, CaseIterable, Identifiable {
+    /// Down: the text stays and the hint takes the date's place in the
+    /// header. Up as in Original. The owner's pick (2026-11-27).
+    case header
+    /// Up: the text stays, a gradient rises with the hint. Down: the text
+    /// follows the finger, the hint sits in the gap above it.
+    case original
+    /// The text stays both ways; a gradient with the hint covers either end.
+    case still
+    /// The text follows the finger both ways; the hint sits in the gap.
+    case follow
+    /// The text stays both ways; no hint or gradient, only the gauge.
+    case minimal
+    static let storageKey = "pullStyle"
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .header: "Header"
+        case .original: "Original"
+        case .still: "Still"
+        case .follow: "Follow"
+        case .minimal: "Minimal"
+        }
+    }
+    var detail: String {
+        switch self {
+        case .header: "Pull down: the text stays; the hint replaces the date and the first lines fade, as the last ones do when pulling up."
+        case .original: "Pull up: the text stays and a gradient rises with the hint. Pull down: the text follows your finger."
+        case .still: "The text stays both ways; a gradient with the hint covers the top or bottom."
+        case .follow: "The text follows your finger both ways; the hint shows in the gap."
+        case .minimal: "The text stays both ways; only the gauge at the edge, and a tap at each step."
+        }
+    }
+    var holdsUp: Bool { self != .follow }
+    var holdsDown: Bool { self != .original && self != .follow }
+    var gradient: Bool { self != .follow && self != .minimal }
+    var hints: Bool { self != .minimal }
+}
+
 /// Experiment: a thin track at the right edge that fills as the page is
 /// pulled, with a tick at each threshold (next note, new note). A tick turns
 /// solid once releasing there would act on it.

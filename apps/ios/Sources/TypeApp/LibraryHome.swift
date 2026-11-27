@@ -84,14 +84,30 @@ struct LibraryHome: View {
         browsed = false
     }
 
-    /// Stream notes are named by their UUIDv7, which starts with the time.
-    private var noteDate: Date? { model.draft?.path.flatMap(Self.date(of:)) }
+    /// The open note's creation time: core's `created_ms`, else its name.
+    private var noteDate: Date? {
+        guard let path = model.draft?.path else { return nil }
+        return model.summaries[path]?.meta?.created_ms.map { Date(timeIntervalSince1970: Double($0) / 1000) }
+            ?? Self.date(of: path)
+    }
 
-    private static func date(of path: String) -> Date? {
-        let hex = ((path as NSString).lastPathComponent).replacingOccurrences(of: "-", with: "").prefix(12)
+    /// Core names new notes with the time first: a UTC slug
+    /// (`2026-11-27T07-08-45Z-title.md`, the default) or a UUIDv7.
+    static func date(of path: String) -> Date? {
+        let name = (path as NSString).lastPathComponent
+        if let slug = slugTime.date(from: String(name.prefix(20))) { return slug }
+        let hex = name.replacingOccurrences(of: "-", with: "").prefix(12)
         guard hex.count == 12, let ms = UInt64(hex, radix: 16) else { return nil }
         return Date(timeIntervalSince1970: Double(ms) / 1000)
     }
+
+    private static let slugTime: DateFormatter = {
+        let format = DateFormatter()
+        format.locale = Locale(identifier: "en_US_POSIX")
+        format.timeZone = TimeZone(identifier: "UTC")
+        format.dateFormat = "yyyy-MM-dd'T'HH-mm-ss'Z'"
+        return format
+    }()
 
     /// Stream for the menu, newest first by creation time, as on the desktop.
     private func streamNotes() -> [NoteListItem] {

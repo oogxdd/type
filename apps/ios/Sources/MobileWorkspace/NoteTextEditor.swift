@@ -17,6 +17,9 @@ struct NoteTextEditor: UIViewRepresentable {
     var tapped: () -> Void = {}
     /// Pulling down past the first line opens the previous note, when there is one.
     var canPullDown = false
+    /// Whether the text stays put past either end instead of rubber-banding.
+    var holdUp = true
+    var holdDown = false
     var pullDownChanged: (CGFloat, Bool) -> Void = { _, _ in }
     var previous: () -> Void = {}
     /// Browsing back: a short pull up opens the next note, a far one files
@@ -117,7 +120,8 @@ struct NoteTextEditor: UIViewRepresentable {
         var upward: Bool?
         var declined = false
         var focusPending = false
-        var holdingContent = false
+        /// The end whose rubber-band is being countered: true bottom, false top.
+        var holding: Bool?
         init(_ editor: NoteTextEditor) { self.editor = editor }
         func textViewDidChange(_ view: UITextView) { editor.text = view.text }
         func textView(_ view: UITextView, shouldChangeTextIn range: NSRange, replacementText text: String) -> Bool {
@@ -130,16 +134,20 @@ struct NoteTextEditor: UIViewRepresentable {
             return max(0, view.contentOffset.y - bottom)
         }
 
+        private func overscrollTop(_ view: UIScrollView) -> CGFloat {
+            max(0, -view.contentOffset.y - view.adjustedContentInset.top)
+        }
+
         func scrollViewDidScroll(_ view: UIScrollView) {
-            guard holdingContent else { return }
-            let distance = overscroll(view)
-            // Only counter rubber-banding beyond the last line. UIKit keeps
-            // ownership of the scroll position, selection and normal scrolling.
+            guard let bottom = holding else { return }
+            let distance = bottom ? overscroll(view) : overscrollTop(view)
+            // Only counter rubber-banding beyond the first or last line. UIKit
+            // keeps the scroll position, selection and normal scrolling.
             CATransaction.begin()
             CATransaction.setDisableActions(true)
-            view.layer.sublayerTransform = CATransform3DMakeTranslation(0, distance, 0)
+            view.layer.sublayerTransform = CATransform3DMakeTranslation(0, bottom ? distance : -distance, 0)
             CATransaction.commit()
-            if distance == 0 { holdingContent = false }
+            if distance == 0 { holding = nil }
         }
 
         @objc func tap(_ gesture: UITapGestureRecognizer) {
@@ -163,15 +171,17 @@ struct NoteTextEditor: UIViewRepresentable {
                     else if abs(translation.x) > abs(translation.y) * 1.6 || hypot(translation.x, translation.y) >= 24 { declined = true }
                 }
                 guard let upward else { return }
-                // Down: the text rubber-bands under the finger (the hint sits
-                // in the gap above it). Up: the text stays put.
-                let distance = upward ? overscroll(view) : (editor.canPullDown ? max(0, -view.contentOffset.y) : 0)
-                if upward && distance > 0 { holdingContent = true; scrollViewDidScroll(view) }
+                // The pull style decides whether the text follows the finger
+                // or stays put (`holdUp`, `holdDown`).
+                // Down is reported without a previous note too, so the page
+                // can say there is none; it just never arms.
+                let distance = upward ? overscroll(view) : (editor.editable ? overscrollTop(view) : 0)
+                if distance > 0 && (upward ? editor.holdUp : editor.holdDown) { holding = upward; scrollViewDidScroll(view) }
                 // Each level holds until the pull retreats a little below it.
                 var next = 0
                 if editor.editable {
                     if upward && editor.canPullFar && distance >= (level == 2 ? 133 : 150) { next = 2 }
-                    else if distance >= (level >= 1 ? 83 : 100) { next = 1 }
+                    else if (upward || editor.canPullDown) && distance >= (level >= 1 ? 83 : 100) { next = 1 }
                 }
                 if next != level {
                     if next > level { UIImpactFeedbackGenerator(style: .light).impactOccurred() }

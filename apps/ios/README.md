@@ -19,10 +19,11 @@ the right. Archive is pinned below the tree.
 picks a theme (System, Light, Paper, Sepia, Slate, Black) or custom background
 and text colors, the note font (including the bundled Intel One Mono, SIL OFL
 1.1) and size. **Settings → Additional appearance** holds the experiments:
-page transition, record button looks, pull gauge and note actions. Swipe back or tap the close button to return to your text. The
+page transition, record button looks, pull style and gauge, and note actions. Swipe back or tap the close button to return to your text. The
 menu and record buttons hide while you type; tap the page to show them again.
 Pull up past the bottom to file a page and start the next one. Pull down past
-the top to open the previous note, and again for the one before it. While
+the top to open the previous note, and again for the one before it; the
+hint takes the header's place, and on the first note it says so. While
 browsing back, a short pull up opens the next note and a long pull starts a new
 note. In TypeCapture the list is the phone's queue (pages already sent to the
 desktop are no longer on the phone); in Type it is the note's folder (Stream is

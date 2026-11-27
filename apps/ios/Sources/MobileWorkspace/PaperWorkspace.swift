@@ -75,6 +75,7 @@ public struct PaperWorkspace<MenuRows: View>: View {
     /// Read so a Dynamic Type change rescales the note font.
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @AppStorage(PullGauge.storageKey) private var pullGauge = true
+    @AppStorage(PullStyle.storageKey) private var pullStyle = PullStyle.header
     @AppStorage(NoteActionsStyle.storageKey) private var actionsStyle = NoteActionsStyle.overlayFlat
     /// Experiment: the note's left edge moves with quick actions.
     @AppStorage(NoteActionsStyle.shiftKey) private var actionsShift = true
@@ -399,6 +400,7 @@ public struct PaperWorkspace<MenuRows: View>: View {
                            chrome: UIEdgeInsets(top: insets.top + headerDrop, left: 0, bottom: keyboardUp ? 44 : 88 + insets.bottom, right: 0),
                            tapped: { if !controlsVisible { withAnimation(motion) { controlsVisible = true } } },
                            canPullDown: hasPrevious && !turning,
+                           holdUp: pullStyle.holdsUp, holdDown: pullStyle.holdsDown,
                            pullDownChanged: { value, armed in
                                guard !browsing else { return }
                                pullDown = value; readyDown = armed
@@ -443,7 +445,7 @@ public struct PaperWorkspace<MenuRows: View>: View {
                                        .init(color: paper, location: 0.65)],
                                startPoint: .top, endPoint: .bottom)
                     .frame(height: 164)
-                    .opacity(reveal * stripOpacity)
+                    .opacity(pullStyle.gradient ? reveal * stripOpacity : 0)
                 VStack(spacing: 7) {
                     Text("↑").font(.system(size: 26, weight: .light))
                     Text(pullTitle)
@@ -459,16 +461,42 @@ public struct PaperWorkspace<MenuRows: View>: View {
                 .foregroundStyle(pullLevel > 0 || filing || steppingForward ? .primary : .secondary)
                 .frame(maxWidth: .infinity, minHeight: 68)
                 .padding(.bottom, 20 + (keyboardUp ? 0 : insets.bottom))
-                .opacity(reveal * hintOpacity)
+                .opacity(pullStyle.hints ? reveal * hintOpacity : 0)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
             .padding(.bottom, keyboardUp ? insets.bottom : 0)
             .allowsHitTesting(false).accessibilityHidden(true)
 
-            // Pulling down from the top: the text rubber-bands down and the
-            // hint shows in the gap above it, like React Native's browsing.
+            // Pulling down from the top: the hint shows in the gap above the
+            // text (React Native's browsing), or over a gradient when the text
+            // stays put (Still).
+            let revealDown = min(1, max(0, (pullDown - 52) / 20))
+            if pullStyle == .header {
+                // The bottom strip mirrored: the first lines fade the same way
+                // the last ones do when pulling up.
+                LinearGradient(stops: [.init(color: paper, location: 0),
+                                       .init(color: paper, location: 0.35),
+                                       .init(color: paper.opacity(0.88), location: 0.63),
+                                       .init(color: paper.opacity(0), location: 1)],
+                               startPoint: .top, endPoint: .bottom)
+                    .frame(height: insets.top + 130)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                    .opacity(headerReveal)
+                    .allowsHitTesting(false).accessibilityHidden(true)
+            }
+            if pullStyle == .still {
+                LinearGradient(stops: [.init(color: paper, location: 0),
+                                       .init(color: paper, location: 0.55),
+                                       .init(color: paper.opacity(0.88), location: 0.7),
+                                       .init(color: paper.opacity(0), location: 1)],
+                               startPoint: .top, endPoint: .bottom)
+                    .frame(height: insets.top + 48 + headerDrop + 120)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                    .opacity(revealDown * topHintOpacity)
+                    .allowsHitTesting(false).accessibilityHidden(true)
+            }
             VStack(spacing: 7) {
-                Text(readyDown || browsing ? "Release to open previous note" : "Pull down to open previous note")
+                Text(topHintTitle)
                     .font(.system(size: 12))
                     .padding(.horizontal, 16)
                     .multilineTextAlignment(.center)
@@ -477,10 +505,10 @@ public struct PaperWorkspace<MenuRows: View>: View {
             .foregroundStyle(readyDown || browsing ? .primary : .secondary)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             .padding(.top, insets.top + 48 + headerDrop)
-            .opacity(min(1, max(0, (pullDown - 52) / 20)) * topHintOpacity)
+            .opacity(pullStyle.hints && pullStyle != .header ? revealDown * topHintOpacity : 0)
             .allowsHitTesting(false).accessibilityHidden(true)
 
-            if pullGauge {
+            if pullGauge || pullStyle == .minimal {
                 // Experiment: how far to pull, at the right edge.
                 PullGauge(distance: pull, thresholds: hasNext ? [100, 150] : [100], level: pullLevel)
                     .padding(.trailing, insets.trailing + 6)
@@ -492,11 +520,15 @@ public struct PaperWorkspace<MenuRows: View>: View {
                     .padding(.trailing, insets.trailing + 6)
                     .padding(.top, insets.top + 60 + headerDrop)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
-                    .opacity(min(1, pullDown / 24) * topHintOpacity)
+                    .opacity(hasPrevious ? min(1, pullDown / 24) * topHintOpacity : 0)
             }
         }
         .overlay(alignment: .top) {
-            if viewing { header(insets: insets).opacity(oldOpacity) }
+            ZStack(alignment: .top) {
+                // Header pull style: the hint takes the header's place.
+                if viewing { header(insets: insets).opacity(oldOpacity * (pullStyle == .header ? 1 - headerReveal : 1)) }
+                if pullStyle == .header { headerHint(insets: insets) }
+            }
         }
         .overlay(alignment: .topLeading) {
             // Icons keep their state through pulling and filing.
@@ -570,6 +602,38 @@ public struct PaperWorkspace<MenuRows: View>: View {
                                          startPoint: .top, endPoint: .bottom))
             }
         }
+    }
+
+    /// Pulling down: what releasing does, or that there is nothing before.
+    private var topHintTitle: String {
+        guard hasPrevious || browsing else { return viewing ? "This is the first note" : "No earlier notes" }
+        return readyDown || browsing ? "Release to open previous note" : "Pull down to open previous note"
+    }
+
+    /// How far the header hint has replaced the date (Header pull style).
+    private var headerReveal: CGFloat {
+        min(1, max(0, (pullDown - 52) / 20)) * topHintOpacity
+    }
+
+    /// Pulling down in the Header style: the hint sits where the date is,
+    /// on a blank page too.
+    private func headerHint(insets: EdgeInsets) -> some View {
+        // The bottom hint mirrored: same type, arrow and colors, starting at
+        // the header's row and reaching a little below it.
+        let ready = readyDown || browsing
+        return VStack(spacing: 7) {
+            Text(topHintTitle)
+                .font(.system(size: 12))
+                .padding(.horizontal, 16)
+                .multilineTextAlignment(.center)
+            Text("↓").font(.system(size: 26, weight: .light))
+        }
+        .foregroundStyle(ready ? .primary : .secondary)
+        .frame(maxWidth: .infinity, minHeight: 68)
+        .padding(.top, insets.top + 8)
+        .padding(.leading, insets.leading).padding(.trailing, insets.trailing)
+        .opacity(headerReveal)
+        .allowsHitTesting(false).accessibilityHidden(true)
     }
 
     private func filePage() {
