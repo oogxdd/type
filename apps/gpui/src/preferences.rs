@@ -16,6 +16,8 @@ pub struct Preferences {
     pub heading_folding: bool,
     pub current_line_highlight: bool,
     pub assembly_replace_note_body: bool,
+    /// What Ctrl+D / Ctrl+U do in a focused sidebar.
+    pub sidebar_paging: crate::paging::SidebarPaging,
 }
 impl Default for Preferences {
     fn default() -> Self {
@@ -31,6 +33,7 @@ impl Default for Preferences {
             heading_folding: true,
             current_line_highlight: true,
             assembly_replace_note_body: true,
+            sidebar_paging: crate::paging::SidebarPaging::HalfPage,
         }
     }
 }
@@ -102,6 +105,7 @@ mod tests {
         assert_eq!(prefs.font_size, 22.);
         assert!(prefs.line_numbers && prefs.heading_folding && prefs.current_line_highlight);
         assert!(prefs.assembly_replace_note_body);
+        assert_eq!(prefs.sidebar_paging, crate::paging::SidebarPaging::HalfPage);
     }
     #[test]
     fn development_identity_and_explicit_paths_are_isolated() {

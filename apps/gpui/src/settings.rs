@@ -955,6 +955,32 @@ impl TypeApp {
                 settings = settings.child(card);
             }
             Section::Keyboard => {
+                let paging = self.prefs.sidebar_paging;
+                settings = settings.child(
+                    self.settings_card(
+                        "Sidebar paging",
+                        "What Ctrl D / Ctrl U do while the sidebar is focused: move half a page, as in the editor, or jump to the next / previous day in Stream and folder in Folders.",
+                        cx,
+                    )
+                    .child(
+                        Button::new("sidebar-paging")
+                            .ghost()
+                            .label(format!(
+                                "Ctrl D / Ctrl U: {} · switch to {}",
+                                paging.label(),
+                                paging.other().label()
+                            ))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                let paging = this.prefs.sidebar_paging.other();
+                                this.prefs.sidebar_paging = paging;
+                                this.persist_preferences();
+                                for tab in &this.folder_tabs {
+                                    tab.update(cx, |tab, _| tab.prefs.sidebar_paging = paging);
+                                }
+                                cx.notify();
+                            })),
+                    ),
+                );
                 for (title, help) in [
                     (
                         "Application",
@@ -962,11 +988,11 @@ impl TypeApp {
                     ),
                     (
                         "Navigation",
-                        "j / k or ↑ / ↓ — navigate\nShift J / K or Shift ↑ / ↓ — select range\nSpace — toggle selection · Esc — clear\nm — command palette (same as Cmd K)\nmv then Tab — choose destination folder\nn — new folder (child in Folders, root in Stream)\nShift N — new root folder\nh / l — collapse / expand\nEnter — open\nTab — Stream / Folders (notes navigation)\n⌘/Ctrl Backspace — move to Trash\n⌘/Ctrl Shift Backspace — delete permanently",
+                        "j / k or ↑ / ↓ — navigate\nShift J / K or Shift ↑ / ↓ — select range\nSpace — toggle selection · Esc — clear\nm — command palette (same as Cmd K)\nmv then Tab — choose destination folder\nn — new folder (child in Folders, root in Stream)\nShift N — new root folder\nh / l — collapse / expand\nCtrl D / Ctrl U — half page, or next / previous day or folder (see Sidebar paging)\nEnter — open in the editor · click — select, keep the sidebar focused\nTab — Stream / Folders (notes navigation)\n⌘/Ctrl Backspace — move to Trash\n⌘/Ctrl Shift Backspace — delete permanently",
                     ),
                     (
                         "Vim editor",
-                        "i / a / I / A — Insert\no / O — new line\nv / V — Visual / line selection\nCtrl D / Ctrl U — half page down / up\ndd / cc / yy — delete / change / copy line\np / P — paste\nu / Ctrl R — undo / redo\n/ — search\nEsc — Normal mode",
+                        "i / a / I / A — Insert · click — Insert at the pointer, drag — Visual\no / O — new line\nv / V — Visual / line selection\nCtrl D / Ctrl U — half page down / up\ndd / cc / yy — delete / change / copy line\np / P — paste\nu / Ctrl R — undo / redo\n/ — search\nEsc — Normal mode",
                     ),
                 ] {
                     settings = settings.child(

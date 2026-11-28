@@ -938,6 +938,28 @@ impl TypeApp {
         }
     }
 
+    /// Ctrl-D / Ctrl-U in the sidebar: half a page, or the next/previous day
+    /// (Stream) or folder, per the Keyboard setting. Selection follows as j/k.
+    fn page_navigation(&mut self, down: bool, cx: &mut Context<Self>) {
+        let folders = &self.folder_ids;
+        // Stream months/weeks hold only date groups: stop at the days inside
+        // them unless collapsed. Every real folder is a stop.
+        let stop = |entry: &TreeEntry| {
+            let item = entry.item();
+            folders.contains(&item.id)
+                && (!item.id.starts_with("feed:")
+                    || !entry.is_expanded()
+                    || item.children.is_empty()
+                    || item.children.iter().any(|c| !folders.contains(&c.id)))
+        };
+        let mode = self.prefs.sidebar_paging;
+        self.tree
+            .update(cx, |tree, cx| paging::page(tree, mode, down, stop, cx));
+        if self.selection_anchor.take().is_some() {
+            self.selected.clear();
+        }
+    }
+
     fn navigation_key(
         &mut self,
         event: &KeyDownEvent,
@@ -945,6 +967,19 @@ impl TypeApp {
         cx: &mut Context<Self>,
     ) {
         let stroke = &event.keystroke;
+        let m = stroke.modifiers;
+        if m.control
+            && !m.platform
+            && !m.alt
+            && !m.shift
+            && matches!(stroke.key.as_str(), "d" | "u")
+        {
+            self.page_navigation(stroke.key == "d", cx);
+            window.prevent_default();
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
         if stroke.modifiers.control || stroke.modifiers.platform || stroke.modifiers.alt {
             return;
         }
@@ -1035,7 +1070,11 @@ impl TypeApp {
             }
             "enter" => {
                 if let Some(id) = id {
-                    self.click_row(id.clone(), self.folder_ids.contains(&id), false, window, cx);
+                    let folder = self.folder_ids.contains(&id);
+                    self.click_row(id, folder, false, window, cx);
+                    if !folder {
+                        self.focus_editor(window, cx);
+                    }
                 }
             }
             "tab" => {

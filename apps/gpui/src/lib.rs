@@ -4,6 +4,7 @@ pub mod document;
 pub mod files;
 pub mod keyboard;
 pub mod navigation;
+pub mod paging;
 pub mod preferences;
 pub mod search;
 pub mod vim;

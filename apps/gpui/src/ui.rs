@@ -820,7 +820,15 @@ impl Render for TypeApp {
                     vim: &self.vim,
                     images: &note.images,
                 }
-                .render(editor, self.busy, self.replaying_vim_history, cx)
+                .render(
+                    editor,
+                    self.busy,
+                    self.replaying_vim_history,
+                    cx.listener(|this, event: &MouseUpEvent, window, cx| {
+                        this.pointer_up(event, window, cx)
+                    }),
+                    cx,
+                )
                 .into_any_element()
             };
             v_flex()

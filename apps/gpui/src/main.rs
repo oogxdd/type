@@ -23,6 +23,7 @@ use type_gpui::{
     backend::Backend,
     document, keyboard,
     navigation::{self, Filter, View},
+    paging,
     preferences::{self, Preferences},
     vim,
 };
@@ -44,7 +45,7 @@ use gpui_kit::{
         list::ListItem,
         menu::{ContextMenuExt, DropdownMenu, PopupMenu, PopupMenuItem},
         resizable::{ResizableState, h_resizable, resizable_panel},
-        tree::{TreeItem, TreeState, tree},
+        tree::{TreeEntry, TreeItem, TreeState, tree},
         v_flex,
     },
     prelude::*,
@@ -303,6 +304,20 @@ impl TypeApp {
             });
         });
         cx.notify();
+    }
+
+    /// A click in the note enters Insert at the caret; see `editor::pointer_mode`.
+    fn pointer_up(&mut self, event: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.locked || self.busy || self.modal.is_some() || self.preview {
+            return;
+        }
+        let Some(editor) = self.notes.get(&self.active).and_then(|n| n.editor.clone()) else {
+            return;
+        };
+        if editor::pointer_mode(&mut self.vim, self.prefs.vim, &editor, event, window, cx) {
+            self.navigation_focused = false;
+            cx.notify();
+        }
     }
 
     fn replay_vim_history(

@@ -4094,3 +4094,320 @@ fn grep_search_flushes_drafts_and_backdrop_consumes_click(cx: &mut TestAppContex
         assert_eq!(app.active, before);
     });
 }
+
+fn nav_row(id: &str) -> gpui_kit::SharedString {
+    format!("nav-row-{id}").into()
+}
+
+fn tree_rows(
+    tree: &gpui_kit::Entity<gpui_kit::component::tree::TreeState>,
+    cx: &gpui_kit::App,
+) -> Vec<String> {
+    let tree = tree.read(cx);
+    (0..)
+        .map_while(|ix| tree.entry(ix).map(|entry| entry.item().id.to_string()))
+        .collect()
+}
+
+#[gpui_kit::test]
+fn sidebar_click_keeps_navigation_and_editor_click_follows_the_pointer(cx: &mut TestAppContext) {
+    use gpui_kit::{Modifiers, MouseButton};
+    let f = Fixture::new();
+    let now = type_core::now_ms().unwrap();
+    let first_body = "первая заметка\nline two\n";
+    let first =
+        f.0.create(STREAM_FOLDER, first_body.into(), Some(now - 2_000))
+            .unwrap();
+    let second =
+        f.0.create(STREAM_FOLDER, "second note\n".into(), Some(now - 1_000))
+            .unwrap();
+    let (window, app) = launch(&f, cx);
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click(nav_row(&first), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let editor_focused = |cx: &mut TestAppContext| {
+        cx.update_window(window, |_, window, cx| {
+            let app = app.read(cx);
+            let editor = app.notes[&app.active].editor.as_ref().unwrap();
+            (
+                app.active.to_string(),
+                app.navigation_focus.contains_focused(window, cx),
+                editor.focus_handle(cx).is_focused(window),
+            )
+        })
+        .unwrap()
+    };
+    // The click opened the note but left the sidebar focused for j/k.
+    assert_eq!(editor_focused(cx), (first.clone(), true, false));
+    press(cx, window, "k");
+    assert_eq!(editor_focused(cx), (second.clone(), true, false));
+    press(cx, window, "j enter");
+    assert_eq!(editor_focused(cx), (first.clone(), false, true));
+    assert_eq!(app.read_with(cx, |app, _| app.vim.mode), vim::Mode::Normal);
+
+    // From the sidebar, a click in the note enters Insert at the pointer.
+    press(cx, window, "ctrl-w");
+    assert_eq!(editor_focused(cx), (first.clone(), true, false));
+    cx.update_window(window, |_, window, _| window.refresh())
+        .unwrap();
+    cx.run_until_parked();
+    let editor = app.read_with(cx, |app, _| app.notes[&app.active].editor.clone().unwrap());
+    let at = |offset: usize, cx: &mut TestAppContext| {
+        let bounds = editor
+            .read_with(cx, |state, _| state.range_to_bounds(&(offset..offset)))
+            .unwrap();
+        point(bounds.left() + px(1.), bounds.center().y)
+    };
+    let space = "первая".len();
+    let target = at(space, cx);
+    let mut visual = VisualTestContext::from_window(window, cx);
+    visual.simulate_click(target, Modifiers::default());
+    visual.run_until_parked();
+    assert_eq!(editor_focused(cx), (first.clone(), false, true));
+    app.read_with(cx, |app, cx| {
+        assert_eq!(app.vim.mode, vim::Mode::Insert);
+        let state = editor.read(cx);
+        assert_eq!(state.cursor(), space);
+    });
+    cx.simulate_input(window, "!");
+    press(cx, window, "escape");
+    let text = "первая! заметка\nline two\n";
+    editor.read_with(cx, |state, _| assert_eq!(state.value().as_ref(), text));
+    assert_eq!(app.read_with(cx, |app, _| app.vim.mode), vim::Mode::Normal);
+
+    // A drag selects in Visual; the operator acts on exactly that text.
+    cx.update_window(window, |_, window, _| window.refresh())
+        .unwrap();
+    cx.run_until_parked();
+    let line = text.find("line").unwrap();
+    let (from, to) = (at(line, cx), at(line + "line".len(), cx));
+    let mut visual = VisualTestContext::from_window(window, cx);
+    visual.simulate_mouse_down(from, MouseButton::Left, Modifiers::default());
+    visual.simulate_mouse_move(to, MouseButton::Left, Modifiers::default());
+    visual.simulate_mouse_up(to, MouseButton::Left, Modifiers::default());
+    visual.run_until_parked();
+    app.read_with(cx, |app, cx| {
+        assert_eq!(app.vim.mode, vim::Mode::Visual);
+        assert_eq!(editor.read(cx).selected_range(), line..line + 4);
+    });
+    press(cx, window, "d");
+    editor.read_with(cx, |state, _| {
+        assert_eq!(state.value().as_ref(), "первая! заметка\n two\n")
+    });
+    assert_eq!(app.read_with(cx, |app, _| app.vim.mode), vim::Mode::Normal);
+}
+
+#[gpui_kit::test]
+fn sidebar_ctrl_d_u_moves_half_a_page_or_between_days(cx: &mut TestAppContext) {
+    use super::paging::SidebarPaging;
+    let f = Fixture::new();
+    let now = type_core::now_ms().unwrap();
+    let notes: Vec<String> = (0..40)
+        .map(|ix| {
+            f.0.create(
+                STREAM_FOLDER,
+                format!("Note {ix:02}\n"),
+                Some(now - ix * 1_000),
+            )
+            .unwrap()
+        })
+        .collect();
+    // Far enough back to sit under Earlier on any weekday.
+    f.0.create(
+        STREAM_FOLDER,
+        "Old note\n".into(),
+        Some(now - 60 * 86_400_000),
+    )
+    .unwrap();
+    let (window, app) = launch(&f, cx);
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click(nav_row(&notes[0]), cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let tree = app.read_with(cx, |app, _| app.tree.clone());
+    let rows = cx.update(|cx| tree_rows(&tree, cx));
+    let today = rows.iter().position(|id| id.contains(":day:")).unwrap();
+    let start = rows.iter().position(|id| *id == notes[0]).unwrap();
+    assert_eq!(start, today + 1);
+    assert_eq!(rows.last().unwrap(), "feed:section:earlier");
+    let (half, row_height) = cx.update(|cx| {
+        let state = tree.read(cx).scroll_handle().0.borrow();
+        let size = state.last_item_size.unwrap();
+        let row = size.contents.height / rows.len() as f32;
+        (((size.item.height / row).floor() as usize / 2).max(1), row)
+    });
+    assert!(half >= 3 && start + half < rows.len() - 1);
+    let state = |cx: &mut TestAppContext| {
+        cx.update_window(window, |_, window, cx| {
+            let app = app.read(cx);
+            assert!(app.navigation_focus.contains_focused(window, cx));
+            let offset = tree
+                .read(cx)
+                .scroll_handle()
+                .0
+                .borrow()
+                .base_handle
+                .offset()
+                .y;
+            (
+                tree.read(cx).selected_index().unwrap(),
+                app.active.to_string(),
+                offset,
+            )
+        })
+        .unwrap()
+    };
+    // Half page, like the editor: the viewport scrolls with the selection.
+    press(cx, window, "ctrl-d");
+    let (index, active, offset) = state(cx);
+    assert_eq!(index, start + half);
+    assert_eq!(active, rows[start + half]);
+    assert_eq!(offset, -(row_height * half as f32));
+    press(cx, window, "ctrl-u");
+    let (index, active, offset) = state(cx);
+    assert_eq!((index, active.as_str()), (start, notes[0].as_str()));
+    assert_eq!(offset, px(0.));
+    for _ in 0..rows.len() {
+        press(cx, window, "ctrl-d");
+    }
+    assert_eq!(state(cx).0, rows.len() - 1);
+    for _ in 0..rows.len() {
+        press(cx, window, "ctrl-u");
+    }
+    assert_eq!(state(cx).0, 0);
+
+    // Day / folder: Today, then the collapsed Earlier section.
+    cx.update(|cx| {
+        app.update(cx, |app, cx| {
+            app.prefs.sidebar_paging = SidebarPaging::Groups;
+            app.tree
+                .update(cx, |tree, cx| tree.set_selected_index(Some(start + 5), cx));
+        })
+    });
+    press(cx, window, "ctrl-u");
+    assert_eq!(state(cx).0, today);
+    press(cx, window, "ctrl-u");
+    assert_eq!(state(cx).0, 0);
+    press(cx, window, "ctrl-d");
+    assert_eq!(state(cx).0, today);
+    press(cx, window, "ctrl-d");
+    assert_eq!(state(cx).0, rows.len() - 1);
+    // Expanded month/week containers are skipped; a collapsed month stops.
+    cx.update_window(window, |_, window, cx| {
+        window.click(nav_row("feed:section:earlier"), cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let rows = cx.update(|cx| tree_rows(&tree, cx));
+    let month = rows
+        .iter()
+        .position(|id| id.starts_with("feed:month:"))
+        .unwrap();
+    assert_eq!(month, rows.len() - 1);
+    cx.update(|cx| {
+        tree.update(cx, |tree, cx| tree.set_selected_index(Some(today), cx));
+    });
+    press(cx, window, "ctrl-d");
+    assert_eq!(state(cx).0, month);
+    let prefs = super::Preferences::load(&f.0.env);
+    assert_eq!(prefs.sidebar_paging, SidebarPaging::HalfPage);
+}
+
+#[gpui_kit::test]
+fn folder_tab_click_keeps_sidebar_and_ctrl_d_jumps_to_folders(cx: &mut TestAppContext) {
+    use super::paging::SidebarPaging;
+    use gpui_kit::Modifiers;
+    use std::{fs, path::Path};
+    let f = Fixture::new();
+    let folder = f.0.env.app_data_dir.join("paging-fixture");
+    fs::create_dir_all(folder.join("inner")).unwrap();
+    fs::write(folder.join("a.md"), "alpha текст\n").unwrap();
+    fs::write(folder.join("b.md"), "beta\n").unwrap();
+    fs::write(folder.join("inner/c.md"), "gamma\n").unwrap();
+    let (window, app) = launch(&f, cx);
+    let tab = cx
+        .update_window(window, |_, window, cx| {
+            app.update(cx, |app, cx| app.open_folder_path(&folder, window, cx));
+            window.render_frame(cx);
+            app.read(cx).current_folder().unwrap()
+        })
+        .unwrap();
+    let (a, inner) = tab.read_with(cx, |tab, _| {
+        (
+            tab.entry_id(Path::new("a.md")),
+            tab.entry_id(Path::new("inner")),
+        )
+    });
+    cx.update_window(window, |_, window, cx| {
+        window.click(gpui_kit::SharedString::from(format!("folder-row-{a}")), cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let focus = |cx: &mut TestAppContext| {
+        cx.update_window(window, |_, window, cx| {
+            let tab = tab.read(cx);
+            let editor = tab.current_editor().unwrap();
+            (
+                tab.navigation_focus.contains_focused(window, cx),
+                editor.focus_handle(cx).is_focused(window),
+            )
+        })
+        .unwrap()
+    };
+    assert_eq!(focus(cx), (true, false));
+    let tree = tab.read_with(cx, |tab, _| tab.tree.clone());
+    let rows = cx.update(|cx| tree_rows(&tree, cx));
+    let a_row = rows.iter().position(|id| *id == a.as_ref()).unwrap();
+    let inner_row = rows.iter().position(|id| *id == inner.as_ref()).unwrap();
+    tab.update(cx, |tab, _| {
+        tab.prefs.sidebar_paging = SidebarPaging::Groups
+    });
+    press(
+        cx,
+        window,
+        if inner_row > a_row {
+            "ctrl-d"
+        } else {
+            "ctrl-u"
+        },
+    );
+    assert_eq!(
+        cx.update(|cx| tree.read(cx).selected_index()),
+        Some(inner_row)
+    );
+
+    // A click in the file enters Insert at the pointer.
+    cx.update_window(window, |_, window, cx| {
+        tab.update(cx, |tab, cx| {
+            let id = tab.entry_id(Path::new("a.md"));
+            tab.open_file(id, false, window, cx);
+        });
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let editor = tab.read_with(cx, |tab, _| tab.current_editor().unwrap());
+    let offset = "alpha".len();
+    let bounds = editor
+        .read_with(cx, |state, _| state.range_to_bounds(&(offset..offset)))
+        .unwrap();
+    let mut visual = VisualTestContext::from_window(window, cx);
+    visual.simulate_click(
+        point(bounds.left() + px(1.), bounds.center().y),
+        Modifiers::default(),
+    );
+    visual.run_until_parked();
+    assert_eq!(focus(cx), (false, true));
+    tab.read_with(cx, |tab, cx| {
+        assert_eq!(tab.vim.mode, vim::Mode::Insert);
+        assert_eq!(editor.read(cx).cursor(), offset);
+    });
+}

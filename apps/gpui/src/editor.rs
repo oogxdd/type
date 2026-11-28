@@ -32,16 +32,20 @@ impl EditorAppearance<'_> {
         self.prefs.vim && self.vim.mode != vim::Mode::Insert
     }
 
-    pub fn render(
+    pub fn render<F: Fn(&MouseUpEvent, &mut Window, &mut App) + 'static>(
         &self,
         editor: &Entity<EditorState>,
         busy: bool,
         replaying_history: bool,
+        on_pointer_up: F,
         cx: &App,
-    ) -> impl IntoElement + use<> {
+    ) -> impl IntoElement + use<F> {
         div()
             .id("editor-pane")
             .test_support()
+            // Runs after the engine placed the caret or finished a drag, so
+            // the owner can switch Vim mode to match the pointer.
+            .on_mouse_up(MouseButton::Left, on_pointer_up)
             // The engine's Cmd-hover path compares the pointer against the
             // scroll-shifted text bounds, so every link below the first
             // viewport never reaches it. Track the link under the pointer here.
@@ -311,6 +315,41 @@ impl EditorAppearance<'_> {
         .h_full()
         .w(width)
     }
+}
+
+/// After a plain left click in the focused editor, Normal/Visual follow the
+/// pointer: a caret enters Insert there, a selection becomes Visual. Cmd/Ctrl
+/// clicks (links) and Alt clicks (extra cursors) keep the current mode.
+pub(crate) fn pointer_mode(
+    vim: &mut vim::Vim,
+    enabled: bool,
+    editor: &Entity<EditorState>,
+    event: &MouseUpEvent,
+    window: &Window,
+    cx: &mut App,
+) -> bool {
+    if !enabled
+        || vim.mode == vim::Mode::Insert
+        || event.modifiers.secondary()
+        || event.modifiers.alt
+        || !editor.focus_handle(cx).is_focused(window)
+    {
+        return false;
+    }
+    let state = editor.read(cx);
+    if !state.input_bounds().contains(&event.position) {
+        return false;
+    }
+    let range = state.selected_range();
+    let selection = vim.pointer(&state.value(), range.clone(), state.cursor());
+    let readonly = vim.mode != vim::Mode::Insert;
+    editor.update(cx, |state, cx| {
+        if selection != range {
+            state.set_selected_range(selection, cx);
+        }
+        state.set_readonly(readonly, cx);
+    });
+    true
 }
 
 /// Read-only rendered Markdown (GFM tables, lists, code, quotes, images).

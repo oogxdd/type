@@ -1048,7 +1048,10 @@ impl TypeApp {
                     s.focus(window, cx);
                 });
             } else {
-                self.open_note(id, true, window, cx);
+                // Clicking the sidebar keeps the sidebar focused, so j/k keep
+                // navigating. Enter or Ctrl-W (or a click in the note) edits.
+                self.open_note(id, false, window, cx);
+                self.tree.update(cx, |s, cx| s.focus(window, cx));
             }
         }
         cx.notify();

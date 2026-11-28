@@ -34,8 +34,8 @@ pub(crate) struct FolderWorkspace {
     pub folder: Folder,
     pub prefs: Preferences,
     pane_state: Entity<ResizableState>,
-    tree: Entity<TreeState>,
-    navigation_focus: FocusHandle,
+    pub(crate) tree: Entity<TreeState>,
+    pub(crate) navigation_focus: FocusHandle,
     roots: Vec<TreeItem>,
     entries: HashMap<SharedString, Entry>,
     ids: HashMap<PathBuf, SharedString>,
@@ -45,7 +45,7 @@ pub(crate) struct FolderWorkspace {
     documents: HashMap<PathBuf, FileBuffer>,
     message: String,
     pub error: Option<String>,
-    vim: vim::Vim,
+    pub(crate) vim: vim::Vim,
     replaying_vim_history: bool,
     /// Show the open file as rendered Markdown; the pane takes `preview_focus`.
     pub preview: bool,
@@ -612,6 +612,24 @@ impl FolderWorkspace {
         }
         if self.navigation_focus.contains_focused(window, cx) {
             let key = event.keystroke.key.as_str();
+            let m = event.keystroke.modifiers;
+            if m.control && !m.platform && !m.alt && !m.shift && matches!(key, "d" | "u") {
+                let entries = &self.entries;
+                let mode = self.prefs.sidebar_paging;
+                self.tree.update(cx, |tree, cx| {
+                    paging::page(
+                        tree,
+                        mode,
+                        key == "d",
+                        |row| entries.get(&row.item().id).is_some_and(|e| e.directory),
+                        cx,
+                    )
+                });
+                window.prevent_default();
+                cx.stop_propagation();
+                cx.notify();
+                return;
+            }
             if event.keystroke.modifiers.control
                 || event.keystroke.modifiers.platform
                 || event.keystroke.modifiers.alt
@@ -834,6 +852,19 @@ impl FolderWorkspace {
         cx.notify();
     }
 
+    /// A click in the file enters Insert at the caret; see `editor::pointer_mode`.
+    fn pointer_up(&mut self, event: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.preview {
+            return;
+        }
+        let Some(editor) = self.current_editor() else {
+            return;
+        };
+        if editor::pointer_mode(&mut self.vim, self.prefs.vim, &editor, event, window, cx) {
+            cx.notify();
+        }
+    }
+
     fn replay_vim_history(
         &self,
         editor: Entity<EditorState>,
@@ -891,11 +922,11 @@ impl FolderWorkspace {
     fn render_tree(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let view = cx.weak_entity();
         let entries = self.entries.clone();
-        tree(&self.tree, move |ix, row, selected, _, _cx| {
+        tree(&self.tree, move |_, row, selected, _, _cx| {
             let id = row.item().id.clone();
             let directory = entries.get(&id).is_some_and(|e| e.directory);
             let view = view.clone();
-            ListItem::new(ix)
+            ListItem::new(SharedString::from(format!("folder-row-{id}")))
                 .selected(selected)
                 .h(px(32.))
                 .text_sm()
@@ -946,7 +977,9 @@ impl FolderWorkspace {
                             this.tree.update(cx, |tree, cx| tree.focus(window, cx));
                             this.toggle_directory(&id, None, window, cx);
                         } else {
-                            this.open_file(id.clone(), true, window, cx);
+                            // The sidebar keeps focus; Enter or a click in the file edits.
+                            this.open_file(id.clone(), false, window, cx);
+                            this.tree.update(cx, |tree, cx| tree.focus(window, cx));
                         }
                         this.tree.update(cx, |tree, cx| {
                             tree.set_selected_item(Some(&TreeItem::new(id.clone(), "")), cx)
@@ -1055,7 +1088,15 @@ impl Render for FolderWorkspace {
                             vim: &self.vim,
                             images: &[],
                         }
-                        .render(&editor, false, self.replaying_vim_history, cx),
+                        .render(
+                            &editor,
+                            false,
+                            self.replaying_vim_history,
+                            cx.listener(|this, event: &MouseUpEvent, window, cx| {
+                                this.pointer_up(event, window, cx)
+                            }),
+                            cx,
+                        ),
                     )
                 }
             })

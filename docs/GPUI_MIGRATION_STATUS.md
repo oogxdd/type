@@ -1,5 +1,27 @@
 # GPUI migration — handoff / live status
 
+## Sidebar focus, click-to-Insert and sidebar paging (2026-11-28)
+
+- Committed on `feat/gpui-search` (GPUI files only; concurrent iOS work in the
+  tree was left unstaged). Clicking a note row (profile Stream/Folders and
+  Open Folder tabs) opens it but keeps the sidebar focused, so j/k continue
+  there; Enter or Ctrl+W moves into the editor as before.
+- With Vim on, a plain left click in the editor enters Insert at the clicked
+  caret; a drag or double/triple click becomes Visual over exactly that text.
+  Cmd/Ctrl-clicks (links) and Alt-clicks keep the mode; preview is unaffected.
+- Ctrl+D / Ctrl+U in a focused sidebar: **Half page** (default; the list scrolls
+  with the selection, as in the editor) or **Day / folder**, chosen under
+  Settings → Keyboard → Sidebar paging and stored in app-data
+  `gpui-appearance.json` as `sidebar_paging`. Day / folder stops at Stream day
+  groups (expanded months/weeks/sections are skipped, collapsed ones stop), at
+  every folder in Folders and at directories in Open Folder tabs. Neither mode
+  wraps; Ctrl+U first returns to the start of the current group.
+- Folder-tab rows now have stable test ids (`folder-row-<entry id>`).
+- Checks: `cargo test -p type-gpui -- --test-threads=1` passed (51 library + 70
+  binary tests), including new synthetic-profile tests for row clicks, editor
+  click/drag modes, both paging modes in Stream and Folder tabs.
+  `git diff --check` passed. UI/feel is left for the user; not run on non-macOS.
+
 ## Native iOS camera pairing (2026-11-26)
 
 Desktop Settings → Sync keeps the ordinary phone code and adds a collapsed

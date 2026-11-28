@@ -72,6 +72,27 @@ impl Vim {
             start..next(text, end)
         }
     }
+    /// A left click placed the caret: Insert there. A drag (or a double/triple
+    /// click) selected text: Visual over exactly that text, with the inclusive
+    /// head on the side the pointer ended. Returns the selection to show.
+    pub fn pointer(&mut self, text: &str, range: Range<usize>, cursor: usize) -> Range<usize> {
+        self.clear();
+        let start = range.start.min(text.len());
+        let end = range.end.min(text.len());
+        if start >= end {
+            self.mode = Mode::Insert;
+            self.head = start;
+            return start..start;
+        }
+        self.mode = Mode::Visual;
+        let last = prev(text, end).max(start);
+        if cursor <= start {
+            (self.anchor, self.head) = (last, start);
+        } else {
+            (self.anchor, self.head) = (start, last);
+        }
+        self.selection(text)
+    }
     pub fn finish_motion(&mut self, text: &str, cursor: usize) -> Range<usize> {
         self.head = cursor.min(text.len());
         if self.visual() {
@@ -652,6 +673,36 @@ mod tests {
         for key in ["ctrl-d", "ctrl-u", "u", "ctrl-r"] {
             assert_eq!(vim.key(key, key, "abc", 0), None);
         }
+    }
+    #[test]
+    fn pointer_click_inserts_and_pointer_selection_is_visual() {
+        let text = "абв где";
+        let mut vim = Vim::default();
+        vim.key("2", "2", text, 0);
+        assert_eq!(vim.pointer(text, 4..4, 4), 4..4);
+        assert_eq!(vim.mode, Mode::Insert);
+        // A pending count never survives the click into the next command.
+        assert_eq!(
+            vim.key("escape", "", text, 4),
+            Some(vec![Effect::Select(2..2)])
+        );
+        assert_eq!(
+            vim.key("x", "x", text, 2),
+            Some(vec![Effect::Replace(2..4, String::new(), 2)])
+        );
+        // Dragging right keeps the head on the last selected character.
+        let mut vim = Vim::default();
+        assert_eq!(vim.pointer(text, 2..9, 9), 2..9);
+        assert_eq!((vim.mode, vim.head), (Mode::Visual, 7));
+        // Dragging left puts the head at the start; the selection stays exact.
+        assert_eq!(vim.pointer(text, 2..9, 2), 2..9);
+        assert_eq!(vim.head, 2);
+        assert_eq!(
+            vim.key("d", "d", text, 2),
+            Some(vec![Effect::Replace(2..9, String::new(), 2)])
+        );
+        assert_eq!(vim.pointer("", 0..0, 0), 0..0);
+        assert_eq!(vim.mode, Mode::Insert);
     }
     #[test]
     fn empty_commands_are_safe() {

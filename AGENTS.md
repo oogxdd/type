@@ -35,6 +35,9 @@ One root Cargo workspace/lock/target; npm workspaces for TypeScript packages.
 - Ctrl+W switches nav/editor, including macOS. Tab cycles **Stream / Folders**
   only in navigation. Cmd+K uses native Command groups. Outside click dismisses
   the palette and consumes the entire click, including events on underlying UI.
+- A sidebar click keeps the sidebar focused (Enter/Ctrl+W edit). A plain click
+  in the editor enters Insert at the caret; a pointer selection becomes Visual.
+  Ctrl+D/U page a focused sidebar by half a page or by day/folder (setting).
 - Editor is plain Markdown. Insert uses native IME/text input; Normal/Visual are
   readonly except during explicit modal edit effects. Visual head is inclusive
   and separate from the engine's selection endpoint. j/k use rendered rows;
