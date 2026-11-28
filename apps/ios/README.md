@@ -209,6 +209,29 @@ xcodebuild -project apps/ios/Type.xcodeproj -scheme Type \
   -derivedDataPath apps/ios/DerivedData CODE_SIGNING_ALLOWED=NO build
 ```
 
+### Ad-hoc install on the owner's phone (no TestFlight)
+
+Uses the React Native app's account setup (team, App Store Connect API key,
+`apps/mobile/ExportOptionsAdHoc.plist`, `scripts/ota.mjs`); see
+`apps/mobile/AD_HOC_DISTRIBUTION.md`. Type Swift has its own bundle id, so it
+installs next to the React Native app.
+
+1. Optimize the workspace crates in the device slice. Dependencies already
+   build at `opt-level = 2`, so only `type-core`/`type-ffi` rebuild (~30 s):
+   `IPHONEOS_DEPLOYMENT_TARGET=18.0 CARGO_PROFILE_DEV_OPT_LEVEL=2 cargo build --locked -p type-ffi --target aarch64-apple-ios`,
+   then rerun the `xcodebuild -create-xcframework` step of `prepare.sh`.
+2. Archive unsigned (no local development certificate is needed), raising
+   the build number: `xcodebuild -project apps/ios/Type.xcodeproj -scheme Type -configuration Release -destination generic/platform=iOS -archivePath <dir>/Type.xcarchive archive CODE_SIGNING_ALLOWED=NO DEVELOPMENT_TEAM=Y377P5XKGJ CURRENT_PROJECT_VERSION=<n>`.
+3. Export with `-exportArchive -exportOptionsPlist apps/mobile/ExportOptionsAdHoc.plist -allowProvisioningUpdates`
+   and the API key flags from the React Native guide; Xcode signs with the
+   cloud-managed Apple Distribution certificate. `PLA Update available`
+   means the account holder must accept the new agreement at
+   developer.apple.com/account first.
+4. `node apps/mobile/scripts/ota.mjs build <export>/Type.ipa --base-url https://type-swift-ota.vercel.app --out <dir>/type-swift-ota`,
+   then `vercel deploy --prod --yes` from that folder (Vercel project
+   `type-swift-ota`; `type-ota` is the React Native page). Open the URL in
+   Safari on the phone.
+
 ## Boundaries
 
 - `Sources/CaptureDomain`: durable current page and upload queue, tested independently of UIKit and the network.

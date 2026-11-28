@@ -115,7 +115,9 @@ little once pushes are rarer. Rejected.
 Lets iOS wake the app later to sync. The OS decides when (often hours later, or
 never for a rarely used app), it needs a headless JS runtime, and it cannot
 replace syncing at the moment of leaving. Could be a later safety net for
-"Waiting for computer"; not needed for the common case.
+"Waiting for computer"; not needed for the common case. The Swift app has no
+headless-runtime problem; its options (including Wi-Fi and Bluetooth wakes)
+are in [IOS_SYNC_RESEARCH.md](IOS_SYNC_RESEARCH.md).
 
 ### Silent push notifications
 
