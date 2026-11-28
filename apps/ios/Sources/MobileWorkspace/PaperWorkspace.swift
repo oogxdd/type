@@ -51,7 +51,7 @@ public struct PaperWorkspace<MenuRows: View>: View {
 
     /// Which panel lies under the paper: the menu (swipe right) or sync (swipe left).
     /// On a saved note, swiping left reveals quick actions instead of sync.
-    private enum Side { case menu, sync, actions }
+    private typealias Side = SheetSide
     @State private var side = Side.menu
     @State private var syncOpen = false
     @State private var actionsOpen = false
@@ -105,7 +105,10 @@ public struct PaperWorkspace<MenuRows: View>: View {
     @State private var pull: CGFloat = 0
     /// 1: ready to release; 2: far enough for a new note while browsing.
     @State private var pullLevel = 0
-    @State private var drag: CGFloat = 0
+    /// The swipe's distance. Only the `Slide` modifiers read it, so a frame
+    /// of the swipe moves the layers without rebuilding the editor and menu.
+    @State private var sheetDrag = SheetDrag()
+    private var drag: CGFloat { sheetDrag.dx }
     @State private var configured = false
     @State private var desktop: String?
     @State private var filedPage: UUID?
@@ -213,26 +216,20 @@ public struct PaperWorkspace<MenuRows: View>: View {
                 // The paper moves right over the menu or left over sync. On a
                 // saved note it narrows as far as the quick actions, with some
                 // resistance beyond them.
-                let raw = base + drag
-                let offset: CGFloat = switch showing {
-                case .menu: min(width, max(0, raw))
-                case .sync: min(0, max(-width, raw))
-                case .actions: min(0, raw < -strip ? -strip + (raw + strip) * 0.25 : raw)
-                }
+                let sheet = SheetGeometry(drag: sheetDrag, width: width, strip: strip, base: base, showing: showing)
                 let panelOpen = menuOpen || syncOpen || actionsOpen
                 ZStack(alignment: .leading) {
                     menu(insets: safe.safeAreaInsets)
                         .frame(width: width)
-                        .offset(x: (offset - width) * 0.25)
                         .opacity(showing == .menu ? 1 : 0)
                         // A swipe in progress lets go of the row it started on.
-                        .allowsHitTesting(menuOpen && drag == 0)
+                        .modifier(Slide(sheet: sheet, layer: .menu(open: menuOpen)))
                         .accessibilityElement(children: .contain)
                         .accessibilityHidden(!menuOpen)
                     syncPanel
                         .padding(safe.safeAreaInsets)
                         .frame(width: width)
-                        .offset(x: (offset + width) * 0.25)
+                        .modifier(Slide(sheet: sheet, layer: .sync))
                         .opacity(showing == .sync ? 1 : 0)
                         .allowsHitTesting(syncOpen)
                         .accessibilityElement(children: .contain)
@@ -247,7 +244,8 @@ public struct PaperWorkspace<MenuRows: View>: View {
                     }
                     // The covered panel is dimmed and brightens as the page
                     // slides away, instead of an edge shadow.
-                    Color.black.opacity(0.08 * (1 - abs(offset) / width))
+                    Color.black
+                        .modifier(Slide(sheet: sheet, layer: .dim))
                         .allowsHitTesting(false)
                         .accessibilityHidden(true)
                     // Quick actions keep the note's left edge in place: either
@@ -259,12 +257,6 @@ public struct PaperWorkspace<MenuRows: View>: View {
                         .accessibilityElement(children: .contain)
                         .accessibilityHidden(panelOpen)
                         .background(theme.background)
-                        .overlay(alignment: .trailing) {
-                            if narrows && offset < 0 {
-                                Rectangle().fill(Color(uiColor: .separator)).frame(width: 0.5)
-                                    .accessibilityHidden(true)
-                            }
-                        }
                         .overlay {
                             // Tapping the narrowed note puts it back.
                             if actionsOpen {
@@ -273,8 +265,8 @@ public struct PaperWorkspace<MenuRows: View>: View {
                                     .accessibilityHidden(true)
                             }
                         }
-                        .frame(width: narrows ? width + offset : width)
-                        .offset(x: showing == .actions && !actionsShift ? 0 : offset)
+                        .modifier(Slide(sheet: sheet, layer: .paper(narrows: narrows,
+                                                                   pinned: showing == .actions && !actionsShift)))
                     if actionsStyle != .narrow && showing == .actions {
                         let flat = actionsStyle == .overlayFlat
                         quickActions(insets: safe.safeAreaInsets, width: strip)
@@ -291,8 +283,7 @@ public struct PaperWorkspace<MenuRows: View>: View {
                             .overlay(alignment: .leading) {
                                 Rectangle().fill(Color(uiColor: .separator)).frame(width: 0.5)
                             }
-                            .shadow(color: .black.opacity(flat ? 0 : 0.1 * min(1, -offset / strip)), radius: 12)
-                            .offset(x: strip + offset)
+                            .modifier(Slide(sheet: sheet, layer: .actions(flat: flat)))
                             .frame(maxWidth: .infinity, alignment: .trailing)
                             .allowsHitTesting(actionsOpen)
                             .accessibilityElement(children: .contain)
@@ -303,10 +294,14 @@ public struct PaperWorkspace<MenuRows: View>: View {
                 .contentShape(Rectangle())
                 .gesture(MenuPan(right: !menuOpen, left: !syncOpen && !actionsOpen, enabled: editable && !working && !turning,
                                  excluded: menuOpen ? [tabsFrame] : [], moved: { dx, direction in
-                    swipeGate.swiping = true
-                    // From the paper, the first direction picks the panel.
-                    if !panelOpen { side = direction > 0 ? .menu : viewing ? .actions : .sync }
-                    drag = dx
+                    if !swipeGate.swiping {
+                        swipeGate.swiping = true
+                        // From the paper, the first direction picks the panel.
+                        if !panelOpen { side = direction > 0 ? .menu : viewing ? .actions : .sync }
+                        // As in React Native: the keyboard goes as the swipe starts.
+                        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+                    }
+                    sheetDrag.dx = dx
                 }) { dx, speed, ended in
                     swipeGate.swiping = false
                     swipeGate.endedAt = CACurrentMediaTime()
@@ -320,7 +315,7 @@ public struct PaperWorkspace<MenuRows: View>: View {
                             else if side == .actions { actionsOpen = flick != 0 ? flick < 0 : dx <= -strip * 0.5 }
                             else { syncOpen = flick != 0 ? flick < 0 : dx <= -width * 0.3 }
                         }
-                        drag = 0
+                        sheetDrag.dx = 0
                     }
                 })
                 .animation(motion, value: menuOpen)
@@ -1061,6 +1056,77 @@ enum NoteActionsWidth: String, CaseIterable, Identifiable {
         case .standard: 136
         case .wider: 164
         case .widest: 200
+        }
+    }
+}
+
+enum SheetSide { case menu, sync, actions }
+
+/// The live swipe distance, observed only by `Slide`.
+@Observable @MainActor final class SheetDrag {
+    var dx: CGFloat = 0
+}
+
+/// Where the paper sits for a swipe distance: over the menu (right), over
+/// sync (left), or narrowed as far as a saved note's quick actions, with
+/// some resistance beyond them.
+struct SheetGeometry {
+    let drag: SheetDrag
+    let width: CGFloat
+    let strip: CGFloat
+    let base: CGFloat
+    let showing: SheetSide
+
+    @MainActor var offset: CGFloat {
+        let raw = base + drag.dx
+        return switch showing {
+        case .menu: min(width, max(0, raw))
+        case .sync: min(0, max(-width, raw))
+        case .actions: min(0, raw < -strip ? -strip + (raw + strip) * 0.25 : raw)
+        }
+    }
+}
+
+/// One layer's response to the swipe. Its body is the only place that reads
+/// the distance, so SwiftUI re-renders these modifiers and not their content.
+struct Slide: ViewModifier {
+    enum Layer {
+        case menu(open: Bool), sync, dim
+        /// `narrows`: the note's right edge follows the strip; `pinned`: the
+        /// actions slide over a note that stays put.
+        case paper(narrows: Bool, pinned: Bool)
+        case actions(flat: Bool)
+    }
+    let sheet: SheetGeometry
+    let layer: Layer
+
+    func body(content: Content) -> some View {
+        let offset = sheet.offset
+        let width = sheet.width
+        switch layer {
+        case .menu(let open):
+            content
+                .offset(x: (offset - width) * 0.25)
+                .allowsHitTesting(open && sheet.drag.dx == 0)
+        case .sync:
+            content.offset(x: (offset + width) * 0.25)
+        case .dim:
+            // The covered panel brightens as the page slides away.
+            content.opacity(0.08 * (1 - abs(offset) / width))
+        case .paper(let narrows, let pinned):
+            content
+                .overlay(alignment: .trailing) {
+                    if narrows && offset < 0 {
+                        Rectangle().fill(Color(uiColor: .separator)).frame(width: 0.5)
+                            .accessibilityHidden(true)
+                    }
+                }
+                .frame(width: narrows ? width + offset : width)
+                .offset(x: pinned ? 0 : offset)
+        case .actions(let flat):
+            content
+                .shadow(color: .black.opacity(flat ? 0 : 0.1 * min(1, -offset / sheet.strip)), radius: 12)
+                .offset(x: sheet.strip + offset)
         }
     }
 }

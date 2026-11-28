@@ -21,13 +21,16 @@ struct MenuPan: UIGestureRecognizerRepresentable {
         private(set) var direction: CGFloat = 0
         private var tracking = false
         private var start = CGPoint.zero
-        private var previous = CGPoint.zero
         private var beganAt: TimeInterval = 0
-        private var previousTime: TimeInterval = 0
+        /// Recent (time, x) samples: the release speed is taken over the
+        /// last ~80 ms, like a velocity tracker, not from one noisy step.
+        private var samples: [(time: TimeInterval, x: CGFloat)] = []
+        /// Scroll views under the finger and where they stood at touch-down.
+        private var scrolls: [(view: UIScrollView, offset: CGPoint)] = []
         private(set) var distance: CGFloat = 0
         private(set) var speed: CGFloat = 0
 
-        override func reset() { super.reset(); tracking = false }
+        override func reset() { super.reset(); tracking = false; samples = []; scrolls = [] }
 
         override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
             guard !tracking, touches.count == 1, let touch = touches.first else {
@@ -41,13 +44,42 @@ struct MenuPan: UIGestureRecognizerRepresentable {
             }
             tracking = true
             start = point
-            previous = start
             beganAt = touch.timestamp
-            previousTime = beganAt
+            samples = [(beganAt, point.x)]
+            scrolls = Self.scrollViews(above: touch.view).map { ($0, $0.contentOffset) }
             distance = 0
             speed = 0
             direction = 0
         }
+        private static func scrollViews(above view: UIView?) -> [UIScrollView] {
+            var found: [UIScrollView] = []
+            var view = view
+            while let current = view {
+                if let scroll = current as? UIScrollView { found.append(scroll) }
+                view = current.superview
+            }
+            return found
+        }
+
+        /// A horizontal swipe owns the touch: the note (or list) under it
+        /// stops scrolling and goes back to where it stood, so nothing that
+        /// follows the scroll (the menu button, the date) moves with the swipe.
+        private func holdScrolls() {
+            for (scroll, offset) in scrolls {
+                let pan = scroll.panGestureRecognizer
+                if pan.isEnabled { pan.isEnabled = false; pan.isEnabled = true }
+                if scroll.contentOffset != offset { scroll.setContentOffset(offset, animated: false) }
+            }
+            scrolls = []
+        }
+
+        private func velocity() -> CGFloat {
+            guard let last = samples.last,
+                  let first = samples.first(where: { last.time - $0.time <= 0.08 }),
+                  last.time > first.time else { return 0 }
+            return (last.x - first.x) / CGFloat(last.time - first.time)
+        }
+
         /// A segmented control slides its own selection.
         private static func onSegments(_ view: UIView?) -> Bool {
             var view = view
@@ -62,24 +94,27 @@ struct MenuPan: UIGestureRecognizerRepresentable {
             let point = touch.location(in: nil)
             distance = point.x - start.x
             let dy = abs(point.y - start.y)
-            let elapsed = touch.timestamp - previousTime
-            if elapsed > 0 { speed = (point.x - previous.x) / elapsed }
-            previous = point
-            previousTime = touch.timestamp
+            samples.append((touch.timestamp, point.x))
+            if samples.count > 12 { samples.removeFirst(samples.count - 12) }
             if state == .possible {
                 guard touch.timestamp - beganAt < 0.35 else { state = .failed; return }
                 guard max(abs(distance), dy) >= 12 else { return }
                 let horizontal = abs(distance) >= dy * 1.6 && abs(distance) >= 12
                 if horizontal && (distance > 0 ? allowsRight : allowsLeft) {
                     direction = distance > 0 ? 1 : -1
+                    holdScrolls()
                     state = .began
                 } else if horizontal || dy >= abs(distance) * 1.6 || hypot(distance, dy) >= 24 { state = .failed }
             } else if state == .began || state == .changed { state = .changed }
         }
         override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
             if let touch = touches.first {
-                distance = touch.location(in: nil).x - start.x
-                if touch.timestamp - previousTime > 0.1 { speed = 0 }
+                let point = touch.location(in: nil)
+                distance = point.x - start.x
+                // A finger that stopped before lifting throws nothing.
+                let held = touch.timestamp - (samples.last?.time ?? 0) > 0.1
+                samples.append((touch.timestamp, point.x))
+                speed = held ? 0 : velocity()
             }
             state = state == .possible ? .failed : .ended
         }
