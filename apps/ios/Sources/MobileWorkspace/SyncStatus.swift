@@ -24,6 +24,8 @@ public struct SyncInfo: Equatable, Sendable {
     public var state: String?
     /// While a sync runs (held a moment each, so a quick one does not flash).
     public var steps: Steps?
+    /// While pairing runs: the first one brings the desktop's notes.
+    public var pairing: Steps?
     /// Notes the last sync brought or removed.
     public var updated: Int
     public var lastSynced: Date?
@@ -34,12 +36,16 @@ public struct SyncInfo: Equatable, Sendable {
     public var recordings: String?
 
     public init(paired: Bool, desktop: String? = nil, route: String? = nil, state: String? = nil,
-                steps: Steps? = nil, updated: Int = 0, lastSynced: Date? = nil, problem: String? = nil,
-                hint: String? = nil, recordings: String? = nil) {
+                steps: Steps? = nil, pairing: Steps? = nil, updated: Int = 0, lastSynced: Date? = nil,
+                problem: String? = nil, hint: String? = nil, recordings: String? = nil) {
         self.paired = paired; self.desktop = desktop; self.route = route; self.state = state
-        self.steps = steps; self.updated = updated; self.lastSynced = lastSynced
+        self.steps = steps; self.pairing = pairing; self.updated = updated; self.lastSynced = lastSynced
         self.problem = problem; self.hint = hint; self.recordings = recordings
     }
+
+    /// Anything to say under the Sync rows: paired, pairing, or why
+    /// pairing did not finish.
+    public var hasStatus: Bool { paired || pairing != nil || problem != nil }
 }
 
 /// The quiet status under the Sync rows: while syncing, the current step
@@ -55,7 +61,7 @@ struct SyncStatusLines: View {
         // Relative times refresh on their own, a minute at a time.
         TimelineView(.periodic(from: .now, by: 30)) { context in
             VStack(alignment: .leading, spacing: 3) {
-                if let steps = info.steps, info.paired {
+                if let steps = info.pairing ?? (info.paired ? info.steps : nil) {
                     if detailed { StepList(steps: steps).padding(.vertical, 2) }
                     else { CurrentStep(steps: steps) }
                 } else if let headline = headline(context.date) {

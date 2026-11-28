@@ -26,6 +26,8 @@ import Observation
     /// Saves wait while a sync cycle owns the working folder.
     private var holds = 0
     private var waiters: [CheckedContinuation<Void, Never>] = []
+    /// Full library reads in flight.
+    private var reads = 0
 
     public init(repository: any NotesRepository, recovery: any DraftRecovery) {
         self.repository = repository
@@ -34,13 +36,22 @@ import Observation
 
     public func start() async {
         guard !started else { return }
-        started = true
-        do { draft = try recovery.load() }
-        catch { self.error = "Could not restore draft: \(error.localizedDescription)" }
+        restore()
         await refresh()
     }
 
+    /// The draft left from the last run, without reading the library: the
+    /// page is usable at once and `refresh` fills the list after.
+    public func restore() {
+        guard !started else { return }
+        started = true
+        do { draft = try recovery.load() }
+        catch { self.error = "Could not restore draft: \(error.localizedDescription)" }
+    }
+
     public func refresh() async {
+        reads += 1
+        defer { reads -= 1 }
         touched = []
         do {
             let next = try await repository.tree()
@@ -81,7 +92,9 @@ import Observation
     /// only the summaries of the notes written or deleted since.
     public func updateTouched() async {
         guard !touched.isEmpty else { return }
-        guard tree != nil else { await refresh(); return }
+        // The first read is still going: saves since then stay touched, for
+        // the next update. A second full read could land first and lose them.
+        guard tree != nil else { if reads == 0 { await refresh() }; return }
         let paths = touched
         touched = []
         do {
@@ -230,7 +243,9 @@ import Observation
     @discardableResult public func flush() async -> Bool {
         if let saving { return await saving.value }
         let task = Task { [self] in
-            while holds > 0 { await withCheckedContinuation { waiters.append($0) } }
+            // Only a write waits for a running sync. With nothing to save,
+            // leaving a note or opening another one goes on at once.
+            while holds > 0, draft?.isDirty == true { await withCheckedContinuation { waiters.append($0) } }
             // The user decides between the two versions first.
             if incoming != nil { return false }
             isSaving = true

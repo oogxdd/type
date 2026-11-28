@@ -76,10 +76,11 @@ struct LibraryHome: View {
             }
         }
         .environment(\.settingsSections, AnyView(TranscriptionSettingsSection(transcription: transcription)))
+        .environment(\.libraryLoading, model.tree == nil && model.error == nil)
         .task {
-            await model.start()
-            // Phone transcriptions owed from earlier runs (docs/IOS_TRANSCRIPTION.md).
-            Task { await transcription.resumeTranscriptions() }
+            // The page and the menu work before the library is read: a big
+            // one takes seconds, and the lists fill when it is.
+            model.restore()
             if model.draft == nil { startPage() }
             // A take cut off by a crash, force quit or dead battery is
             // encoded now and imported with the next Stop, page change or sync.
@@ -93,6 +94,9 @@ struct LibraryHome: View {
                 guard !microphone.recording else { return }
                 try await finishAudio(scheduleSync: false).value
             }
+            await model.refresh()
+            // Phone transcriptions owed from earlier runs (docs/IOS_TRANSCRIPTION.md).
+            Task { await transcription.resumeTranscriptions() }
             await sync.load()
             sync.auto.schedule(.now)
         }

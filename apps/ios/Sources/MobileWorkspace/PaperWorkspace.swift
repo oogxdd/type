@@ -212,7 +212,7 @@ public struct PaperWorkspace<MenuRows: View>: View {
                 .navigationDestination(isPresented: $preferences) { SettingsView() }
                 .navigationDestination(isPresented: $settings) {
                     SyncSetupView(connection: connection, paired: paired, desktop: desktopName,
-                                  invitation: $invitation, scanOnOpen: scanOnOpen) { value in
+                                  invitation: $invitation, scanOnOpen: scanOnOpen, progress: syncInfo?.pairing) { value in
                         try await pair(value)
                         configured = true
                         desktop = connection.desktopName
@@ -901,12 +901,12 @@ public struct PaperWorkspace<MenuRows: View>: View {
                     if paired { menuLabel("Sync settings", icon: "slider.horizontal.3") }
                     else { menuLabel("Sync", icon: "arrow.triangle.2.circlepath") }
                 }
-                if let syncInfo, syncInfo.paired {
+                if let syncInfo, syncInfo.hasStatus {
                     SyncStatusLines(info: syncInfo)
                 } else if syncInfo == nil, let detail = status ?? desktop {
                     Text(detail).font(.footnote).foregroundStyle(.secondary)
                 }
-                Divider().padding(.top, paired || status != nil || desktop != nil ? 12 : 0)
+                Divider().padding(.top, paired || syncInfo?.hasStatus == true || status != nil || desktop != nil ? 12 : 0)
                 Button { preferences = true } label: { menuLabel("Settings", icon: "gearshape") }
             }
             .padding(.horizontal, 24)
@@ -974,7 +974,8 @@ public struct PaperWorkspace<MenuRows: View>: View {
                         Text(route).font(.footnote).foregroundStyle(.secondary)
                     }
                 }
-                if let syncInfo, syncInfo.paired, syncInfo.state != nil || syncInfo.lastSynced != nil || syncInfo.steps != nil {
+                if let syncInfo, syncInfo.pairing != nil || (!syncInfo.paired && syncInfo.problem != nil)
+                    || (syncInfo.paired && (syncInfo.state != nil || syncInfo.lastSynced != nil || syncInfo.steps != nil)) {
                     SyncStatusLines(info: syncInfo, font: .subheadline, detailed: true)
                 } else {
                     Text(status ?? (paired ? "Notes sync with this desktop." : "Pair with Type on your Mac to send notes."))

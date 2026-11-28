@@ -3,13 +3,15 @@ import SwiftUI
 import VisionKit
 
 /// Pairing, pushed from the menu or the Sync panel like Settings; swipe
-/// back (or pair) to return.
+/// back (or pair) to return. Leaving does not stop a pairing under way.
 struct SyncSetupView: View {
     let connection: DesktopConnection
     let paired: Bool
     let desktop: String?
     @Binding var invitation: URL?
     let scanOnOpen: Bool
+    /// The owner's pairing steps while one runs, also after coming back.
+    var progress: SyncInfo.Steps? = nil
     let pair: (String) async throws -> Void
 
     private enum Mode { case setup, camera, paste, invitation }
@@ -20,11 +22,24 @@ struct SyncSetupView: View {
     @State private var notice: String?
     @State private var working = false
     @State private var denied = false
+    @State private var shown = false
+
+    private var busy: Bool { working || progress != nil }
 
     var body: some View {
             Form {
-                if working {
-                    HStack(spacing: 12) { ProgressView(); Text("Pairing with desktop…") }
+                if busy {
+                    Section {
+                        if let progress {
+                            SyncStatusLines(info: SyncInfo(paired: false, pairing: progress), font: .body, detailed: true)
+                        } else {
+                            HStack(spacing: 12) { ProgressView(); Text("Pairing with desktop…") }
+                        }
+                    } footer: {
+                        if progress != nil {
+                            Text("The first pairing brings the desktop's notes to this phone. You can go back: pairing goes on, with its progress under Sync in the menu.")
+                        }
+                    }
                 } else {
                     if mode == .camera {
                         Section {
@@ -63,10 +78,11 @@ struct SyncSetupView: View {
                 }
             }
             .navigationTitle(paired ? "Sync settings" : "Sync").navigationBarTitleDisplayMode(.inline)
-            // Pairing finishes here; it returns on its own when done.
-            .navigationBarBackButtonHidden(working)
+            // Returns on its own when pairing finishes, if still shown.
+            .onAppear { shown = true }
+            .onDisappear { shown = false }
         .onChange(of: invitation, initial: true) { _, url in
-            guard let url, !working else { return }
+            guard let url, !busy else { return }
             link = url.absoluteString
             if connection.invitation(from: link) != nil { mode = .invitation; notice = nil }
             else { mode = .setup; notice = "This code is missing pairing details. Get a fresh code from the desktop." }
@@ -81,7 +97,7 @@ struct SyncSetupView: View {
             return
         }
         let granted = await AVCaptureDevice.requestAccess(for: .video)
-        guard !Task.isCancelled, !working, mode != .invitation else { return }
+        guard !Task.isCancelled, !busy, mode != .invitation else { return }
         denied = !granted
         guard granted && DataScannerViewController.isAvailable else {
             notice = granted ? "Camera unavailable. Paste a pairing link to continue." : "Allow camera access to scan a QR code."
@@ -91,14 +107,14 @@ struct SyncSetupView: View {
     }
 
     private func submit(_ value: String) {
-        guard !working else { return }
+        guard !busy else { return }
         working = true
         notice = nil
         Task {
             do {
                 try await pair(value)
                 working = false
-                dismiss()
+                if shown { dismiss() }
             } catch {
                 link = value
                 mode = connection.invitation(from: value) == nil ? .paste : .invitation

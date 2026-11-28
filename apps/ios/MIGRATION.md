@@ -1,5 +1,22 @@
 # Native iOS migration journal
 
+## 2026-11-28 — no locked page at launch, during sync or while pairing
+
+First ad-hoc build on the owner's iPhone XR showed three freezes:
+- **Launch:** the page and the menu button stayed disabled until the whole
+  library was read. Now `NotesModel.restore()` brings the draft back at once
+  and `refresh()` fills the lists after ("Loading notes…" in Stream). A save
+  meanwhile stays touched instead of starting a second full read.
+- **Opening a note during a sync:** `flush()` waited for the cycle even with
+  nothing to save. Now only an unsaved draft waits.
+- **Pairing:** the first pairing fetches the desktop's notes (minutes) behind
+  a spinner with the back button hidden. Now the screen shows the sync steps
+  (core's fetch progress) and can be left; pairing goes on, its steps show
+  under Sync, and a failure stays there as "Pairing did not finish: …".
+
+Verified: `swift test` (49), Release device archive. Not checked on the
+phone yet.
+
 ## 2026-11-28 — readable sync steps, background refresh, Sync now continues
 
 Sync shows steps instead of Git object counts: Connecting → Getting

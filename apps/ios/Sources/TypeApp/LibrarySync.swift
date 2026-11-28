@@ -30,6 +30,11 @@ import TypeDomain
     /// How the tunnel reached the desktop last: "direct" or "via relay".
     private(set) var route: String?
     private(set) var recordings: Recordings?
+    /// While pairing runs. The first one fetches the desktop's notes, which
+    /// can take minutes; its steps show like a sync's.
+    private(set) var isPairing = false
+    /// Why the last pairing did not finish, until the next one.
+    private(set) var pairFailure: String?
     /// Runs before each cycle: a stopped take is filed first.
     @ObservationIgnored var beforeCycle: (@MainActor () async throws -> Void)?
     /// Woken in the background: notes only; recordings wait for the app.
@@ -77,9 +82,12 @@ import TypeDomain
                            current: activity.stages.firstIndex(of: activity.current) ?? 0,
                            fraction: activity.fraction)
         }
+        let pairingSteps = isPairing
+            ? steps ?? SyncInfo.Steps(titles: [SyncStage.connecting.label], current: 0, fraction: nil) : nil
         return SyncInfo(paired: pairing != nil, desktop: desktop, route: route, state: auto.state?.label,
-                        steps: steps, updated: updatedNotes, lastSynced: auto.lastSynced,
-                        problem: auto.state == .waiting ? auto.problem : nil,
+                        steps: isPairing ? nil : steps, pairing: pairingSteps,
+                        updated: updatedNotes, lastSynced: auto.lastSynced,
+                        problem: auto.state == .waiting ? auto.problem : pairFailure,
                         hint: auto.state == .waiting ? auto.hint : nil,
                         // While the steps show, their Recordings step says it.
                         recordings: steps != nil && recordings == .transferring ? nil : recordingsLine)
@@ -96,13 +104,38 @@ import TypeDomain
     }
 
     func pair(_ link: String) async throws {
-        let result = try await connection.pair(link) { @Sendable remote, branch, fingerprint, ticket in
-            try await Self.authorize(remote: remote, branch: branch, fingerprint: fingerprint, ticket: ticket)
+        guard !isPairing else { throw CaptureFailure.message("Pairing is already under way.") }
+        isPairing = true
+        pairFailure = nil
+        defer { isPairing = false }
+        // Steps as for a sync (core reports the fetch), unless one shows its own.
+        let shows = steps == nil
+        if shows {
+            steps = SyncProgress(at: .now, recordings: false)
+            cycleRunning = true
+            watch()
         }
-        setDesktop(result.desktop)
-        pairing = try await Self.readPairing()
-        recordings = result.audio ? nil : .notPaired(result.audioError)
-        auto.schedule(.now)
+        do {
+            let result = try await connection.pair(link) { @Sendable remote, branch, fingerprint, ticket in
+                try await Self.authorize(remote: remote, branch: branch, fingerprint: fingerprint, ticket: ticket)
+            }
+            if shows {
+                cycleRunning = false
+                steps?.notesSynced(at: .now)
+            }
+            setDesktop(result.desktop)
+            pairing = try await Self.readPairing()
+            recordings = result.audio ? nil : .notPaired(result.audioError)
+            auto.schedule(.now)
+        } catch {
+            if shows {
+                cycleRunning = false
+                steps = nil
+                activity = nil
+            }
+            pairFailure = "Pairing did not finish: \(Self.message(error))"
+            throw error
+        }
     }
 
     /// The Sync button: the same sync auto-sync runs (joined if running).

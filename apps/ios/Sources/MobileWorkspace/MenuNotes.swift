@@ -49,6 +49,8 @@ enum MenuTab: String, CaseIterable, Identifiable {
 
 extension EnvironmentValues {
     @Entry var swipeGate = SwipeGate()
+    /// The library is still being read at launch (the lists fill after).
+    @Entry public var libraryLoading = false
 }
 
 /// The desktop's note filter (`navigation::Filter`), with the same meanings.
@@ -179,11 +181,12 @@ struct StreamList: View {
     let filter: NoteFilter
     let open: (NoteListItem) -> Void
     @Environment(\.swipeGate) private var gate
+    @Environment(\.libraryLoading) private var loading
 
     var body: some View {
         let shown = notes.filter(filter.matches)
         if shown.isEmpty {
-            Text(notes.isEmpty ? "No notes on this phone yet." : "\(filter.empty).")
+            Text(loading ? "Loading notes…" : notes.isEmpty ? "No notes on this phone yet." : "\(filter.empty).")
                 .font(.footnote).foregroundStyle(.secondary)
                 .frame(maxWidth: .infinity, minHeight: 96)
         } else {

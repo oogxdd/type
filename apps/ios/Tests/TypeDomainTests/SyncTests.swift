@@ -322,6 +322,34 @@ private let touched = SyncChanges(changed_paths: ["note.md"], entries: [entry("n
     #expect(model.draft?.isDirty == false)
 }
 
+@MainActor @Test func theDraftIsBackBeforeTheLibraryIsRead() async throws {
+    let disk = Disk()
+    await disk.set("note.md", "One")
+    let recovery = Memory()
+    recovery.draft = Draft(folder: "_system/stream", body: "Unsaved", baseline: "")
+    let model = NotesModel(repository: disk, recovery: recovery)
+    model.restore()
+    #expect(model.draft?.body == "Unsaved")
+    #expect(model.tree == nil)
+    #expect(await disk.treeReads == 0)
+    await model.refresh()
+    #expect(model.tree?.notes.map(\.path) == ["note.md"])
+}
+
+@MainActor @Test func aCleanNoteIsLeftWithoutWaitingForTheCycle() async throws {
+    let (model, _) = await opened("One")
+    var leave: Task<Bool, Never>?
+    var leftDuring = false
+    try await model.syncing {
+        leave = Task { await model.close() }
+        for _ in 0..<200 where model.draft != nil { try await Task.sleep(for: .milliseconds(5)) }
+        leftDuring = model.draft == nil
+        return SyncChanges()
+    }
+    #expect(leftDuring)
+    #expect(await leave?.value == true)
+}
+
 @MainActor @Test func incomingEqualToTheDraftOnlyMovesTheBaseline() async throws {
     let (model, disk) = await opened("One")
     model.edit("Same")
