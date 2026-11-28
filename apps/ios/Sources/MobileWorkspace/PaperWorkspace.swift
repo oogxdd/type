@@ -37,7 +37,9 @@ public struct PaperWorkspace<MenuRows: View>: View {
     /// Changes whenever the owner's notes change, so an open menu relists.
     let libraryRevision: Int
     /// The owner's sync state; nil keeps the paper's own Sync now status.
-    let syncInfo: SyncInfo?
+    /// Read only inside `SyncReader`s: a running sync updates its steps
+    /// several times a second, which must not rebuild the whole workspace.
+    let syncSource: (() -> SyncInfo?)?
     @State private var menuNotes: [NoteListItem] = []
     @State private var menuFolders: FolderLibrary?
     @State private var menuTab = MenuTab.stream
@@ -59,8 +61,13 @@ public struct PaperWorkspace<MenuRows: View>: View {
     @State private var actionsOpen = false
     @State private var browsing = false
     @State private var steppingForward = false
-    @State private var pullDown: CGFloat = 0
-    @State private var readyDown = false
+    /// Pull distances past either end, read only by `PullFade` and
+    /// `LivePullGauge`, so a frame of a pull does not rebuild the workspace.
+    /// The levels it crosses (`pullLevel`, `readyDown`) change rarely.
+    @State private var pulls = PullState()
+    @State private var themeCache = ThemeCache()
+    private var pullLevel: Int { pulls.level }
+    private var readyDown: Bool { pulls.readyDown }
     @State private var topHintOpacity = 1.0
 
     @State private var recordedPage: UUID?
@@ -104,9 +111,6 @@ public struct PaperWorkspace<MenuRows: View>: View {
     @State private var status: String?
     @State private var failure: String?
     @State private var working = false
-    @State private var pull: CGFloat = 0
-    /// 1: ready to release; 2: far enough for a new note while browsing.
-    @State private var pullLevel = 0
     /// The swipe's distance. Only the `Slide` modifiers read it, so a frame
     /// of the swipe moves the layers without rebuilding the editor and menu.
     @State private var sheetDrag = SheetDrag()
@@ -127,7 +131,7 @@ public struct PaperWorkspace<MenuRows: View>: View {
                 notes: @escaping () -> [NoteListItem] = { [] },
                 openNote: @escaping (String) async -> Bool = { _ in false },
                 folders: (() -> FolderLibrary)? = nil, libraryRevision: Int = 0,
-                syncInfo: SyncInfo? = nil,
+                syncInfo: (() -> SyncInfo?)? = nil,
                 @ViewBuilder menuRows: () -> MenuRows) {
         _text = text; _menuOpen = menuOpen; _invitation = invitation
         self.pageID = pageID; self.editable = editable
@@ -139,7 +143,7 @@ public struct PaperWorkspace<MenuRows: View>: View {
         self.audio = audio; self.viewing = viewing; self.date = date
         self.notes = notes; self.openNote = openNote
         self.folders = folders; self.libraryRevision = libraryRevision
-        self.syncInfo = syncInfo
+        self.syncSource = syncInfo
         rows = menuRows()
     }
 
@@ -211,12 +215,14 @@ public struct PaperWorkspace<MenuRows: View>: View {
                 .toolbar(.hidden, for: .navigationBar)
                 .navigationDestination(isPresented: $preferences) { SettingsView() }
                 .navigationDestination(isPresented: $settings) {
-                    SyncSetupView(connection: connection, paired: paired, desktop: desktopName,
-                                  invitation: $invitation, scanOnOpen: scanOnOpen, progress: syncInfo?.pairing) { value in
-                        try await pair(value)
-                        configured = true
-                        desktop = connection.desktopName
-                        if syncInfo == nil { status = "Desktop paired" }
+                    SyncReader(source: syncSource) { syncInfo in
+                        SyncSetupView(connection: connection, paired: isPaired(syncInfo), desktop: desktopName(for: syncInfo),
+                                      invitation: $invitation, scanOnOpen: scanOnOpen, progress: syncInfo?.pairing) { value in
+                            try await pair(value)
+                            configured = true
+                            desktop = connection.desktopName
+                            if syncSource == nil { status = "Desktop paired" }
+                        }
                     }
                 }
 
@@ -417,10 +423,11 @@ public struct PaperWorkspace<MenuRows: View>: View {
 
     /// The editor's 1.53x line height adds its extra space above the glyphs,
     /// so the first line sits this much below a plain SwiftUI `Text`.
+    /// Built once per change of its settings, not on every read (a body
+    /// reads it a dozen times, and each build makes a scaled UIFont).
     private var theme: PaperTheme {
-        _ = dynamicTypeSize
-        return PaperTheme(preset: themePreset, background: themeBackground, text: themeText,
-                          font: noteFont, size: noteFontSize)
+        themeCache.theme(ThemeCache.Key(preset: themePreset, background: themeBackground, text: themeText,
+                                        font: noteFont, size: noteFontSize, dynamicType: dynamicTypeSize))
     }
 
     private var firstLineDrop: CGFloat {
@@ -436,7 +443,7 @@ public struct PaperWorkspace<MenuRows: View>: View {
             }), pageID: pageID, editable: editable && !working && !menuOpen && !syncOpen && !actionsOpen && !turning,
                            keepKeyboard: turning, filedPage: filedPage, pullChanged: { value, armed in
                                guard !turning else { return }
-                               pull = value; pullLevel = armed
+                               pulls.up(value, level: armed)
                            },
                            seal: filePage,
                            // With the keyboard up the last line sits 44 pt above it;
@@ -451,7 +458,7 @@ public struct PaperWorkspace<MenuRows: View>: View {
                            holdUp: pullStyle.holdsUp, holdDown: pullStyle.holdsDown,
                            pullDownChanged: { value, armed in
                                guard !browsing else { return }
-                               pullDown = value; readyDown = armed
+                               pulls.down(value, ready: armed)
                            },
                            previous: { step(forward: false) },
                            canPullFar: hasNext && !turning,
@@ -479,17 +486,19 @@ public struct PaperWorkspace<MenuRows: View>: View {
 
             // One placeholder for both the filing transition and the blank
             // page, so the hand-off to the new editor never crossfades.
-            if (text.isEmpty || filing) && !viewing {
-                VStack {
-                    HStack { Text("Start typing…").font(Font(theme.font)).foregroundStyle(Color(uiColor: theme.text).opacity(0.4)); Spacer() }
-                    Spacer()
-                }.padding(.leading, 20).padding(.top, 56 + firstLineDrop).padding(insets)
-                .opacity(freshOpacity)
-                .allowsHitTesting(false).accessibilityHidden(true)
+            // The text is read in `TextReader`, so typing re-renders only it.
+            TextReader(text: $text) { text in
+                if (text.isEmpty || filing) && !viewing {
+                    VStack {
+                        HStack { Text("Start typing…").font(Font(theme.font)).foregroundStyle(Color(uiColor: theme.text).opacity(0.4)); Spacer() }
+                        Spacer()
+                    }.padding(.leading, 20).padding(.top, 56 + firstLineDrop).padding(insets)
+                    .opacity(freshOpacity)
+                    .allowsHitTesting(false).accessibilityHidden(true)
+                }
             }
             // React Native capture feedback: the text stays put while a
             // background gradient rises over its last lines with the hint.
-            let reveal = min(1, max(0, (pull - 52) / 20))
             let paper = theme.background
             ZStack(alignment: .bottom) {
                 LinearGradient(stops: [.init(color: paper.opacity(0), location: 0),
@@ -497,7 +506,7 @@ public struct PaperWorkspace<MenuRows: View>: View {
                                        .init(color: paper, location: 0.65)],
                                startPoint: .top, endPoint: .bottom)
                     .frame(height: 164)
-                    .opacity(pullStyle.gradient ? reveal * stripOpacity : 0)
+                    .modifier(PullFade(pulls: pulls, up: true) { pullStyle.gradient ? PullState.reveal($0) * stripOpacity : 0 })
                 VStack(spacing: 7) {
                     Text("↑").font(.system(size: 26, weight: .light))
                     Text(pullTitle)
@@ -513,7 +522,7 @@ public struct PaperWorkspace<MenuRows: View>: View {
                 .foregroundStyle(pullLevel > 0 || filing || steppingForward ? .primary : .secondary)
                 .frame(maxWidth: .infinity, minHeight: 68)
                 .padding(.bottom, 20 + (keyboardUp ? 0 : insets.bottom))
-                .opacity(pullStyle.hints ? reveal * hintOpacity : 0)
+                .modifier(PullFade(pulls: pulls, up: true) { pullStyle.hints ? PullState.reveal($0) * hintOpacity : 0 })
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
             .padding(.bottom, keyboardUp ? insets.bottom : 0)
@@ -522,7 +531,6 @@ public struct PaperWorkspace<MenuRows: View>: View {
             // Pulling down from the top: the hint shows in the gap above the
             // text (React Native's browsing), or over a gradient when the text
             // stays put (Still).
-            let revealDown = min(1, max(0, (pullDown - 52) / 20))
             if pullStyle == .header {
                 // The bottom strip mirrored: the first lines fade the same way
                 // the last ones do when pulling up.
@@ -533,7 +541,7 @@ public struct PaperWorkspace<MenuRows: View>: View {
                                startPoint: .top, endPoint: .bottom)
                     .frame(height: insets.top + 130)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-                    .opacity(headerReveal)
+                    .modifier(PullFade(pulls: pulls, up: false) { headerReveal($0) })
                     .allowsHitTesting(false).accessibilityHidden(true)
             }
             if pullStyle == .still {
@@ -544,7 +552,7 @@ public struct PaperWorkspace<MenuRows: View>: View {
                                startPoint: .top, endPoint: .bottom)
                     .frame(height: insets.top + 48 + headerDrop + 120)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-                    .opacity(revealDown * topHintOpacity)
+                    .modifier(PullFade(pulls: pulls, up: false) { PullState.reveal($0) * topHintOpacity })
                     .allowsHitTesting(false).accessibilityHidden(true)
             }
             VStack(spacing: 7) {
@@ -557,28 +565,33 @@ public struct PaperWorkspace<MenuRows: View>: View {
             .foregroundStyle(readyDown || browsing ? .primary : .secondary)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             .padding(.top, insets.top + 48 + headerDrop)
-            .opacity(pullStyle.hints && pullStyle != .header ? revealDown * topHintOpacity : 0)
+            .modifier(PullFade(pulls: pulls, up: false) {
+                pullStyle.hints && pullStyle != .header ? PullState.reveal($0) * topHintOpacity : 0
+            })
             .allowsHitTesting(false).accessibilityHidden(true)
 
             if pullGauge || pullStyle == .minimal {
                 // Experiment: how far to pull, at the right edge.
-                PullGauge(distance: pull, thresholds: hasNext ? [100, 150] : [100], level: pullLevel)
+                LivePullGauge(pulls: pulls, up: true, thresholds: hasNext ? [100, 150] : [100])
                     .padding(.trailing, insets.trailing + 6)
                     .padding(.bottom, (keyboardUp ? 0 : insets.bottom) + 16)
                     .padding(.bottom, keyboardUp ? insets.bottom : 0)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
-                    .opacity(min(1, pull / 24) * hintOpacity)
-                PullGauge(distance: pullDown, thresholds: [100], level: readyDown ? 1 : 0, fromTop: true)
+                    .modifier(PullFade(pulls: pulls, up: true) { min(1, $0 / 24) * hintOpacity })
+                LivePullGauge(pulls: pulls, up: false, thresholds: [100])
                     .padding(.trailing, insets.trailing + 6)
                     .padding(.top, insets.top + 60 + headerDrop)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
-                    .opacity(hasPrevious ? min(1, pullDown / 24) * topHintOpacity : 0)
+                    .modifier(PullFade(pulls: pulls, up: false) { hasPrevious ? min(1, $0 / 24) * topHintOpacity : 0 })
             }
         }
         .overlay(alignment: .top) {
             ZStack(alignment: .top) {
                 // Header pull style: the hint takes the header's place.
-                if viewing { header(insets: insets).opacity(oldOpacity * (pullStyle == .header ? 1 - headerReveal : 1)) }
+                if viewing {
+                    header(insets: insets)
+                        .modifier(PullFade(pulls: pulls, up: false) { oldOpacity * (pullStyle == .header ? 1 - headerReveal($0) : 1) })
+                }
                 if pullStyle == .header { headerHint(insets: insets) }
             }
         }
@@ -600,7 +613,8 @@ public struct PaperWorkspace<MenuRows: View>: View {
             }
         }
         .overlay(alignment: .bottomTrailing) {
-            let onPage = recordOnPage
+          TextReader(text: $text) { text in
+            let onPage = recordOnPage(text)
             // The blank page offers Record; it fades in with the placeholder.
             if onPage || (turning && !viewing && (controlsVisible || voiceOver)) {
                 // Show the controls in the same update as Stop, so a writer who
@@ -615,11 +629,12 @@ public struct PaperWorkspace<MenuRows: View>: View {
                     .disabled(working || !editable || turning)
                     .opacity(recordFades ? freshOpacity : 1)
             }
+          }
         }
     }
 
     /// Record shows on the page being written (and a recording keeps Stop).
-    private var recordOnPage: Bool {
+    private func recordOnPage(_ text: String) -> Bool {
         microphone.recording || (!viewing && (controlsVisible || voiceOver)
             && (attached || recordedPage == pageID || text.allSatisfy(\.isWhitespace)))
     }
@@ -690,8 +705,8 @@ public struct PaperWorkspace<MenuRows: View>: View {
     }
 
     /// How far the header hint has replaced the date (Header pull style).
-    private var headerReveal: CGFloat {
-        min(1, max(0, (pullDown - 52) / 20)) * topHintOpacity
+    private func headerReveal(_ down: CGFloat) -> CGFloat {
+        PullState.reveal(down) * topHintOpacity
     }
 
     /// Pulling down in the Header style: the hint sits where the date is,
@@ -711,14 +726,14 @@ public struct PaperWorkspace<MenuRows: View>: View {
         .frame(maxWidth: .infinity, minHeight: 68)
         .padding(.top, insets.top + 8)
         .padding(.leading, insets.leading).padding(.trailing, insets.trailing)
-        .opacity(headerReveal)
+        .modifier(PullFade(pulls: pulls, up: false) { headerReveal($0) })
         .allowsHitTesting(false).accessibilityHidden(true)
     }
 
     private func filePage() {
         guard editable, !working, !turning, !menuOpen, !syncOpen, !actionsOpen, drag == 0 else { return }
         filedPage = pageID
-        recordFades = !recordOnPage
+        recordFades = !recordOnPage(text)
         var still = Transaction()
         still.disablesAnimations = true
         withTransaction(still) { filing = true; freshOpacity = 0 }
@@ -744,7 +759,7 @@ public struct PaperWorkspace<MenuRows: View>: View {
                 withTransaction(still) {
                     filing = false
                     oldOpacity = 1; hintOpacity = 1; stripOpacity = 1
-                    pull = 0; pullLevel = 0
+                    pulls.up(0, level: 0)
                 }
                 // The caret appears in this update. The placeholder starts at
                 // its scheduled time, or in this same frame if the save ran late.
@@ -756,7 +771,7 @@ public struct PaperWorkspace<MenuRows: View>: View {
                 filedPage = nil
                 withAnimation(reduceMotion ? nil : .easeOut(duration: 0.22)) {
                     oldOpacity = 1; freshOpacity = 1; hintOpacity = 1; stripOpacity = 1
-                    filing = false; pull = 0; pullLevel = 0
+                    filing = false; pulls.up(0, level: 0)
                 }
             }
         }
@@ -774,7 +789,7 @@ public struct PaperWorkspace<MenuRows: View>: View {
     private func step(forward: Bool) {
         let open = forward ? (hasNext ? nextPage : nil) : (hasPrevious ? previousPage : nil)
         guard editable, !working, !turning, !menuOpen, !syncOpen, !actionsOpen, drag == 0, let open else {
-            pullDown = 0; readyDown = false; pull = 0; pullLevel = 0
+            pulls.reset()
             return
         }
         recordFades = true
@@ -793,8 +808,8 @@ public struct PaperWorkspace<MenuRows: View>: View {
             _ = await open()
             withTransaction(still) {
                 browsing = false; steppingForward = false
-                pullDown = 0; readyDown = false; topHintOpacity = 1
-                pull = 0; pullLevel = 0; hintOpacity = 1; stripOpacity = 1
+                pulls.reset(); topHintOpacity = 1
+                hintOpacity = 1; stripOpacity = 1
             }
             // Opened or not, whatever page is current fades back in.
             withAnimation(reduceMotion ? nil : .easeOut(duration: 0.22)) { oldOpacity = 1; freshOpacity = 1 }
@@ -889,24 +904,27 @@ public struct PaperWorkspace<MenuRows: View>: View {
             // Sync and Settings stay pinned to the bottom of the menu.
             VStack(alignment: .leading, spacing: 0) {
                 Divider()
-                if paired {
-                    Button { Task { await performSync() } } label: {
-                        menuLabel("Sync now", icon: "arrow.triangle.2.circlepath")
+                SyncReader(source: syncSource) { syncInfo in
+                    let paired = isPaired(syncInfo)
+                    if paired {
+                        Button { Task { await performSync() } } label: {
+                            menuLabel("Sync now", icon: "arrow.triangle.2.circlepath")
+                        }
                     }
+                    Button {
+                        scanOnOpen = !paired
+                        settings = true
+                    } label: {
+                        if paired { menuLabel("Sync settings", icon: "slider.horizontal.3") }
+                        else { menuLabel("Sync", icon: "arrow.triangle.2.circlepath") }
+                    }
+                    if let syncInfo, syncInfo.hasStatus {
+                        SyncStatusLines(info: syncInfo)
+                    } else if syncInfo == nil, let detail = status ?? desktop {
+                        Text(detail).font(.footnote).foregroundStyle(.secondary)
+                    }
+                    Divider().padding(.top, paired || syncInfo?.hasStatus == true || status != nil || desktop != nil ? 12 : 0)
                 }
-                Button {
-                    scanOnOpen = !paired
-                    settings = true
-                } label: {
-                    if paired { menuLabel("Sync settings", icon: "slider.horizontal.3") }
-                    else { menuLabel("Sync", icon: "arrow.triangle.2.circlepath") }
-                }
-                if let syncInfo, syncInfo.hasStatus {
-                    SyncStatusLines(info: syncInfo)
-                } else if syncInfo == nil, let detail = status ?? desktop {
-                    Text(detail).font(.footnote).foregroundStyle(.secondary)
-                }
-                Divider().padding(.top, paired || syncInfo?.hasStatus == true || status != nil || desktop != nil ? 12 : 0)
                 Button { preferences = true } label: { menuLabel("Settings", icon: "gearshape") }
             }
             .padding(.horizontal, 24)
@@ -958,7 +976,15 @@ public struct PaperWorkspace<MenuRows: View>: View {
     /// Swipe left from the paper. For now it holds sync; the menu keeps its
     /// own Sync rows too.
     private var syncPanel: some View {
-        VStack(alignment: .leading, spacing: 0) {
+        SyncReader(source: syncSource) { syncInfo in
+            syncPanel(syncInfo)
+        }
+    }
+
+    private func syncPanel(_ syncInfo: SyncInfo?) -> some View {
+        let paired = isPaired(syncInfo)
+        let desktopName = desktopName(for: syncInfo)
+        return VStack(alignment: .leading, spacing: 0) {
             HStack {
                 Text("Sync").font(.title2.weight(.semibold))
                 Spacer()
@@ -1042,14 +1068,14 @@ public struct PaperWorkspace<MenuRows: View>: View {
     }
 
     /// Paired with a desktop, as the owner reports it when it does.
-    private var paired: Bool { syncInfo?.paired ?? configured }
-    private var desktopName: String? { syncInfo == nil ? desktop : syncInfo?.desktop }
+    private func isPaired(_ info: SyncInfo?) -> Bool { info?.paired ?? configured }
+    private func desktopName(for info: SyncInfo?) -> String? { syncSource == nil ? desktop : info?.desktop }
 
     private func performSync() async {
         guard !working else { return }
         // With the owner's status the menu stays usable: Sync now only joins
         // or starts the same sync auto-sync runs, and its state shows below.
-        guard syncInfo == nil else {
+        guard syncSource == nil else {
             do { try await sync() } catch { failure = error.localizedDescription }
             return
         }
@@ -1255,5 +1281,98 @@ struct Slide: ViewModifier {
                 .shadow(color: .black.opacity(flat ? 0 : 0.1 * min(1, -offset / sheet.strip)), radius: 12)
                 .offset(x: sheet.strip + offset)
         }
+    }
+}
+
+/// How far the page is pulled past its last line (`up`) or first line, and
+/// the levels reached. Setters skip equal values: `@Observable` notifies on
+/// every assignment.
+@Observable @MainActor final class PullState {
+    private(set) var upDistance: CGFloat = 0
+    /// 1: ready to release; 2: far enough for a new note while browsing.
+    private(set) var level = 0
+    private(set) var downDistance: CGFloat = 0
+    private(set) var readyDown = false
+
+    func up(_ distance: CGFloat, level: Int) {
+        if upDistance != distance { upDistance = distance }
+        if self.level != level { self.level = level }
+    }
+
+    func down(_ distance: CGFloat, ready: Bool) {
+        if downDistance != distance { downDistance = distance }
+        if readyDown != ready { readyDown = ready }
+    }
+
+    func reset() {
+        up(0, level: 0)
+        down(0, ready: false)
+    }
+
+    /// The hints fade in between 52 and 72 pt of pull.
+    nonisolated static func reveal(_ distance: CGFloat) -> CGFloat { min(1, max(0, (distance - 52) / 20)) }
+}
+
+/// Opacity from the live pull distance; only this modifier re-renders per frame.
+struct PullFade: ViewModifier {
+    let pulls: PullState
+    let up: Bool
+    let opacity: (CGFloat) -> CGFloat
+
+    func body(content: Content) -> some View {
+        content.opacity(opacity(up ? pulls.upDistance : pulls.downDistance))
+    }
+}
+
+/// The pull gauge, reading the live distance itself.
+struct LivePullGauge: View {
+    let pulls: PullState
+    let up: Bool
+    let thresholds: [CGFloat]
+
+    var body: some View {
+        if up {
+            PullGauge(distance: pulls.upDistance, thresholds: thresholds, level: pulls.level)
+        } else {
+            PullGauge(distance: pulls.downDistance, thresholds: thresholds, level: pulls.readyDown ? 1 : 0, fromTop: true)
+        }
+    }
+}
+
+/// Reads the owner's sync state in its own body, so only what shows it
+/// re-renders while a sync reports its steps.
+struct SyncReader<Content: View>: View {
+    let source: (() -> SyncInfo?)?
+    @ViewBuilder let content: (SyncInfo?) -> Content
+    var body: some View { content(source?()) }
+}
+
+/// Reads the note's text in its own body: typing re-renders what depends on
+/// it (the placeholder, Record) instead of the whole workspace.
+struct TextReader<Content: View>: View {
+    @Binding var text: String
+    @ViewBuilder let content: (String) -> Content
+    var body: some View { content(text) }
+}
+
+@MainActor final class ThemeCache {
+    struct Key: Equatable {
+        var preset: ThemePreset
+        var background: String
+        var text: String
+        var font: NoteFont
+        var size: Double
+        var dynamicType: DynamicTypeSize
+    }
+    private var key: Key?
+    private var value: PaperTheme?
+
+    func theme(_ next: Key) -> PaperTheme {
+        if let value, key == next { return value }
+        let built = PaperTheme(preset: next.preset, background: next.background, text: next.text,
+                               font: next.font, size: next.size)
+        key = next
+        value = built
+        return built
     }
 }

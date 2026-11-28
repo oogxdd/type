@@ -96,8 +96,11 @@ struct NoteTextEditor: UIViewRepresentable {
             replaceText(in: view)
             view.selectedRange = NSRange(location: 0, length: 0)
             view.setContentOffset(.zero, animated: false)
-        } else if view.markedTextRange == nil && view.text != text {
-            replaceText(in: view)
+        } else if view.markedTextRange == nil && text != context.coordinator.shown {
+            // `shown` is the string this view last reported or was given:
+            // usually the same storage as `text`, so the check is O(1),
+            // unlike reading `view.text` back from the text storage.
+            if view.text != text { replaceText(in: view) } else { context.coordinator.shown = text }
         }
         // Filing and the save after it are briefly non-editable. Keep the
         // keyboard up (edits are still refused by shouldChangeTextIn).
@@ -116,6 +119,7 @@ struct NoteTextEditor: UIViewRepresentable {
         let attributes = view.typingAttributes
         view.attributedText = NSAttributedString(string: text, attributes: attributes)
         view.typingAttributes = attributes
+        (view.delegate as? Coordinator)?.shown = text
     }
 
     final class Coordinator: NSObject, UITextViewDelegate, UIGestureRecognizerDelegate {
@@ -129,7 +133,13 @@ struct NoteTextEditor: UIViewRepresentable {
         /// The end whose rubber-band is being countered: true bottom, false top.
         var holding: Bool?
         init(_ editor: NoteTextEditor) { self.editor = editor }
-        func textViewDidChange(_ view: UITextView) { editor.text = view.text }
+        /// The text as the view holds it, for `updateUIView`'s cheap check.
+        var shown = ""
+        func textViewDidChange(_ view: UITextView) {
+            let value = view.text ?? ""
+            shown = value
+            editor.text = value
+        }
         var reportedOffset: CGFloat = 0
         /// The tap that places the caret must not bring the controls back.
         var focusedAt: TimeInterval = 0

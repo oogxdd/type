@@ -4,7 +4,16 @@ import Observation
 @MainActor @Observable public final class NotesModel {
     public private(set) var tree: Folder?
     public private(set) var summaries: [String: NoteSummary] = [:]
-    public private(set) var draft: Draft?
+    public private(set) var draft: Draft? {
+        didSet {
+            if openPath != draft?.path { openPath = draft?.path }
+            if openFolder != draft?.folder { openFolder = draft?.folder }
+        }
+    }
+    /// The open note's path and folder: they change when the note does, not
+    /// on every keystroke, so views that only need them stay put while typing.
+    public private(set) var openPath: String?
+    public private(set) var openFolder: String?
     public private(set) var isBusy = false
     public private(set) var isSaving = false
     public private(set) var error: String?

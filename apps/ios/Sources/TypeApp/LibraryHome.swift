@@ -54,7 +54,7 @@ struct LibraryHome: View {
                        viewing: browsed, date: noteDate,
                        notes: streamNotes, openNote: openListed,
                        folders: folderLibrary, libraryRevision: model.revision,
-                       syncInfo: sync.info) {
+                       syncInfo: { sync.info }) {
             if let error = model.error {
                 Text(error).font(.footnote).foregroundStyle(.red)
                 if let draft = model.draft {
@@ -135,8 +135,9 @@ struct LibraryHome: View {
     }
 
     /// The open note's creation time: core's `created_ms`, else its name.
+    /// Reads `openPath`, not `draft`: this body must not depend on the text.
     private var noteDate: Date? {
-        guard let path = model.draft?.path else { return nil }
+        guard let path = model.openPath else { return nil }
         return model.summaries[path]?.meta?.created_ms.map { Date(timeIntervalSince1970: Double($0) / 1000) }
             ?? Self.date(of: path)
     }
@@ -209,9 +210,10 @@ struct LibraryHome: View {
     /// newest first), the next one before it. A page that is not listed yet
     /// (new) goes back to the top of the list and has no next note.
     private func neighbor(forward: Bool) -> NoteEntry? {
-        guard let draft = model.draft, let notes = model.tree?.find(draft.folder)?.notes else { return nil }
-        guard let path = draft.path, let index = notes.firstIndex(where: { $0.path == path }) else {
-            return forward ? nil : notes.first { $0.path != draft.path }
+        guard let folder = model.openFolder, let notes = model.tree?.find(folder)?.notes else { return nil }
+        let open = model.openPath
+        guard let path = open, let index = notes.firstIndex(where: { $0.path == path }) else {
+            return forward ? nil : notes.first { $0.path != open }
         }
         let target = forward ? index - 1 : index + 1
         return notes.indices.contains(target) ? notes[target] : nil
