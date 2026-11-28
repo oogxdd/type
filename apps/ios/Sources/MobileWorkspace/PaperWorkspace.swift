@@ -45,6 +45,8 @@ public struct PaperWorkspace<MenuRows: View>: View {
     /// Folder pages pushed from the menu, and the tree's open folders; both
     /// survive closing the menu.
     @State private var folderPath: [FolderRoute] = []
+    @State private var folderBackDrag: CGFloat = 0
+    @State private var draggingFolder = false
     @State private var expandedFolders: Set<String> = ["Projects"]
     @State private var swipeGate = SwipeGate()
     let rows: MenuRows
@@ -203,7 +205,7 @@ public struct PaperWorkspace<MenuRows: View>: View {
     /// Settings slides in from the right over the menu, like React Native's
     /// native stack, and swipes back to it.
     public var body: some View {
-        NavigationStack(path: $folderPath) {
+        NavigationStack {
             workspace
                 .navigationTitle("Menu")
                 .toolbar(.hidden, for: .navigationBar)
@@ -217,13 +219,7 @@ public struct PaperWorkspace<MenuRows: View>: View {
                         if syncInfo == nil { status = "Desktop paired" }
                     }
                 }
-                .navigationDestination(for: FolderRoute.self) { route in
-                    if let folder = shownFolders.find(route.path) {
-                        FolderPage(folder: folder, filter: $filter, expanded: $expandedFolders,
-                                   background: theme.background, push: { folderPath.append($0) }, open: openFromFolder)
-                            .tint(.primary)
-                    }
-                }
+
         }
     }
 
@@ -241,7 +237,7 @@ public struct PaperWorkspace<MenuRows: View>: View {
                 let sheet = SheetGeometry(drag: sheetDrag, width: width, strip: strip, base: base, showing: showing)
                 let panelOpen = menuOpen || syncOpen || actionsOpen
                 ZStack(alignment: .leading) {
-                    menu(insets: safe.safeAreaInsets)
+                    folderBrowser(insets: safe.safeAreaInsets, width: width)
                         .frame(width: width)
                         .opacity(showing == .menu ? 1 : 0)
                         // A swipe in progress lets go of the row it started on.
@@ -315,12 +311,13 @@ public struct PaperWorkspace<MenuRows: View>: View {
                 .clipped()
                 .contentShape(Rectangle())
                 // A sheet still settling can be caught and thrown either way.
-                .gesture(MenuPan(right: !menuOpen || sheetDrag.settling,
+                .gesture(MenuPan(right: !menuOpen || !folderPath.isEmpty || sheetDrag.settling,
                                  left: (!syncOpen && !actionsOpen) || sheetDrag.settling,
                                  enabled: editable && !working && !turning,
-                                 excluded: menuOpen ? [tabsFrame] : [], moved: { dx, direction in
+                                 excluded: menuOpen && folderPath.isEmpty ? [tabsFrame] : [], moved: { dx, direction in
                     if !swipeGate.swiping {
                         swipeGate.swiping = true
+                        draggingFolder = menuOpen && !folderPath.isEmpty && direction > 0 && !sheetDrag.settling
                         // From the paper at rest, the first direction picks the
                         // panel; a caught sheet keeps the one it shows.
                         if !panelOpen && sheetDrag.dx == 0 { side = direction > 0 ? .menu : viewing ? .actions : .sync }
@@ -328,10 +325,21 @@ public struct PaperWorkspace<MenuRows: View>: View {
                         // As in React Native: the keyboard goes as the swipe starts.
                         UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
                     }
-                    sheetDrag.follow(dx)
+                    if draggingFolder { folderBackDrag = min(width, max(0, dx)) }
+                    else { sheetDrag.follow(dx) }
                 }) { _, speed, ended in
                     swipeGate.swiping = false
                     swipeGate.endedAt = CACurrentMediaTime()
+                    if draggingFolder {
+                        draggingFolder = false
+                        withAnimation(motion) {
+                            if ended && (speed > 500 || (speed >= -500 && folderBackDrag >= width * 0.3)) {
+                                popFolder()
+                            }
+                            folderBackDrag = 0
+                        }
+                        return
+                    }
                     // From where the sheet stands, which includes where it was caught.
                     let dx = sheetDrag.dx
                     moveSheet {
@@ -804,6 +812,40 @@ public struct PaperWorkspace<MenuRows: View>: View {
         }.buttonStyle(.plain).accessibilityLabel(label)
     }
 
+    private func pushFolder(_ route: FolderRoute) {
+        withAnimation(motion) { folderPath.append(route) }
+    }
+
+    private func popFolder() {
+        guard !folderPath.isEmpty else { return }
+        folderPath.removeLast()
+    }
+
+    private func folderBrowser(insets: EdgeInsets, width: CGFloat) -> some View {
+        ZStack {
+            menu(insets: insets)
+                .accessibilityHidden(!folderPath.isEmpty)
+                .allowsHitTesting(folderPath.isEmpty)
+            ForEach(folderPath, id: \.self) { route in
+                if let folder = shownFolders.find(route.path) {
+                    let top = route == folderPath.last
+                    FolderPage(folder: folder, filter: $filter, expanded: $expandedFolders,
+                               push: pushFolder, open: openFromFolder, back: {
+                                   withAnimation(motion) { popFolder() }
+                               })
+                        .padding(insets)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .background(theme.background)
+                        .offset(x: top ? folderBackDrag : 0)
+                        .transition(.offset(x: width))
+                        .zIndex(Double(folderPath.firstIndex(of: route) ?? 0) + 1)
+                        .allowsHitTesting(top && editable)
+                        .accessibilityHidden(!top)
+                }
+            }
+        }
+    }
+
     /// The header and the bottom rows (Sync and Settings) stay put; the list
     /// between them scrolls edge to edge, so its indicator sits at the
     /// screen's right edge rather than inside the menu's margin.
@@ -837,7 +879,7 @@ public struct PaperWorkspace<MenuRows: View>: View {
                     case .folders:
                         FolderTree(root: shownFolders.root, archive: shownFolders.archive,
                                    filter: filter, expanded: $expandedFolders,
-                                   push: { folderPath.append($0) }, open: openFromFolder)
+                                   push: pushFolder, open: openFromFolder)
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -975,23 +1017,20 @@ public struct PaperWorkspace<MenuRows: View>: View {
     private func relist() {
         menuNotes = notes()
         menuFolders = folders?()
+        if let missing = folderPath.firstIndex(where: { shownFolders.find($0.path) == nil }) {
+            folderPath.removeSubrange(missing...)
+        }
     }
 
-    /// From the Folders tab or a folder page. The menu is gone at once and
-    /// the folder pages slide away over the opened note. Sample notes have
-    /// nothing to open; a tap only answers.
     private func openFromFolder(_ note: NoteListItem) {
         guard folders != nil else {
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
             return
         }
-        guard folderPath.isEmpty else {
-            withTransaction(Transaction(animation: nil)) { menuOpen = false }
-            folderPath = []
-            if !note.current { Task { _ = await openNote(note.id) } }
-            return
+        if note.current { setMenu(false); return }
+        Task {
+            if await openNote(note.id) { setMenu(false) }
         }
-        openFromMenu(note)
     }
 
     private func menuLabel(_ title: String, icon: String) -> some View {

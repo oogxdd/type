@@ -208,11 +208,30 @@ struct FolderPage: View {
     let folder: LibraryFolder
     @Binding var filter: NoteFilter
     @Binding var expanded: Set<String>
-    let background: Color
     let push: (FolderRoute) -> Void
     let open: (NoteListItem) -> Void
 
+    let back: () -> Void
+
     var body: some View {
+        VStack(spacing: 0) {
+            HStack {
+                Button(action: back) {
+                    Image(systemName: "chevron.left")
+                        .frame(width: 44, height: 44)
+                }
+                .accessibilityLabel("Back")
+                Text(folder.name).font(.headline).lineLimit(1)
+                Spacer()
+                FilterMenu(filter: $filter, capsule: false)
+            }
+            .padding(.horizontal, 16)
+            entries
+        }
+        .tint(.primary)
+    }
+
+    private var entries: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
                 if folder.folders.isEmpty && !folder.notes.contains(where: filter.matches) {
@@ -226,12 +245,6 @@ struct FolderPage: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 24)
             .padding(.bottom, 8)
-        }
-        .background(background.ignoresSafeArea())
-        .navigationTitle(folder.name)
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            ToolbarItem(placement: .topBarTrailing) { FilterMenu(filter: $filter, capsule: false) }
         }
     }
 }
