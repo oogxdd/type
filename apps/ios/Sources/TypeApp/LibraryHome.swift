@@ -43,7 +43,7 @@ struct LibraryHome: View {
                            catch { message = error.localizedDescription; return false }
                        },
                        mic: microphoneTapped,
-                       sync: { try await sync.auto.syncNow() },
+                       sync: { try await sync.syncNow() },
                        pair: pairDesktop,
                        previousPage: { await browse(forward: false) },
                        hasPrevious: loaded && neighbor(forward: false) != nil,

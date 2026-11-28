@@ -7,7 +7,8 @@ import TypeDomain
 /// Syncs the working folder with the paired desktop: notes through Rust's
 /// Git cycle over the Iroh tunnel, then recordings as a separate best-effort
 /// transfer. The pairing lives in the working folder's settings (as in
-/// React Native); `AutoSync` decides when to run.
+/// React Native); `AutoSync` decides when to run. While it runs, its steps
+/// (`SyncProgress`) show in the menu and on the Sync panel.
 @MainActor @Observable final class LibrarySync {
     struct Pairing: Equatable {
         let remote: String
@@ -22,14 +23,25 @@ import TypeDomain
     let auto = AutoSync()
     private(set) var pairing: Pairing?
     private(set) var desktop: String?
-    private(set) var progress: String?
+    /// The running sync's step as shown (each held a moment).
+    private(set) var activity: SyncActivity?
+    /// Notes the last cycle brought or removed.
+    private(set) var updatedNotes = 0
+    /// How the tunnel reached the desktop last: "direct" or "via relay".
+    private(set) var route: String?
     private(set) var recordings: Recordings?
     /// Runs before each cycle: a stopped take is filed first.
     @ObservationIgnored var beforeCycle: (@MainActor () async throws -> Void)?
+    /// Woken in the background: notes only; recordings wait for the app.
+    @ObservationIgnored var skipsRecordings = false
 
     @ObservationIgnored private let model: NotesModel
     @ObservationIgnored let connection: DesktopConnection
-    @ObservationIgnored private var archiving = false
+    @ObservationIgnored private var steps: SyncProgress?
+    @ObservationIgnored private var cycleRunning = false
+    @ObservationIgnored private var watcher: Task<Void, Never>?
+    @ObservationIgnored private var archive: Task<Void, Never>?
+    @ObservationIgnored private var continued: ContinuedSync?
     private static let desktopKey = "pairedDesktopName"
 
     init(model: NotesModel, root: URL) {
@@ -39,6 +51,11 @@ import TypeDomain
         auto.enabled = { [weak self] in self?.pairing != nil }
         auto.perform = { [weak self] in try await self?.cycle() }
         auto.explain = { [weak self] error in await self?.explain(error) ?? Self.message(error) }
+        // Synced with nothing owed: no background wake is needed any more.
+        auto.onFinish = { [weak self] in
+            guard let self, !auto.isOwed else { return }
+            SyncWake.cancel()
+        }
         model.onSave = { [weak self] in self?.auto.schedule(.edit) }
     }
 
@@ -55,15 +72,23 @@ import TypeDomain
 
     /// What the menu and the Sync panel show.
     var info: SyncInfo {
-        SyncInfo(paired: pairing != nil, desktop: desktop, state: auto.state?.label, progress: progress,
-                 lastSynced: auto.lastSynced, problem: auto.state == .waiting ? auto.problem : nil,
-                 hint: auto.state == .waiting ? auto.hint : nil, recordings: recordingsLine)
+        let steps = activity.map { activity in
+            SyncInfo.Steps(titles: activity.stages.map(\.label),
+                           current: activity.stages.firstIndex(of: activity.current) ?? 0,
+                           fraction: activity.fraction)
+        }
+        return SyncInfo(paired: pairing != nil, desktop: desktop, route: route, state: auto.state?.label,
+                        steps: steps, updated: updatedNotes, lastSynced: auto.lastSynced,
+                        problem: auto.state == .waiting ? auto.problem : nil,
+                        hint: auto.state == .waiting ? auto.hint : nil,
+                        // While the steps show, their Recordings step says it.
+                        recordings: steps != nil && recordings == .transferring ? nil : recordingsLine)
     }
 
     private var recordingsLine: String? {
         switch recordings {
         case nil: nil
-        case .transferring: "Recordings: transferring — keep Type open"
+        case .transferring: "Recordings: transferring"
         case .transferred(let count): count == 1 ? "1 recording transferred" : "\(count) recordings transferred"
         case .notFinished: "Recordings not finished — they retry on the next sync"
         case .notPaired: "Recordings stay on this phone: the desktop has not allowed audio transfer"
@@ -80,43 +105,106 @@ import TypeDomain
         auto.schedule(.now)
     }
 
+    /// The Sync button: the same sync auto-sync runs (joined if running).
+    /// On iOS 26 it keeps going after the user leaves, recordings included,
+    /// as a continued-processing task with progress (`ContinuedSync`).
+    func syncNow() async throws {
+        if continued == nil { continued = ContinuedSync.start(desktop: desktop) }
+        let mine = continued
+        do {
+            try await auto.syncNow()
+        } catch {
+            endContinued(mine, success: false)
+            throw error
+        }
+        guard let pass = archive else { return endContinued(mine, success: true) }
+        Task {
+            await pass.value
+            endContinued(mine, success: true)
+        }
+    }
+
+    private func endContinued(_ task: ContinuedSync?, success: Bool) {
+        guard let task, task === continued else { return }
+        task.finish(success: success)
+        continued = nil
+    }
+
     /// One cycle: file a stopped take, save the open note, fetch/merge/push,
     /// apply what changed. Recordings follow on their own.
     private func cycle() async throws {
         guard let pairing else { throw CaptureFailure.message("Pair with the desktop first.") }
         try await beforeCycle?()
-        let tunnel = try await connection.start(ticket: pairing.ticket, remote: pairing.remote)
-        // Recordings travel over Iroh, never in Git.
-        try await setMobileAudioGitExclusion(enabled: true)
-        let poll = Task { [weak self] in
-            while !Task.isCancelled {
-                let next = Self.readProgress()
-                if self?.progress != next { self?.progress = next }
-                try? await Task.sleep(for: .milliseconds(250))
+        let audio = !skipsRecordings
+        steps = SyncProgress(at: .now, recordings: audio)
+        cycleRunning = true
+        watch()
+        defer { cycleRunning = false }
+        do {
+            let tunnel = try await connection.start(ticket: pairing.ticket, remote: pairing.remote)
+            // Recordings travel over Iroh, never in Git.
+            try await setMobileAudioGitExclusion(enabled: true)
+            var pushError: String?
+            try await model.syncing {
+                auto.cycleBegins()
+                let json = try await gitSyncCycle(argsJson: Self.gitArgs(tunnel.local_remote_url, pairing.branch))
+                let changes = try JSONDecoder().decode(SyncChanges.self, from: Data(json.utf8))
+                pushError = changes.push_error
+                updatedNotes = changes.notePaths.count
+                return changes
             }
+            // The pull already landed and is applied; sending is what failed.
+            if let pushError { throw CaptureFailure.message(pushError) }
+            cycleRunning = false
+            steps?.notesSynced(at: .now)
+            await readRoute()
+            if audio { archiveAudio(paired: tunnel.paired, pairError: tunnel.pair_error) }
+        } catch {
+            // "Waiting for computer" says why; no steps linger.
+            steps = nil
+            activity = nil
+            route = nil
+            throw error
         }
-        defer { poll.cancel(); progress = nil }
-        var pushError: String?
-        try await model.syncing {
-            auto.cycleBegins()
-            let json = try await gitSyncCycle(argsJson: Self.gitArgs(tunnel.local_remote_url, pairing.branch))
-            let changes = try JSONDecoder().decode(SyncChanges.self, from: Data(json.utf8))
-            pushError = changes.push_error
-            return changes
-        }
-        // The pull already landed and is applied; sending is what failed.
-        if let pushError { throw CaptureFailure.message(pushError) }
-        archiveAudio(paired: tunnel.paired, pairError: tunnel.pair_error)
     }
 
-    /// Recordings after the notes, one pass at a time. Trouble here never
-    /// fails the note sync: what did not go stays and retries next time.
+    /// Keeps `activity` current while the steps show: core's transfer
+    /// progress is read about every 250 ms during the Git cycle, and held
+    /// steps give way on time.
+    private func watch() {
+        guard watcher == nil else { return }
+        watcher = Task {
+            var tick = 0
+            while !Task.isCancelled {
+                if cycleRunning, tick % 2 == 0, let transfer = Self.readTransfer() {
+                    steps?.observe(transfer, at: .now)
+                }
+                let next = steps?.activity(at: .now)
+                if activity != next { activity = next }
+                continued?.show(steps?.latest)
+                guard next != nil else { break }
+                tick += 1
+                try? await Task.sleep(for: .milliseconds(125))
+            }
+            steps = nil
+            watcher = nil
+        }
+    }
+
+    /// Recordings after the notes, one pass at a time, with the extra time
+    /// iOS gives if Type leaves meanwhile. Trouble here never fails the note
+    /// sync: what did not go stays and retries next time.
     private func archiveAudio(paired: Bool, pairError: String?) {
-        guard !archiving else { return }
-        archiving = true
+        steps?.recordingsBegan(at: .now)
+        guard archive == nil else { return }
         if recordings != .transferring, paired { recordings = .transferring }
-        Task {
-            defer { archiving = false }
+        let time = BackgroundTime("Send recordings")
+        archive = Task {
+            defer {
+                time.end()
+                archive = nil
+                steps?.recordingsEnded(at: .now)
+            }
             struct Archive: Decodable { let uploaded: Int; let skipped: Int; let failed: Int; let error: String? }
             do {
                 let result = try JSONDecoder().decode(Archive.self, from: Data(try await archiveMobileAudioWithIroh().utf8))
@@ -135,16 +223,43 @@ import TypeDomain
         Task { _ = try? await pruneMobileAudioCache() }
     }
 
+    /// Whether encryption has locked the notes (no background sync then).
+    /// An unreadable state counts as locked.
+    func isLocked() async -> Bool {
+        struct Security: Decodable { let locked: Bool }
+        guard let json = try? await getSecurityState(),
+              let state = try? JSONDecoder().decode(Security.self, from: Data(json.utf8)) else { return true }
+        return state.locked
+    }
+
     /// A failed sync in words: the tunnel's own error when the connection is
     /// what broke, rather than Git's text about a loopback port.
     private func explain(_ error: Error) async -> String {
         let message = Self.message(error)
-        guard let pairing else { return message }
-        struct Status: Decodable { let last_error: String? }
-        guard let json = try? await irohClientStatus(remoteUrl: pairing.remote),
-              let status = try? JSONDecoder().decode(Status?.self, from: Data(json.utf8)),
-              let transport = status.last_error, !transport.isEmpty else { return message }
+        guard let transport = await tunnelStatus()?.last_error, !transport.isEmpty else { return message }
         return transport
+    }
+
+    /// The path the last connection took (core re-reads it as hole punching
+    /// settles); unknown says nothing.
+    private func readRoute() async {
+        let next: String? = switch await tunnelStatus()?.connection {
+        case "direct": "direct"
+        case "relay": "via relay"
+        default: nil
+        }
+        if route != next { route = next }
+    }
+
+    private struct TunnelStatus: Decodable {
+        let connection: String?
+        let last_error: String?
+    }
+
+    /// Core's `IrohClientStatus`; nil before the tunnel started this session.
+    private func tunnelStatus() async -> TunnelStatus? {
+        guard let pairing, let json = try? await irohClientStatus(remoteUrl: pairing.remote) else { return nil }
+        return (try? JSONDecoder().decode(TunnelStatus?.self, from: Data(json.utf8))) ?? nil
     }
 
     private func setDesktop(_ name: String) {
@@ -184,17 +299,9 @@ import TypeDomain
         return error.localizedDescription
     }
 
-    nonisolated private static func readProgress() -> String? {
-        struct Progress: Decodable { let phase: String; let objects_done: Int; let objects_total: Int }
-        guard let json = try? getGitSyncProgress(),
-              let progress = try? JSONDecoder().decode(Progress.self, from: Data(json.utf8)) else { return nil }
-        let count = progress.objects_total > 0 ? " \(progress.objects_done) of \(progress.objects_total)" : ""
-        switch progress.phase {
-        case "receiving": return "Receiving\(count)"
-        case "indexing": return "Indexing\(count)"
-        case "pushing": return "Sending\(count)"
-        default: return nil
-        }
+    nonisolated private static func readTransfer() -> TransferProgress? {
+        guard let json = try? getGitSyncProgress() else { return nil }
+        return try? JSONDecoder().decode(TransferProgress.self, from: Data(json.utf8))
     }
 
     nonisolated private static func activeSettings() async throws -> (id: String, settings: [String: Any]) {

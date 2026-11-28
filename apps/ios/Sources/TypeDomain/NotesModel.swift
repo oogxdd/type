@@ -128,7 +128,10 @@ import Observation
 
     /// The library after a sync: patch the tree and re-read only the changed
     /// notes' summaries; a reset (or no tree yet) reads everything again.
+    /// Not started yet (launched in the background to sync): `start` reads
+    /// everything when the window opens.
     public func apply(_ changes: SyncChanges) async {
+        guard started else { return }
         guard tree != nil, !changes.reset_required else { await refresh(); return }
         guard !changes.isEmpty else { return }
         let existing = Set(changes.entries.map(\.path))

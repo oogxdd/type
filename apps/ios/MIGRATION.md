@@ -1,5 +1,41 @@
 # Native iOS migration journal
 
+## 2026-11-28 — readable sync steps, background refresh, Sync now continues
+
+Sync shows steps instead of Git object counts: Connecting → Getting
+changes → Sending changes → Recordings, then *Synced · just now · N notes
+updated* (`SyncProgress` in TypeDomain, no core change). Core marks a fetch
+`receiving` before the tunnel and SSH are up, so a fetch counts as
+Connecting until objects, bytes or the desktop's progress text arrive. Each
+step is held 0.4 s; steps passed too fast still show briefly as done. The
+menu has a thin bar and the step; the Sync panel lists the steps and says
+*direct* / *via relay* from `irohClientStatus.connection` (hidden when
+unknown).
+
+Background: `BGAppRefreshTask` (`<bundle>.sync`, `fetch` mode) is asked for
+on leaving while a sync is owed and cancelled after a successful one. Its
+handler is registered in an app delegate rather than with SwiftUI's
+`.backgroundTask`, which on iOS 18.4 registered too late and crashed some
+launches (fixed in 18.5, per Apple's forum). The wake joins a running sync,
+skips recordings, arms no timers, skips a locked library and asks again
+while still owed; the window and the wake share one `Library`. An unstarted
+`NotesModel` (wake without a window) no longer reads the library after a
+cycle. Each recordings pass holds a `beginBackgroundTask`; on iOS 26 Sync
+now also submits a `BGContinuedProcessingTask` (`<bundle>.sync-now.*`, one
+identifier per request, `.fail` strategy, `processing` mode) whose progress
+follows the steps. The recordings step is indeterminate: core reports audio
+only at the end.
+
+Verified: `swift test` (43 tests: steps and holds, connecting until the
+desktop answers, monotonic bars, recordings, owed state, cold and warm
+wakes, no timers while suspended); Type builds for the simulator, the
+built Info.plist has the expanded identifiers and `fetch`/`processing`.
+Not run: TypeCapture and device builds (disk space), `scripts/test-core.sh`,
+the app on a simulator or device. Not verified: the look of the steps, a
+real wake (needs a device and the debugger command in the README), the iOS
+26 continued task and its system UI, and whether iOS stops it for showing
+no progress during long recordings.
+
 ## 2026-11-28 — deployment target lowered to iOS 18
 
 Taken from `feat/ios-15` (`9b377bf`, 2026-11-21) so the app installs on an

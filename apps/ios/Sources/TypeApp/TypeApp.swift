@@ -3,6 +3,7 @@ import TypeDomain
 import TypeCoreAdapter
 
 @main struct TypeApp: App {
+    @UIApplicationDelegateAdaptor(TypeAppDelegate.self) private var appDelegate
     @Environment(\.scenePhase) private var scenePhase
     @State private var invitation: URL?
     @State private var model: NotesModel?
@@ -15,7 +16,7 @@ import TypeCoreAdapter
         WindowGroup {
             Group {
                 if let model, let sync {
-                    LibraryHome(model: model, sync: sync, root: Self.root, invitation: $invitation)
+                    LibraryHome(model: model, sync: sync, root: Library.root, invitation: $invitation)
                 } else if let startupError {
                     ContentUnavailableView("Could not open Type", systemImage: "exclamationmark.triangle",
                                            description: Text(startupError))
@@ -29,8 +30,9 @@ import TypeCoreAdapter
                 guard let model else { return }
                 switch phase {
                 case .active:
-                    // Back from the background: sync now (and arm timers again).
-                    if wasInBackground { sync?.auto.resume() }
+                    // Back from the background (or opened after a background
+                    // wake launched Type): sync now and arm timers again.
+                    if wasInBackground || sync?.auto.isSuspended == true { sync?.auto.resume() }
                     wasInBackground = false
                 case .background:
                     wasInBackground = true
@@ -42,19 +44,39 @@ import TypeCoreAdapter
         }
     }
 
-    private static let root = URL.applicationSupportDirectory.appendingPathComponent("TypeSwift")
-
     @MainActor private func boot() {
         do {
-            let files = FileManager.default
-            let appData = Self.root
-            let documents = try files.url(for: .documentDirectory, in: .userDomainMask,
-                                          appropriateFor: nil, create: true)
-            let repository = try RustNotesRepository(appData: appData, documents: documents)
-            let notes = NotesModel(repository: repository,
-                                   recovery: FileDraftRecovery(url: appData.appendingPathComponent("draft.json")))
-            sync = LibrarySync(model: notes, root: appData)
-            model = notes
+            let library = try Library.open()
+            sync = library.sync
+            model = library.model
         } catch { startupError = error.localizedDescription }
+    }
+}
+
+/// The one library of this process, shared by the window and a background
+/// wake (which can launch Type without one).
+@MainActor enum Library {
+    static let root = URL.applicationSupportDirectory.appendingPathComponent("TypeSwift")
+    private static var opened: (model: NotesModel, sync: LibrarySync)?
+
+    static func open() throws -> (model: NotesModel, sync: LibrarySync) {
+        if let opened { return opened }
+        let documents = try FileManager.default.url(for: .documentDirectory, in: .userDomainMask,
+                                                    appropriateFor: nil, create: true)
+        let repository = try RustNotesRepository(appData: root, documents: documents)
+        let notes = NotesModel(repository: repository,
+                               recovery: FileDraftRecovery(url: root.appendingPathComponent("draft.json")))
+        let library = (model: notes, sync: LibrarySync(model: notes, root: root))
+        opened = library
+        return library
+    }
+}
+
+final class TypeAppDelegate: NSObject, UIApplicationDelegate {
+    func application(_ application: UIApplication,
+                     didFinishLaunchingWithOptions options: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
+        // BackgroundTasks wants its handlers before launch ends.
+        SyncWake.register()
+        return true
     }
 }

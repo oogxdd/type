@@ -80,9 +80,36 @@ recordings follow over Iroh as a separate best-effort pass, then week-old
 recordings the desktop has confirmed are pruned from the phone.
 
 The status sits under the Sync rows of the menu and on the Sync panel:
-*Saved on phone*, *Syncing…* (with Git transfer progress), *Waiting for
-computer* (with the reason and what to do), *Synced* with the time, and a
-recordings line. Auto-sync never raises an alert; **Sync now** does.
+*Saved on phone*, the sync's steps while it runs, *Waiting for computer*
+(with the reason and what to do), *Synced · just now · 3 notes updated*
+(the count is the notes the cycle brought or removed, omitted when none),
+and a recordings line. The steps are **Connecting → Getting changes →
+Sending changes → Recordings** (`SyncProgress` in TypeDomain, derived from
+core's transfer phases; a fetch counts as connecting until the desktop
+answers). The menu shows a thin bar and the current step; the panel lists
+the steps (done ✓, current with its bar, to come). Bars fill from Git's
+object counts when known and slide otherwise; each step stays up at least
+0.4 s so a quick sync does not flash. The panel also says how the last sync
+reached the desktop (*direct* or *via relay*, from `irohClientStatus`).
+Auto-sync never raises an alert; **Sync now** does (never for recordings).
+
+Background time:
+- Each recordings pass holds the ~30 s iOS grants after leaving.
+- On iOS 26, **Sync now** also submits a continued-processing task
+  (`<bundle>.sync-now.<id>`): iOS shows it with the step as progress and
+  keeps it running after Type leaves, recordings included; the user can stop
+  it there. Earlier iOS has only the ~30 s; unfinished recordings stay on
+  the phone and go with the next sync.
+- Leaving with a sync still owed (or failed) after the pre-suspend attempt
+  asks iOS for a background refresh (`<bundle>.sync`, not before 15 min). The
+  wake syncs notes only (it joins a running sync), skips recordings, arms no
+  timers, does nothing while the notes are locked, and asks again if still
+  owed. A successful sync with nothing owed cancels the request. iOS picks
+  the time (often hours) and never wakes a force-quit app. To trigger it on
+  a device, pause in the debugger after leaving Type and run
+  `e -l objc -- (void)[[BGTaskScheduler sharedScheduler] _simulateLaunchForTaskWithIdentifier:@"com.digital.type.swift.dev.sync"]`
+  (`_simulateExpirationForTaskWithIdentifier:` tests running out of time).
+  The simulator refuses background refresh requests.
 
 While a cycle runs, the open note keeps taking text but its saves wait. After
 the cycle, the list is patched from the changed paths (only changed summaries
@@ -203,7 +230,8 @@ apps/ios/scripts/test-core.sh
 Swift tests cover edits during an in-flight create, conflicts, empty-note
 lifecycle, missing reads and restored drafts, and sync: schedule policy, retry
 backoff, auto-sync states, joining a running sync, the pre-suspend sync, the
-tree patch, and the open note during a cycle. The integration executable tests
+tree patch, the open note during a cycle, the sync steps and their holds,
+and background wakes (what is owed, cold and warm wakes, no timers). The integration executable tests
 real Rust persistence, Unicode, summaries, unknown frontmatter, stale baselines,
 checked deletion and missing reads, and runs a real `gitSyncCycle` against a
 local bare repository, checking that the decoded changes patch the tree into
