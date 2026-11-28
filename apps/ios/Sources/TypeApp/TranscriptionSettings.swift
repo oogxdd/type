@@ -11,7 +11,7 @@ struct TranscriptionSettingsSection: View {
             NavigationLink {
                 TranscriptionSettingsView(transcription: transcription)
             } label: {
-                SettingsRow("Transcription", icon: "waveform", tint: .orange, value: summary)
+                SettingsRow("Transcription", icon: "text.bubble", tint: .orange, value: summary)
             }
         } footer: {
             if transcription.setup.needsKey { Text("Add an AssemblyAI key: recordings wait until then.") }
