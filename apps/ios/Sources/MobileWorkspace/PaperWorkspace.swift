@@ -148,27 +148,48 @@ public struct PaperWorkspace<MenuRows: View>: View {
     }
 
     private func setMenu(_ open: Bool) {
-        if open {
-            side = .menu
-            UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+        if open { UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil) }
+        moveSheet {
+            if open { side = .menu }
+            menuOpen = open
         }
-        withAnimation(motion) { menuOpen = open }
     }
 
     private func setSync(_ open: Bool) {
-        if open {
-            side = .sync
-            UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+        if open { UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil) }
+        moveSheet {
+            if open { side = .sync }
+            syncOpen = open
         }
-        withAnimation(motion) { syncOpen = open }
     }
 
     private func setActions(_ open: Bool) {
-        if open {
-            side = .actions
-            UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+        if open { UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil) }
+        moveSheet {
+            if open { side = .actions }
+            actionsOpen = open
         }
-        withAnimation(motion) { actionsOpen = open }
+    }
+
+    private var showingSide: Side { menuOpen ? .menu : syncOpen ? .sync : actionsOpen ? .actions : side }
+
+    private func sheetBase(width: CGFloat, strip: CGFloat) -> CGFloat {
+        menuOpen ? width : syncOpen ? -width : actionsOpen ? -strip : 0
+    }
+
+    /// Opens or closes a panel with the paper kept where it stands on
+    /// screen, then settles it frame by frame (`SheetDrag.settle`) rather
+    /// than with a SwiftUI animation, so a touch can catch it mid-way, as in
+    /// React Native.
+    private func moveSheet(_ change: () -> Void) {
+        let width = sheetDrag.width, strip = sheetDrag.strip
+        guard width > 1 else { withAnimation(motion) { change() }; return }
+        let before = SheetGeometry.visual(raw: sheetBase(width: width, strip: strip) + sheetDrag.dx,
+                                          showing: showingSide, width: width, strip: strip)
+        withAnimation(motion) { change() }
+        let raw = SheetGeometry.raw(visual: before, showing: showingSide, strip: strip)
+        sheetDrag.dx = raw - sheetBase(width: width, strip: strip)
+        sheetDrag.settle(animated: !reduceMotion)
     }
 
     /// The quick actions strip, from a little under a third of the screen.
@@ -211,8 +232,9 @@ public struct PaperWorkspace<MenuRows: View>: View {
             GeometryReader { canvas in
                 let width = max(1, canvas.size.width)
                 let strip = actionsWidth(width)
-                let showing = menuOpen ? Side.menu : syncOpen ? .sync : actionsOpen ? .actions : side
-                let base: CGFloat = menuOpen ? width : syncOpen ? -width : actionsOpen ? -strip : 0
+                let showing = showingSide
+                let base = sheetBase(width: width, strip: strip)
+                let _ = sheetDrag.measure(width: width, strip: strip)
                 // The paper moves right over the menu or left over sync. On a
                 // saved note it narrows as far as the quick actions, with some
                 // resistance beyond them.
@@ -292,20 +314,27 @@ public struct PaperWorkspace<MenuRows: View>: View {
                 }
                 .clipped()
                 .contentShape(Rectangle())
-                .gesture(MenuPan(right: !menuOpen, left: !syncOpen && !actionsOpen, enabled: editable && !working && !turning,
+                // A sheet still settling can be caught and thrown either way.
+                .gesture(MenuPan(right: !menuOpen || sheetDrag.settling,
+                                 left: (!syncOpen && !actionsOpen) || sheetDrag.settling,
+                                 enabled: editable && !working && !turning,
                                  excluded: menuOpen ? [tabsFrame] : [], moved: { dx, direction in
                     if !swipeGate.swiping {
                         swipeGate.swiping = true
-                        // From the paper, the first direction picks the panel.
-                        if !panelOpen { side = direction > 0 ? .menu : viewing ? .actions : .sync }
+                        // From the paper at rest, the first direction picks the
+                        // panel; a caught sheet keeps the one it shows.
+                        if !panelOpen && sheetDrag.dx == 0 { side = direction > 0 ? .menu : viewing ? .actions : .sync }
+                        sheetDrag.grab()
                         // As in React Native: the keyboard goes as the swipe starts.
                         UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
                     }
-                    sheetDrag.dx = dx
-                }) { dx, speed, ended in
+                    sheetDrag.follow(dx)
+                }) { _, speed, ended in
                     swipeGate.swiping = false
                     swipeGate.endedAt = CACurrentMediaTime()
-                    withAnimation(motion) {
+                    // From where the sheet stands, which includes where it was caught.
+                    let dx = sheetDrag.dx
+                    moveSheet {
                         if ended {
                             let flick: CGFloat = speed > 500 ? 1 : speed < -500 ? -1 : 0
                             if menuOpen { menuOpen = flick != 0 ? flick > 0 : dx >= -width * 0.3 }
@@ -315,7 +344,6 @@ public struct PaperWorkspace<MenuRows: View>: View {
                             else if side == .actions { actionsOpen = flick != 0 ? flick < 0 : dx <= -strip * 0.5 }
                             else { syncOpen = flick != 0 ? flick < 0 : dx <= -width * 0.3 }
                         }
-                        sheetDrag.dx = 0
                     }
                 })
                 .animation(motion, value: menuOpen)
@@ -1062,9 +1090,60 @@ enum NoteActionsWidth: String, CaseIterable, Identifiable {
 
 enum SheetSide { case menu, sync, actions }
 
-/// The live swipe distance, observed only by `Slide`.
-@Observable @MainActor final class SheetDrag {
+/// The sheet's distance from where its open panel puts it: the finger's
+/// while swiping, then eased back to 0 frame by frame. Observed only by
+/// `Slide` (and `settling`, which changes twice per settle, by the gesture).
+@Observable @MainActor final class SheetDrag: NSObject {
     var dx: CGFloat = 0
+    private(set) var settling = false
+    @ObservationIgnored private(set) var width: CGFloat = 0
+    @ObservationIgnored private(set) var strip: CGFloat = 0
+    @ObservationIgnored private var origin: CGFloat = 0
+    @ObservationIgnored private var from: CGFloat = 0
+    @ObservationIgnored private var began: CFTimeInterval = 0
+    @ObservationIgnored private var link: CADisplayLink?
+    /// React Native's 220 ms `withTiming`.
+    static let duration: CFTimeInterval = 0.22
+
+    /// Layout, for changes made outside the canvas (buttons, swipe release).
+    func measure(width: CGFloat, strip: CGFloat) {
+        self.width = width
+        self.strip = strip
+    }
+
+    /// A swipe takes the sheet from where it stands, settling or not.
+    func grab() {
+        stop()
+        origin = dx
+    }
+
+    func follow(_ distance: CGFloat) { dx = origin + distance }
+
+    func settle(animated: Bool) {
+        stop()
+        guard animated, abs(dx) > 0.5 else { dx = 0; return }
+        from = dx
+        began = CACurrentMediaTime()
+        let link = CADisplayLink(target: self, selector: #selector(step))
+        link.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
+        link.add(to: .main, forMode: .common)
+        self.link = link
+        settling = true
+    }
+
+    private func stop() {
+        link?.invalidate()
+        link = nil
+        if settling { settling = false }
+    }
+
+    @objc private func step(_ link: CADisplayLink) {
+        let t = min(1, (link.targetTimestamp - began) / Self.duration)
+        // Quadratic ease-in-out, Reanimated's default `withTiming` curve.
+        let eased = t < 0.5 ? 2 * t * t : 1 - (2 - 2 * t) * (2 - 2 * t) / 2
+        dx = from * (1 - eased)
+        if t >= 1 { dx = 0; stop() }
+    }
 }
 
 /// Where the paper sits for a swipe distance: over the menu (right), over
@@ -1078,12 +1157,20 @@ struct SheetGeometry {
     let showing: SheetSide
 
     @MainActor var offset: CGFloat {
-        let raw = base + drag.dx
-        return switch showing {
+        Self.visual(raw: base + drag.dx, showing: showing, width: width, strip: strip)
+    }
+
+    static func visual(raw: CGFloat, showing: SheetSide, width: CGFloat, strip: CGFloat) -> CGFloat {
+        switch showing {
         case .menu: min(width, max(0, raw))
         case .sync: min(0, max(-width, raw))
         case .actions: min(0, raw < -strip ? -strip + (raw + strip) * 0.25 : raw)
         }
+    }
+
+    /// The inverse of `visual` inside its range (undoes the strip's resistance).
+    static func raw(visual: CGFloat, showing: SheetSide, strip: CGFloat) -> CGFloat {
+        showing == .actions && visual < -strip ? -strip + (visual + strip) / 0.25 : visual
     }
 }
 
