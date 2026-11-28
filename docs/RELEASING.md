@@ -92,7 +92,8 @@ normally and retained as a hidden backup; legacy Type 0.8.1 was left unchanged.
 
 After installing the signed native build, use **Settings → Updates → Check for
 updates** for subsequent GPUI releases. The production feed is already live;
-0.4.14 (2026-11-09) is its current universal version, with immediate availability.
+0.4.15 (2026-11-28) is its current version, Apple Silicon only, with immediate
+availability; Intel installations remain on 0.4.14 universal.
 An existing native GPUI installation can update through that feed. Automatic
 checks are available; installation requires confirmation.
 
@@ -245,6 +246,12 @@ existing API-key route before asking the maintainer to enter credentials or
 falling back to CI. Check key availability without printing the key contents;
 validate the restored profile with
 `xcrun notarytool history --keychain-profile type-gpui-notary --output-format json`. `APPLE_NOTARIZATION_PROFILE` selects a different existing profile.
+
+On 2026-11-28 the `type-gpui-notary` profile was missing again. The agent was
+not permitted to read the API key itself; the maintainer ran the
+`notarytool store-credentials type-gpui-notary --key … --key-id … --issuer …`
+command above in their own session, and the profile then validated. If this
+repeats, hand the maintainer that one command instead of new credentials.
 
 ### Prepare the Mac once
 
