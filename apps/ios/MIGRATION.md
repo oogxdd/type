@@ -36,6 +36,31 @@ real wake (needs a device and the debugger command in the README), the iOS
 26 continued task and its system UI, and whether iOS stops it for showing
 no progress during long recordings.
 
+## 2026-11-28 — transcription on the phone (AssemblyAI) or on the desktop
+
+Settings → Transcription picks the working folder's `transcription_mode`:
+on the desktop after sync, on this phone through AssemblyAI, or off (React
+Native's on-device mode is hidden and leaves recordings pending, as does an
+unset mode). The AssemblyAI key goes to core's device app config. Stop
+queues the new recording at once inside background time; core now keeps the
+transcript id in the note after submission and polls it on resume instead
+of uploading again, and network trouble leaves phone jobs to resume instead
+of failing them. Launch and return to the foreground resume what is owed
+(`LibraryTranscription.resumeTranscriptions()`, also the entry point for a
+background refresh). A landed transcript refreshes the note and schedules a
+sync. Other devices leave a phone's submitted job alone for 30 minutes,
+then recover it as before. Apple recognition is deferred (iOS 18 phone).
+Details: `docs/IOS_TRANSCRIPTION.md`.
+
+Verified: `cargo test -p type-core --lib` (125, including a loopback mock of
+the AssemblyAI protocol: id kept and polled on resume, no second upload,
+pending/processing after network trouble, refusals still fail, unknown id
+uploaded again, the 30-minute grace and recovery), `cargo check -p type-ffi`,
+`swift test` (36), and the Type scheme for the simulator, linked against the
+main checkout's prebuilt core (disk space; no `prepare.sh`). Not run:
+TypeCapture and device builds, `cargo check -p type-gpui`, mobile-core
+`npm test`, any simulator or phone run, a real AssemblyAI request.
+
 ## 2026-11-28 — deployment target lowered to iOS 18
 
 Taken from `feat/ios-15` (`9b377bf`, 2026-11-21) so the app installs on an

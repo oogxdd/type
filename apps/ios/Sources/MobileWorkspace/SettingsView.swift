@@ -1,11 +1,18 @@
 import SwiftUI
 
+extension EnvironmentValues {
+    /// Sections an app adds to Settings after the device preferences
+    /// (Type: Transcription). TypeCapture adds none.
+    @Entry public var settingsSections: AnyView? = nil
+}
+
 /// Device-local app preferences, shared by Type and TypeCapture: a list of
 /// pages, like React Native's Settings. The workspace pushes it from the menu.
 struct SettingsView: View {
     @AppStorage(AppearanceKey.preset) private var preset = ThemePreset.system
     @AppStorage(AppearanceKey.font) private var font = NoteFont.system
     @AppStorage(RecordingQuality.storageKey) private var quality = RecordingQuality.high
+    @Environment(\.settingsSections) private var sections
 
     var body: some View {
             List {
@@ -13,27 +20,40 @@ struct SettingsView: View {
                     NavigationLink {
                         AppearanceSettingsView()
                     } label: {
-                        row("Appearance", icon: "paintpalette", tint: .purple, value: "\(preset.title), \(font.title)")
+                        SettingsRow("Appearance", icon: "paintpalette", tint: .purple, value: "\(preset.title), \(font.title)")
                     }
                     NavigationLink {
                         AdditionalAppearanceView()
                     } label: {
-                        row("Additional appearance", icon: "slider.horizontal.3", tint: .gray, value: nil)
+                        SettingsRow("Additional appearance", icon: "slider.horizontal.3", tint: .gray, value: nil)
                     }
                     NavigationLink {
                         RecordingSettingsView()
                     } label: {
-                        row("Recording", icon: "waveform", tint: .red, value: quality.title)
+                        SettingsRow("Recording", icon: "waveform", tint: .red, value: quality.title)
                     }
                 } footer: {
                     Text("Stored on this phone only; never synced with your notes.")
                 }
+                if let sections { sections }
             }
             .navigationTitle("Settings")
             .navigationBarTitleDisplayMode(.inline)
     }
+}
 
-    private func row(_ title: String, icon: String, tint: Color, value: String?) -> some View {
+/// A Settings row: a tinted icon, the title and an optional value.
+public struct SettingsRow: View {
+    let title: String
+    let icon: String
+    let tint: Color
+    let value: String?
+
+    public init(_ title: String, icon: String, tint: Color, value: String?) {
+        self.title = title; self.icon = icon; self.tint = tint; self.value = value
+    }
+
+    public var body: some View {
         HStack(spacing: 12) {
             Image(systemName: icon)
                 .font(.system(size: 15, weight: .medium))

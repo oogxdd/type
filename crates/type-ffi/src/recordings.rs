@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use type_core::{
     application::recordings::RecordingsUseCases, queue_recordings_for_provider_transcription,
-    QueueRecordingsArgs, ReadRecordingAudioArgs, RecordingsAdapter, SaveRecordingArgs,
+    ReadRecordingAudioArgs, RecordingsAdapter, SaveRecordingArgs,
 };
 
 use crate::{from_json, run_blocking, to_json, unlocked_env, CoreError};
@@ -108,14 +108,33 @@ pub async fn save_audio_recording(args_json: String) -> Result<String, CoreError
     .await
 }
 
-/// Queue every pending/failed recording for AssemblyAI. `args_json`:
-/// `QueueRecordingsArgs` (optional `assembly_api_key`, falling back to the
-/// device app config). Returns JSON `RecordingTranscriptionQueueResult`.
+/// `queue_recording_transcriptions` arguments. Older callers send only the key.
+#[derive(serde::Deserialize)]
+struct MobileQueueArgs {
+    /// Falls back to the device app config.
+    assembly_api_key: Option<String>,
+    /// Phone behavior: keep the submitted transcript id and leave recordings
+    /// to resume after network trouble (see `TranscriptionMethod::AssemblyAi`).
+    #[serde(default)]
+    resumable: bool,
+    /// Queue just this recording, whatever its status (Stop, or a retry).
+    note_path: Option<String>,
+}
+
+/// Queue waiting recordings for AssemblyAI: every pending one (plus stale
+/// in-flight ones), or only `note_path`. `args_json`: `{ assembly_api_key?,
+/// resumable?, note_path? }`. Returns JSON `RecordingTranscriptionQueueResult`
+/// (with `queued_paths`).
 #[uniffi::export(async_runtime = "tokio")]
 pub async fn queue_recording_transcriptions(args_json: String) -> Result<String, CoreError> {
     run_blocking(move || {
-        let args: QueueRecordingsArgs = from_json(&args_json)?;
-        to_json(&recordings_use_cases()?.queue_cloud(args)?)
+        let args: MobileQueueArgs = from_json(&args_json)?;
+        let adapter = RecordingsAdapter::new(unlocked_env()?);
+        let key = args.assembly_api_key.as_deref();
+        match args.note_path.as_deref() {
+            Some(note) => to_json(&adapter.queue_one_cloud(note, key, args.resumable)?),
+            None => to_json(&adapter.queue_cloud_with(key, args.resumable)?),
+        }
     })
     .await
 }

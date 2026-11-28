@@ -33,6 +33,10 @@ public struct NoteMeta: Decodable, Sendable {
     public let archived_ms: Int64?
     public let reviewed_ms: Int64?
     public let recording_audio_path: String?
+    /// A recording's transcription: `pending`, `queued`, `processing`,
+    /// `completed` or `failed`, and the last error.
+    public let transcription_status: String?
+    public let transcription_error: String?
     /// User flags such as `reflection: true`.
     public let properties: [String: String]?
 

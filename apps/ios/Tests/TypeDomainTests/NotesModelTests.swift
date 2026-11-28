@@ -131,6 +131,26 @@ private actor Repository: NotesRepository {
     #expect(await repo.read(path: "note.md") == "External")
 }
 
+@MainActor @Test func transcriptWrittenByCoreReachesTheOpenNote() async throws {
+    let repo = Repository()
+    let model = NotesModel(repository: repo, recovery: Recovery())
+    await repo.seed("")
+    await model.open(NoteEntry(name: "note", path: "note.md"))
+    // A status change leaves the body alone; the transcript replaces it.
+    await model.reloaded(["note.md"])
+    #expect(model.draft == Draft(path: "note.md", folder: "", body: "", baseline: ""))
+    await repo.seed("Привет, transcript")
+    await model.reloaded(["note.md"])
+    #expect(model.draft?.body == "Привет, transcript")
+    #expect(model.draft?.isDirty == false)
+    // Typed into meanwhile: both versions are kept for the user to choose.
+    model.edit("My notes")
+    await repo.seed("Later transcript")
+    await model.reloaded(["note.md"])
+    #expect(model.draft?.body == "My notes")
+    #expect(model.incoming == "Later transcript")
+}
+
 @MainActor @Test func syncFollowsRemoteEditsAndKeepsUnfiledChanges() async throws {
     let repo = Repository()
     let model = NotesModel(repository: repo, recovery: Recovery())

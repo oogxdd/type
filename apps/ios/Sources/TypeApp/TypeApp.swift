@@ -8,6 +8,7 @@ import TypeCoreAdapter
     @State private var invitation: URL?
     @State private var model: NotesModel?
     @State private var sync: LibrarySync?
+    @State private var transcription: LibraryTranscription?
     @State private var wasInBackground = false
     @State private var startupError: String?
     @State private var backgroundSave = BackgroundSave()
@@ -15,8 +16,9 @@ import TypeCoreAdapter
     var body: some Scene {
         WindowGroup {
             Group {
-                if let model, let sync {
-                    LibraryHome(model: model, sync: sync, root: Library.root, invitation: $invitation)
+                if let model, let sync, let transcription {
+                    LibraryHome(model: model, sync: sync, transcription: transcription, root: Library.root,
+                                invitation: $invitation)
                 } else if let startupError {
                     ContentUnavailableView("Could not open Type", systemImage: "exclamationmark.triangle",
                                            description: Text(startupError))
@@ -32,7 +34,10 @@ import TypeCoreAdapter
                 case .active:
                     // Back from the background (or opened after a background
                     // wake launched Type): sync now and arm timers again.
-                    if wasInBackground || sync?.auto.isSuspended == true { sync?.auto.resume() }
+                    if wasInBackground || sync?.auto.isSuspended == true {
+                        sync?.auto.resume()
+                        Task { await transcription?.resumeTranscriptions() }
+                    }
                     wasInBackground = false
                 case .background:
                     wasInBackground = true
@@ -48,6 +53,7 @@ import TypeCoreAdapter
         do {
             let library = try Library.open()
             sync = library.sync
+            transcription = library.transcription
             model = library.model
         } catch { startupError = error.localizedDescription }
     }
@@ -57,16 +63,18 @@ import TypeCoreAdapter
 /// wake (which can launch Type without one).
 @MainActor enum Library {
     static let root = URL.applicationSupportDirectory.appendingPathComponent("TypeSwift")
-    private static var opened: (model: NotesModel, sync: LibrarySync)?
+    typealias Opened = (model: NotesModel, sync: LibrarySync, transcription: LibraryTranscription)
+    private static var opened: Opened?
 
-    static func open() throws -> (model: NotesModel, sync: LibrarySync) {
+    static func open() throws -> Opened {
         if let opened { return opened }
         let documents = try FileManager.default.url(for: .documentDirectory, in: .userDomainMask,
                                                     appropriateFor: nil, create: true)
         let repository = try RustNotesRepository(appData: root, documents: documents)
         let notes = NotesModel(repository: repository,
                                recovery: FileDraftRecovery(url: root.appendingPathComponent("draft.json")))
-        let library = (model: notes, sync: LibrarySync(model: notes, root: root))
+        let sync = LibrarySync(model: notes, root: root)
+        let library = (model: notes, sync: sync, transcription: LibraryTranscription(model: notes, sync: sync))
         opened = library
         return library
     }

@@ -35,7 +35,9 @@ private struct Handle: @unchecked Sendable { let task: BGTask }
     /// The wake: the notes sync only (recordings wait for the app), within
     /// the time iOS gives. True when nothing is owed any more.
     private static func run() async -> Bool {
-        guard let sync = try? Library.open().sync else { return false }
+        let start = ContinuousClock.now
+        guard let library = try? Library.open() else { return false }
+        let sync = library.sync
         if sync.pairing == nil { await sync.load() }
         guard sync.pairing != nil, !(await sync.isLocked()) else {
             cancel()
@@ -44,8 +46,12 @@ private struct Handle: @unchecked Sendable { let task: BGTask }
         // A wake that launched Type has not suspended its timers yet.
         if UIApplication.shared.applicationState == .background { sync.auto.suspend() }
         sync.skipsRecordings = true
+        // Transcripts AssemblyAI finished while Type was suspended go out
+        // with this sync (does nothing unless this phone transcribes).
+        let transcripts = Task { await library.transcription.resumeTranscriptions() }
+        await BackgroundSave.wait(for: transcripts, within: .seconds(10))
         let work = Task { await sync.auto.syncWhenWoken() }
-        await BackgroundSave.wait(for: work, within: BackgroundSave.budget)
+        await BackgroundSave.wait(for: work, within: BackgroundSave.budget - start.duration(to: .now))
         sync.skipsRecordings = false
         update(sync)
         return !sync.auto.isOwed

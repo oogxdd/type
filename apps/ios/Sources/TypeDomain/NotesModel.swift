@@ -67,6 +67,16 @@ import Observation
         touched.insert(path)
     }
 
+    /// Notes core rewrote on its own (a recording's status or transcript):
+    /// the list reads them again, and the open note follows as after a sync
+    /// (a clean draft takes the new text, an edited one is offered the choice).
+    public func reloaded(_ paths: [String]) async {
+        guard !paths.isEmpty else { return }
+        touched.formUnion(paths)
+        await updateTouched()
+        await reconcile(SyncChanges(changed_paths: paths))
+    }
+
     /// Bring the list up to date with this phone's own saves: the tree and
     /// only the summaries of the notes written or deleted since.
     public func updateTouched() async {
