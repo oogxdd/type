@@ -12,7 +12,7 @@ cp "$IOS_DIR/Generated/TypeCoreFFI.modulemap" "$IOS_DIR/Generated/module.modulem
 if [[ "${1:-}" == "--host-only" ]]; then exit 0; fi
 mkdir -p "$IOS_DIR/Generated/Headers"
 cp "$IOS_DIR/Generated/TypeCoreFFI.h" "$IOS_DIR/Generated/module.modulemap" "$IOS_DIR/Generated/Headers/"
-export IPHONEOS_DEPLOYMENT_TARGET=17.0
+export IPHONEOS_DEPLOYMENT_TARGET=18.0
 cargo build --locked -p type-ffi --target aarch64-apple-ios-sim
 cargo build --locked -p type-ffi --target aarch64-apple-ios
 # xcodebuild requires a nonexistent output path; only remove our generated artifact.

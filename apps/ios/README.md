@@ -86,10 +86,11 @@ from the desired app selects the library to pair.
 
 ## Type (library)
 
-First vertical slice of the React Native → Swift migration. iOS 17+, SwiftUI,
+First vertical slice of the React Native → Swift migration. iOS 18+, SwiftUI,
 Swift 6, the existing Rust `type-core` through UniFFI. No React Native runtime.
 
-iOS 17 is the floor of Observation and the SwiftUI APIs in use. Core's
+iOS 18 is the floor of the menu's UIKit gesture bridge
+(`UIGestureRecognizerRepresentable`) and the iPhone XR's last iOS. Core's
 `netdev 0.45` imports an iOS 26-only Network symbol; the workspace patches it
 (`vendor/README.md`) so the app launches on older iOS.
 
