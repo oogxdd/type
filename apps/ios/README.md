@@ -100,6 +100,12 @@ Background time:
   keeps it running after Type leaves, recordings included; the user can stop
   it there. Earlier iOS has only the ~30 s; unfinished recordings stay on
   the phone and go with the next sync.
+- Known issue (iOS 26 only): during the recordings step the continued
+  task's progress stays at 75%, because core reports the audio pass only
+  when it ends (`archiveMobileAudioWithIroh`). iOS may stop a continued task
+  whose progress does not move, so a long transfer can stop early; the rest
+  goes with the next sync. Fix: per-recording progress from core. iOS 18
+  (iPhone XR) never takes this path.
 - Leaving with a sync still owed (or failed) after the pre-suspend attempt
   asks iOS for a background refresh (`<bundle>.sync`, not before 15 min). The
   wake syncs notes only (it joins a running sync), skips recordings, arms no
