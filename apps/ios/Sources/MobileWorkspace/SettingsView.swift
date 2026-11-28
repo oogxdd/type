@@ -5,6 +5,7 @@ import SwiftUI
 struct SettingsView: View {
     @AppStorage(AppearanceKey.preset) private var preset = ThemePreset.system
     @AppStorage(AppearanceKey.font) private var font = NoteFont.system
+    @AppStorage(RecordingQuality.storageKey) private var quality = RecordingQuality.high
 
     var body: some View {
             List {
@@ -18,6 +19,11 @@ struct SettingsView: View {
                         AdditionalAppearanceView()
                     } label: {
                         row("Additional appearance", icon: "slider.horizontal.3", tint: .gray, value: nil)
+                    }
+                    NavigationLink {
+                        RecordingSettingsView()
+                    } label: {
+                        row("Recording", icon: "waveform", tint: .red, value: quality.title)
                     }
                 } footer: {
                     Text("Stored on this phone only; never synced with your notes.")
@@ -38,6 +44,37 @@ struct SettingsView: View {
             Spacer()
             if let value { Text(value).foregroundStyle(.secondary).lineLimit(1) }
         }
+    }
+}
+
+/// Sample rate for new takes: a smaller journal while recording, a smaller file after.
+struct RecordingSettingsView: View {
+    @AppStorage(RecordingQuality.storageKey) private var quality = RecordingQuality.high
+
+    var body: some View {
+        List {
+            Section {
+                ForEach(RecordingQuality.allCases) { option in
+                    Button { quality = option } label: {
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(option.title).foregroundStyle(.primary)
+                                Text(option.detail).font(.footnote).foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            if option == quality { Image(systemName: "checkmark").foregroundStyle(.tint) }
+                        }
+                    }
+                    .accessibilityAddTraits(option == quality ? .isSelected : [])
+                }
+            } header: {
+                Text("Quality")
+            } footer: {
+                Text("While it records, a take is kept uncompressed so it survives a crash or a dead battery; Stop compresses it. Voice is enough for speech and transcription. Applies to the next take.")
+            }
+        }
+        .navigationTitle("Recording")
+        .navigationBarTitleDisplayMode(.inline)
     }
 }
 

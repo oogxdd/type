@@ -15,7 +15,7 @@ import TypeCoreBindings
             Group {
                 if let outbox { CaptureScreen(box: outbox, invitation: $invitation) }
                 else if let error { ContentUnavailableView("Could not open Capture", systemImage: "exclamationmark.triangle", description: Text(error)) }
-                else { ProgressView().task { boot() } }
+                else { ProgressView().task { await boot() } }
             }
             .onOpenURL { url in if url.scheme == "typecapture" && url.host == "sync" { invitation = url } }
             .privacySensitive()
@@ -23,11 +23,15 @@ import TypeCoreBindings
         }
     }
 
-    private func boot() {
+    private func boot() async {
         do {
             let root = URL.applicationSupportDirectory.appendingPathComponent("TypeCapture")
             let queue = try CaptureOutbox(root: root)
             try initCore(appDataDir: root.path, documentsDir: nil)
+            // A take cut off by a crash, force quit or dead battery becomes
+            // the open page's recording again.
+            RecordingLiveActivity.end()
+            await RecordingJournal.recover(at: queue.recordingURL)
             outbox = queue
         } catch { self.error = error.localizedDescription }
     }
@@ -37,7 +41,6 @@ private struct CaptureScreen: View {
     @Binding var invitation: URL?
     let box: CaptureOutbox
     let delivery: DesktopConnection
-    @Environment(\.scenePhase) private var phase
     @State private var text: String
     @State private var pageID: UUID
     @State private var pending = 0
@@ -73,9 +76,15 @@ private struct CaptureScreen: View {
             EmptyView()
         }
         .onAppear { refreshCount() }
-        .onChange(of: phase) { _, next in if next == .background { microphone.stop() } }
+        // Recording goes on in the background and on the Lock Screen (the
+        // `audio` background mode); a call or another app's audio stops it.
         .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification)) { notification in
             if CaptureMicrophone.interruptionBegan(notification) { microphone.stop() }
+        }
+        .onChange(of: microphone.recording) { _, recording in RecordingLiveActivity.show(recording, title: "Type Capture") }
+        // Stop on the Lock Screen card files the take like the button does.
+        .onReceive(NotificationCenter.default.publisher(for: StopRecordingIntent.stopRequested)) { _ in
+            if microphone.recording { microphoneTapped() }
         }
         .alert("Capture", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
             if unreadableAudio {

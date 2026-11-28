@@ -69,8 +69,9 @@ targets:
   Type:
     type: application
     platform: iOS
-    sources: [Sources/TypeApp]
+    sources: [Sources/TypeApp, Sources/RecordingActivity]
     dependencies:
+      - target: TypeRecordingWidget
       - target: MobileWorkspace
       - target: TypeCoreAdapter
       - target: TypeDomain
@@ -100,8 +101,9 @@ targets:
   TypeCapture:
     type: application
     platform: iOS
-    sources: [Sources/CaptureApp]
+    sources: [Sources/CaptureApp, Sources/RecordingActivity]
     dependencies:
+      - target: CaptureRecordingWidget
       - target: MobileWorkspace
       - target: CaptureDomain
       - target: TypeCoreBindings
@@ -115,6 +117,32 @@ targets:
         INFOPLIST_KEY_NSMicrophoneUsageDescription: Record audio to send to your desktop.
         INFOPLIST_KEY_NSLocalNetworkUsageDescription: Send captures to your paired Type desktop.
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        MARKETING_VERSION: "0.1.0"
+        CURRENT_PROJECT_VERSION: "1"
+  # Lock Screen / Dynamic Island card while recording. One extension per
+  # app (an extension's bundle id must extend its app's).
+  TypeRecordingWidget:
+    type: app-extension
+    platform: iOS
+    sources: [Sources/RecordingWidget, Sources/RecordingActivity]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.digital.type.swift.dev.recording
+        INFOPLIST_FILE: RecordingWidgetInfo.plist
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_CFBundleDisplayName: Recording
+        MARKETING_VERSION: "0.1.0"
+        CURRENT_PROJECT_VERSION: "1"
+  CaptureRecordingWidget:
+    type: app-extension
+    platform: iOS
+    sources: [Sources/RecordingWidget, Sources/RecordingActivity]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.digital.type.capture.dev.recording
+        INFOPLIST_FILE: RecordingWidgetInfo.plist
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_CFBundleDisplayName: Recording
         MARKETING_VERSION: "0.1.0"
         CURRENT_PROJECT_VERSION: "1"
 schemes:

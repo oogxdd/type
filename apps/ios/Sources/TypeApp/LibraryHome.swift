@@ -77,6 +77,10 @@ struct LibraryHome: View {
         .task {
             await model.start()
             if model.draft == nil { startPage() }
+            // A take cut off by a crash, force quit or dead battery is
+            // encoded now and imported with the next Stop, page change or sync.
+            RecordingLiveActivity.end()
+            await RecordingJournal.recover(at: recordingURL)
             hasAudio = FileManager.default.fileExists(atPath: recordingURL.path)
             loaded = true
             sync.beforeCycle = {
@@ -90,9 +94,15 @@ struct LibraryHome: View {
         }
         // The list catches up with this phone's own saves when it shows.
         .onChange(of: menu) { _, open in if open && loaded { Task { await model.updateTouched() } } }
-        .onChange(of: phase) { _, next in if next == .background { microphone.stop() } }
+        // Recording goes on in the background and on the Lock Screen (the
+        // `audio` background mode); a call or another app's audio stops it.
         .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification)) { notification in
             if CaptureMicrophone.interruptionBegan(notification) { microphone.stop() }
+        }
+        .onChange(of: microphone.recording) { _, recording in RecordingLiveActivity.show(recording, title: "Type") }
+        // Stop on the Lock Screen card files the page like the button does.
+        .onReceive(NotificationCenter.default.publisher(for: StopRecordingIntent.stopRequested)) { _ in
+            if microphone.recording { microphoneTapped() }
         }
         .onChange(of: model.error) { _, error in if error != nil { menu = true } }
         .alert("Type", isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })) {
@@ -224,10 +234,11 @@ struct LibraryHome: View {
         } catch { message = error.localizedDescription; return false }
     }
 
-    private func perform(_ action: @escaping @MainActor () async throws -> Void) {
-        guard !busy, loaded else { return }
+    @discardableResult
+    private func perform(_ action: @escaping @MainActor () async throws -> Void) -> Task<Void, Never>? {
+        guard !busy, loaded else { return nil }
         busy = true
-        Task {
+        return Task {
             defer { busy = false }
             do { try await action() } catch { message = error.localizedDescription }
         }
@@ -255,13 +266,16 @@ struct LibraryHome: View {
             // The page is about to be filed: no player while the take closes.
             hasAudio = false
             let completion = finishAudio()
+            // Stopped from the Lock Screen, the app is in the background.
+            let grace = BackgroundGrace("File recording")
             Task {
+                defer { grace.end() }
                 do { try await completion.value } catch {
                     hasAudio = FileManager.default.fileExists(atPath: recordingURL.path)
                     message = error.localizedDescription
                     return
                 }
-                fileStoppedPage()
+                await fileStoppedPage()?.value
             }
         } else {
             perform {
@@ -276,7 +290,7 @@ struct LibraryHome: View {
     /// Stop files the page, as in TypeCapture: the take is in its recording
     /// note, the text is saved (an empty page is dropped), and a blank page
     /// replaces it at once, without the page transition.
-    private func fileStoppedPage() {
+    @discardableResult private func fileStoppedPage() -> Task<Void, Never>? {
         perform {
             let folder = model.draft?.folder ?? "_system/stream"
             try await leavePage(refreshLibrary: false)

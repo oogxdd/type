@@ -5,25 +5,28 @@ import UIKit
 /// Session activation, AAC finalization and audio-route changes can all block.
 private actor RecordingDevice {
     private var recorder: AVAudioRecorder?
+    private var destination: URL?
 
-    func start(at url: URL) throws {
-        guard recorder == nil, !FileManager.default.fileExists(atPath: url.path) else {
+    func start(at url: URL, quality: RecordingQuality) throws {
+        let journal = RecordingJournal.url(for: url)
+        let files = FileManager.default
+        guard recorder == nil, !files.fileExists(atPath: url.path), !files.fileExists(atPath: journal.path) else {
             throw CaptureFailure.message("Save the previous recording before starting another.")
         }
         let session = AVAudioSession.sharedInstance()
-        try session.setCategory(.record)
+        // With the `audio` background mode, an active record session keeps
+        // the take going in the background and on the Lock Screen.
+        try session.setCategory(.record, mode: .default)
         try session.setActive(true)
         do {
-            let device = try AVAudioRecorder(url: url, settings: [
-                AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: 44100,
-                AVNumberOfChannelsKey: 1, AVEncoderBitRateKey: 64000
-            ])
+            let device = try AVAudioRecorder(url: journal, settings: RecordingJournal.pcm(quality))
             device.isMeteringEnabled = true
             guard device.record() else {
                 device.deleteRecording()
                 throw CaptureFailure.message("Could not start recording.")
             }
             recorder = device
+            destination = url
         } catch {
             try? session.setActive(false, options: .notifyOthersOnDeactivation)
             throw error
@@ -36,14 +39,31 @@ private actor RecordingDevice {
         return (recorder.currentTime, recorder.averagePower(forChannel: 0))
     }
 
-    /// True when a recording was closed into a non-empty file.
+    /// True when a recording was closed and encoded into a non-empty file.
+    /// A journal that fails to encode stays for `RecordingJournal.recover`.
     func stop() -> Bool {
-        guard let recorder else { return false }
-        let url = recorder.url
+        guard let recorder, let destination else { return false }
         recorder.stop()
         self.recorder = nil
+        self.destination = nil
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
-        return ((try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0 ?? 0) > 0
+        return (try? RecordingJournal.finalize(recorder.url, into: destination)) ?? false
+    }
+}
+
+/// Background time for work that must finish after the audio session ends
+/// (a Lock Screen Stop or an interruption leaves the app in the background).
+@MainActor public final class BackgroundGrace {
+    private var token = UIBackgroundTaskIdentifier.invalid
+    public init(_ name: String) {
+        token = UIApplication.shared.beginBackgroundTask(withName: name) { [weak self] in
+            MainActor.assumeIsolated { self?.end() }
+        }
+    }
+    public func end() {
+        guard token != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(token)
+        token = .invalid
     }
 }
 
@@ -76,7 +96,7 @@ private actor RecordingDevice {
         }
         guard request == token, UIApplication.shared.applicationState != .background else { return }
         let url = try destination()
-        try await device.start(at: url)
+        try await device.start(at: url, quality: RecordingQuality.current)
         guard request == token else { return } // stop() already queued the close.
         elapsed = 0
         levels = []
@@ -101,7 +121,9 @@ private actor RecordingDevice {
         sampling?.cancel()
         sampling = nil
         let previous = finishing
+        let grace = BackgroundGrace("Save recording")
         finishing = Task { [device] in
+            defer { grace.end() }
             await previous?.value
             if await device.stop() { savedTakes += 1 }
         }

@@ -37,7 +37,19 @@ refresh lands (Type refreshes it each time the menu opens).
 Recording works like Voice Memos: the red button turns into Stop, with a live
 level meter and timer. Tapping Record again after stopping starts a new take.
 Stop files the page and a blank page replaces it at once, without the page
-transition. TypeCapture files the take and text as one page. In Type the take
+transition. Recording keeps going in the background and with the screen locked
+(the `audio` background mode); a phone call or another app taking the audio
+stops and saves it. While it records, a Live Activity shows **Recording**, the
+timer and Stop on the Lock Screen and in the Dynamic Island (widget extensions
+`TypeRecordingWidget` / `CaptureRecordingWidget`, sources in
+`Sources/RecordingWidget` + `Sources/RecordingActivity`); its Stop files the
+page like the button. A take is written as PCM CAF beside its destination
+(`<take>.m4a.caf`), which stays readable if the app is killed or the phone
+dies; Stop encodes it to AAC `.m4a`. **Settings → Recording** picks the rate
+(High 44.1 kHz ≈ 5.3 MB/min while recording, Standard 24 kHz ≈ 2.9, Voice
+16 kHz ≈ 1.9; AAC 64 / 48 / 32 kbit/s after Stop), and the next launch recovers a journal
+left behind (an unreadable one is moved to Application Support / Unreadable
+recordings). TypeCapture files the take and text as one page. In Type the take
 becomes its own recording note (core's transcription replaces a recording
 note's body, so the typed text stays a separate note); an empty page is dropped.
 
