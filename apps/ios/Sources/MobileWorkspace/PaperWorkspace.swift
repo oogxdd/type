@@ -114,7 +114,6 @@ public struct PaperWorkspace<MenuRows: View>: View {
     /// The swipe's distance. Only the `Slide` modifiers read it, so a frame
     /// of the swipe moves the layers without rebuilding the editor and menu.
     @State private var sheetDrag = SheetDrag()
-    private var drag: CGFloat { sheetDrag.dx }
     @State private var configured = false
     @State private var desktop: String?
     @State private var filedPage: UUID?
@@ -190,12 +189,14 @@ public struct PaperWorkspace<MenuRows: View>: View {
     private func moveSheet(_ change: () -> Void) {
         let width = sheetDrag.width, strip = sheetDrag.strip
         guard width > 1 else { withAnimation(motion) { change() }; return }
-        let before = SheetGeometry.visual(raw: sheetBase(width: width, strip: strip) + sheetDrag.dx,
-                                          showing: showingSide, width: width, strip: strip)
+        let before = sheetDrag.active
+            ? SheetGeometry.visual(raw: sheetDrag.raw, showing: sheetDrag.showing, width: width, strip: strip)
+            : SheetGeometry.visual(raw: sheetBase(width: width, strip: strip), showing: showingSide,
+                                   width: width, strip: strip)
         withAnimation(motion) { change() }
-        let raw = SheetGeometry.raw(visual: before, showing: showingSide, strip: strip)
-        sheetDrag.dx = raw - sheetBase(width: width, strip: strip)
-        sheetDrag.settle(animated: !reduceMotion)
+        let showing = showingSide
+        sheetDrag.settle(from: SheetGeometry.raw(visual: before, showing: showing, strip: strip),
+                         to: sheetBase(width: width, strip: strip), showing: showing, animated: !reduceMotion)
     }
 
     /// The quick actions strip, from a little under a third of the screen.
@@ -326,8 +327,8 @@ public struct PaperWorkspace<MenuRows: View>: View {
                         draggingFolder = menuOpen && !folderPath.isEmpty && direction > 0 && !sheetDrag.settling
                         // From the paper at rest, the first direction picks the
                         // panel; a caught sheet keeps the one it shows.
-                        if !panelOpen && sheetDrag.dx == 0 { side = direction > 0 ? .menu : viewing ? .actions : .sync }
-                        sheetDrag.grab()
+                        if !panelOpen && !sheetDrag.active { side = direction > 0 ? .menu : viewing ? .actions : .sync }
+                        sheetDrag.grab(base: sheetBase(width: width, strip: strip), showing: showingSide)
                         // As in React Native: the keyboard goes as the swipe starts.
                         UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
                     }
@@ -347,7 +348,8 @@ public struct PaperWorkspace<MenuRows: View>: View {
                         return
                     }
                     // From where the sheet stands, which includes where it was caught.
-                    let dx = sheetDrag.dx
+                    let base = sheetBase(width: width, strip: strip)
+                    let dx = sheetDrag.position(base: base) - base
                     moveSheet {
                         if ended {
                             let flick: CGFloat = speed > 500 ? 1 : speed < -500 ? -1 : 0
@@ -731,7 +733,7 @@ public struct PaperWorkspace<MenuRows: View>: View {
     }
 
     private func filePage() {
-        guard editable, !working, !turning, !menuOpen, !syncOpen, !actionsOpen, drag == 0 else { return }
+        guard editable, !working, !turning, !menuOpen, !syncOpen, !actionsOpen, !sheetDrag.active else { return }
         filedPage = pageID
         recordFades = !recordOnPage(text)
         var still = Transaction()
@@ -788,7 +790,7 @@ public struct PaperWorkspace<MenuRows: View>: View {
     /// stays as it was.
     private func step(forward: Bool) {
         let open = forward ? (hasNext ? nextPage : nil) : (hasPrevious ? previousPage : nil)
-        guard editable, !working, !turning, !menuOpen, !syncOpen, !actionsOpen, drag == 0, let open else {
+        guard editable, !working, !turning, !menuOpen, !syncOpen, !actionsOpen, !sheetDrag.active, let open else {
             pulls.reset()
             return
         }
@@ -1156,16 +1158,30 @@ enum NoteActionsWidth: String, CaseIterable, Identifiable {
 
 enum SheetSide { case menu, sync, actions }
 
-/// The sheet's distance from where its open panel puts it: the finger's
-/// while swiping, then eased back to 0 frame by frame. Observed only by
-/// `Slide` (and `settling`, which changes twice per settle, by the gesture).
+/// Where the sheet stands while a swipe or a settle owns it: the finger's
+/// position, then eased frame by frame to the open panel's. At rest the
+/// workspace's panel state places it instead.
+///
+/// The position and its side live here together, not as a distance from the
+/// workspace's base: `Slide` sees this object's changes in the same pass,
+/// but a new base only once the workspace re-renders, sometimes a frame
+/// later. A distance applied to the old base put the sheet on the far side
+/// for that frame, and the panel animation then ran from there.
+///
+/// Observed only by `Slide` (and `settling`, which changes twice per settle,
+/// by the gesture).
 @Observable @MainActor final class SheetDrag: NSObject {
-    var dx: CGFloat = 0
+    /// Whether `raw` and `showing` place the sheet (a swipe or a settle).
+    private(set) var active = false
+    /// The sheet's position before its side's clamp (`SheetGeometry.visual`).
+    private(set) var raw: CGFloat = 0
+    private(set) var showing: SheetSide = .menu
     private(set) var settling = false
     @ObservationIgnored private(set) var width: CGFloat = 0
     @ObservationIgnored private(set) var strip: CGFloat = 0
     @ObservationIgnored private var origin: CGFloat = 0
     @ObservationIgnored private var from: CGFloat = 0
+    @ObservationIgnored private var target: CGFloat = 0
     @ObservationIgnored private var began: CFTimeInterval = 0
     @ObservationIgnored private var link: CADisplayLink?
     /// React Native's 220 ms `withTiming`.
@@ -1177,18 +1193,36 @@ enum SheetSide { case menu, sync, actions }
         self.strip = strip
     }
 
-    /// A swipe takes the sheet from where it stands, settling or not.
-    func grab() {
+    /// The position for a panel state: this one's while active.
+    func position(base: CGFloat) -> CGFloat { active ? raw : base }
+
+    /// A swipe takes the sheet from where it stands, settling or not. At
+    /// rest it starts from the panel state's `base`.
+    func grab(base: CGFloat, showing: SheetSide) {
         stop()
-        origin = dx
+        if !active {
+            raw = base
+            if self.showing != showing { self.showing = showing }
+            active = true
+        }
+        origin = raw
     }
 
-    func follow(_ distance: CGFloat) { dx = origin + distance }
+    func follow(_ distance: CGFloat) { raw = origin + distance }
 
-    func settle(animated: Bool) {
+    /// Eases the sheet from `start` to the new panel state's `base`.
+    func settle(from start: CGFloat, to base: CGFloat, showing: SheetSide, animated: Bool) {
         stop()
-        guard animated, abs(dx) > 0.5 else { dx = 0; return }
-        from = dx
+        if self.showing != showing { self.showing = showing }
+        target = base
+        guard animated, abs(start - base) > 0.5 else {
+            raw = base
+            active = false
+            return
+        }
+        raw = start
+        from = start
+        if !active { active = true }
         began = CACurrentMediaTime()
         let link = CADisplayLink(target: self, selector: #selector(step))
         link.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
@@ -1207,8 +1241,12 @@ enum SheetSide { case menu, sync, actions }
         let t = min(1, (link.targetTimestamp - began) / Self.duration)
         // Quadratic ease-in-out, Reanimated's default `withTiming` curve.
         let eased = t < 0.5 ? 2 * t * t : 1 - (2 - 2 * t) * (2 - 2 * t) / 2
-        dx = from * (1 - eased)
-        if t >= 1 { dx = 0; stop() }
+        raw = target + (from - target) * (1 - eased)
+        if t >= 1 {
+            raw = target
+            stop()
+            active = false
+        }
     }
 }
 
@@ -1223,7 +1261,8 @@ struct SheetGeometry {
     let showing: SheetSide
 
     @MainActor var offset: CGFloat {
-        Self.visual(raw: base + drag.dx, showing: showing, width: width, strip: strip)
+        drag.active ? Self.visual(raw: drag.raw, showing: drag.showing, width: width, strip: strip)
+            : Self.visual(raw: base, showing: showing, width: width, strip: strip)
     }
 
     static func visual(raw: CGFloat, showing: SheetSide, width: CGFloat, strip: CGFloat) -> CGFloat {
@@ -1260,7 +1299,7 @@ struct Slide: ViewModifier {
         case .menu(let open):
             content
                 .offset(x: (offset - width) * 0.25)
-                .allowsHitTesting(open && sheet.drag.dx == 0)
+                .allowsHitTesting(open && !sheet.drag.active)
         case .sync:
             content.offset(x: (offset + width) * 0.25)
         case .dim:
