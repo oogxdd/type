@@ -900,11 +900,17 @@ public struct PaperWorkspace<MenuRows: View>: View {
                 iconButton("Return to note", "xmark", size: 38) { setSync(false) }
             }.padding(.bottom, 22)
             VStack(alignment: .leading, spacing: 6) {
-                Label(paired ? desktopName ?? "Paired desktop" : "Not paired",
-                      systemImage: paired ? "desktopcomputer" : "desktopcomputer.trianglebadge.exclamationmark")
-                    .font(.headline)
-                if let syncInfo, syncInfo.paired, syncInfo.state != nil || syncInfo.lastSynced != nil {
-                    SyncStatusLines(info: syncInfo, font: .subheadline)
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Label(paired ? desktopName ?? "Paired desktop" : "Not paired",
+                          systemImage: paired ? "desktopcomputer" : "desktopcomputer.trianglebadge.exclamationmark")
+                        .font(.headline)
+                    // How the last sync reached it: "direct" or "via relay".
+                    if paired, let route = syncInfo?.route {
+                        Text(route).font(.footnote).foregroundStyle(.secondary)
+                    }
+                }
+                if let syncInfo, syncInfo.paired, syncInfo.state != nil || syncInfo.lastSynced != nil || syncInfo.steps != nil {
+                    SyncStatusLines(info: syncInfo, font: .subheadline, detailed: true)
                 } else {
                     Text(status ?? (paired ? "Notes sync with this desktop." : "Pair with Type on your Mac to send notes."))
                         .font(.subheadline).foregroundStyle(.secondary)

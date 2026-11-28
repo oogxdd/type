@@ -5,10 +5,11 @@ import TypeDomain
 /// background, sync what is owed inside the time iOS grants (about 30 s; we
 /// stop waiting at 25 s). Ending the OS assertion does not cancel the Rust
 /// operation, and the durable draft is written before this extra time.
+/// What is still owed after that asks iOS for a later wake (`SyncWake`).
 @MainActor final class BackgroundSave {
-    private var token: UIBackgroundTaskIdentifier = .invalid
+    private var time: BackgroundTime?
     private var running = false
-    private static let budget: Duration = .seconds(25)
+    static let budget: Duration = .seconds(25)
 
     /// The owed sync, once the scene reaches the background.
     private var pendingSync: LibrarySync?
@@ -22,44 +23,78 @@ import TypeDomain
         }
         guard !running else { return }
         running = true
-        token = UIApplication.shared.beginBackgroundTask(withName: "Save and sync") { [weak self] in
-            MainActor.assumeIsolated { self?.end() }
-        }
+        time = BackgroundTime("Save and sync")
         Task {
             await model.flush()
             // Going inactive first and then to the background: the request
             // may arrive while the save runs.
             if let sync = pendingSync {
                 pendingSync = nil
+                // Asked for first, in case iOS suspends Type before the sync ends.
+                SyncWake.update(sync)
                 let work = Task { await sync.auto.syncBeforeSuspend() }
-                await Self.first(of: work, within: Self.budget)
+                await Self.wait(for: work, within: Self.budget)
+                SyncWake.update(sync)
             }
-            end()
+            time?.end()
+            time = nil
             running = false
         }
     }
 
-    /// Wait for `work`, but not longer than `budget`; the work goes on.
-    private static func first(of work: Task<Void, Never>, within budget: Duration) async {
+    /// Wait for `work`, but not longer than `budget` nor past this task's
+    /// cancellation; the work goes on.
+    static func wait(for work: Task<Void, Never>, within budget: Duration) async {
         let done = Once()
-        await withCheckedContinuation { (finished: CheckedContinuation<Void, Never>) in
-            Task { await work.value; done.run { finished.resume() } }
-            Task { try? await Task.sleep(for: budget); done.run { finished.resume() } }
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { (finished: CheckedContinuation<Void, Never>) in
+                done.arm(finished)
+                Task { await work.value; done.fire() }
+                Task { try? await Task.sleep(for: budget); done.fire() }
+            }
+        } onCancel: {
+            done.fire()
+        }
+    }
+}
+
+/// Extra time from iOS after the app leaves the foreground (about 30 s),
+/// given back when the work ends or iOS runs out of it.
+@MainActor final class BackgroundTime {
+    private var token: UIBackgroundTaskIdentifier = .invalid
+
+    init(_ name: String) {
+        token = UIApplication.shared.beginBackgroundTask(withName: name) { [weak self] in
+            MainActor.assumeIsolated { self?.end() }
         }
     }
 
-    private func end() {
+    func end() {
         guard token != .invalid else { return }
         UIApplication.shared.endBackgroundTask(token)
         token = .invalid
     }
 }
 
-@MainActor private final class Once {
-    private var used = false
-    func run(_ action: () -> Void) {
-        guard !used else { return }
-        used = true
-        action()
+/// Resumes one waiter once, from whichever thread comes first.
+private final class Once: @unchecked Sendable {
+    private let lock = NSLock()
+    private var waiter: CheckedContinuation<Void, Never>?
+    private var fired = false
+
+    func arm(_ continuation: CheckedContinuation<Void, Never>) {
+        lock.lock()
+        if fired { lock.unlock(); continuation.resume(); return }
+        waiter = continuation
+        lock.unlock()
+    }
+
+    func fire() {
+        lock.lock()
+        fired = true
+        let waiter = waiter
+        self.waiter = nil
+        lock.unlock()
+        waiter?.resume()
     }
 }

@@ -42,6 +42,11 @@ public struct SyncFailure: LocalizedError, Equatable {
     public private(set) var hint: String?
     public private(set) var pending: PendingSync?
     public var isRunning: Bool { current != nil }
+    /// Something has not reached the desktop yet: a sync is due, running,
+    /// or the last one failed.
+    public var isOwed: Bool { pending != nil || (state != nil && state != .synced) }
+    /// In the background: no timers until `resume`.
+    public private(set) var isSuspended = false
 
     /// Flush, cycle, apply. Set once by the app.
     public var perform: (@MainActor () async throws -> Void)?
@@ -49,6 +54,8 @@ public struct SyncFailure: LocalizedError, Equatable {
     public var enabled: @MainActor () -> Bool = { false }
     /// A failure in words the user can act on.
     public var explain: @MainActor (Error) async -> String = { $0.localizedDescription }
+    /// After each sync, once its state is set.
+    public var onFinish: (@MainActor () -> Void)?
 
     private let policy: SyncPolicy
     private let clock: @Sendable () -> Date
@@ -56,7 +63,6 @@ public struct SyncFailure: LocalizedError, Equatable {
     @ObservationIgnored private var timer: Task<Void, Never>?
     @ObservationIgnored private var current: Task<Result<Void, Error>, Never>?
     private var failures = 0
-    private var suspended = false
 
     public init(policy: SyncPolicy = SyncPolicy(), clock: @escaping @Sendable () -> Date = Date.init,
                 sleep: @escaping @Sendable (TimeInterval) async throws -> Void = { try await Task.sleep(for: .seconds($0)) }) {
@@ -98,7 +104,7 @@ public struct SyncFailure: LocalizedError, Equatable {
 
     /// The app is going to the background: no timers while suspended.
     public func suspend() {
-        suspended = true
+        isSuspended = true
         timer?.cancel()
         timer = nil
     }
@@ -106,26 +112,35 @@ public struct SyncFailure: LocalizedError, Equatable {
     /// Before suspension: sync what is owed (after any sync in flight).
     public func syncBeforeSuspend() async {
         if let current { _ = await current.value }
-        guard enabled(), pending != nil || state == .waiting || state == .savedOnPhone else { return }
+        guard enabled(), isOwed else { return }
+        _ = await start().value
+    }
+
+    /// Woken in the background (`BGAppRefreshTask`): sync what is owed,
+    /// after any sync in flight. A process that has not synced yet was
+    /// launched for this wake, which was asked for because a sync was owed.
+    public func syncWhenWoken() async {
+        if let current { _ = await current.value }
+        guard enabled(), isOwed || (state == nil && lastSynced == nil) else { return }
         _ = await start().value
     }
 
     public func resume() {
-        suspended = false
+        isSuspended = false
         schedule(.now)
     }
 
     /// The timer's job: run what is due. Tests call it to stand in for time.
     func fire() async {
         timer = nil
-        guard pending != nil, !suspended else { return }
+        guard pending != nil, !isSuspended else { return }
         _ = await start().value
     }
 
     private func arm() {
         timer?.cancel()
         timer = nil
-        guard let pending, current == nil, !suspended else { return }
+        guard let pending, current == nil, !isSuspended else { return }
         let delay = max(0, pending.due.timeIntervalSince(clock()))
         let sleep = sleep
         timer = Task { [weak self] in
@@ -162,6 +177,7 @@ public struct SyncFailure: LocalizedError, Equatable {
             }
             current = nil
             arm()
+            onFinish?()
             return result
         }
         current = task
