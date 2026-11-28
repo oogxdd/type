@@ -69,7 +69,11 @@ targets:
   Type:
     type: application
     platform: iOS
-    sources: [Sources/TypeApp, Sources/RecordingActivity]
+    sources:
+      - Sources/TypeApp
+      - Sources/RecordingActivity
+      - path: Resources/TypeAssets.xcassets
+        buildPhase: resources
     dependencies:
       - target: TypeRecordingWidget
       - target: MobileWorkspace
@@ -78,6 +82,8 @@ targets:
       - target: TypeCoreBindings
     settings:
       base:
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES: "AppIconLetterpress AppIconFrostedGlass"
         INFOPLIST_FILE: TypeInfo.plist
         PRODUCT_BUNDLE_IDENTIFIER: com.digital.type.swift.dev
         GENERATE_INFOPLIST_FILE: YES

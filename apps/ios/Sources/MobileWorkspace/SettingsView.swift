@@ -1,8 +1,7 @@
 import SwiftUI
 
 extension EnvironmentValues {
-    /// Sections an app adds to Settings after the device preferences
-    /// (Type: Transcription). TypeCapture adds none.
+    /// Sections an app adds to Settings after the shared device preferences.
     @Entry public var settingsSections: AnyView? = nil
 }
 

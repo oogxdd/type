@@ -75,7 +75,10 @@ struct LibraryHome: View {
                 }
             }
         }
-        .environment(\.settingsSections, AnyView(TranscriptionSettingsSection(transcription: transcription)))
+        .environment(\.settingsSections, AnyView(Group {
+            AppIconSettingsSection()
+            TranscriptionSettingsSection(transcription: transcription)
+        }))
         .environment(\.libraryLoading, model.tree == nil && model.error == nil)
         .task {
             // The page and the menu work before the library is read: a big
