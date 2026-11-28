@@ -28,6 +28,15 @@ import Observation
     private var waiters: [CheckedContinuation<Void, Never>] = []
     /// Full library reads in flight.
     private var reads = 0
+    /// The recovery file follows the draft: typing writes it at most every
+    /// `recoveryInterval`, one write at a time and in order, so a late write
+    /// never replaces a newer state. `preserveDraft` waits for it.
+    private var recoveryTarget: Draft?
+    private var recoveryPending = false
+    private var recoveryFailed = false
+    private var recoveryDelay: Task<Void, Never>?
+    private var recoveryWriter: Task<Bool, Never>?
+    static let recoveryInterval: Duration = .milliseconds(300)
 
     public init(repository: any NotesRepository, recovery: any DraftRecovery) {
         self.repository = repository
@@ -135,6 +144,9 @@ import Observation
     public func syncing(_ cycle: () async throws -> SyncChanges) async throws {
         debounce?.cancel()
         _ = await flush()
+        // Saves wait during the cycle: what is typed meanwhile lives in the
+        // recovery file, which starts from what is on disk now.
+        await preserveDraft()
         holds += 1
         defer {
             holds -= 1
@@ -229,7 +241,7 @@ import Observation
     public func edit(_ body: String) {
         guard draft != nil, !isBusy else { return }
         draft?.body = body
-        persistRecovery()
+        persistRecovery(throttled: true)
         debounce?.cancel()
         debounce = Task { [weak self] in
             do { try await Task.sleep(for: .milliseconds(400)) }
@@ -246,8 +258,9 @@ import Observation
             // Only a write waits for a running sync. With nothing to save,
             // leaving a note or opening another one goes on at once.
             while holds > 0, draft?.isDirty == true { await withCheckedContinuation { waiters.append($0) } }
-            // The user decides between the two versions first.
-            if incoming != nil { return false }
+            // The user decides between the two versions first; the draft
+            // stays in the recovery file until then.
+            if incoming != nil { await preserveDraft(); return false }
             isSaving = true
             defer { isSaving = false }
             while let snapshot = draft, snapshot.isDirty {
@@ -275,6 +288,8 @@ import Observation
                         incoming = disk
                         self.error = "This note changed on another device."
                     }
+                    // Unsaved: the recovery file holds the draft from now on.
+                    await preserveDraft()
                     return false
                 }
             }
@@ -301,21 +316,88 @@ import Observation
                 touched.insert(path)
                 onSave?()
             }
-            try recovery.store(nil)
-            draft = nil
-            error = nil
-            incoming = nil
-            if refreshLibrary { await updateTouched() }
-            return true
         } catch {
             self.error = error.localizedDescription
             return false
         }
+        guard await removeRecovery() else { return false }
+        draft = nil
+        recoveryFollowsDroppedDraft()
+        error = nil
+        incoming = nil
+        if refreshLibrary { await updateTouched() }
+        return true
     }
 
-    private func persistRecovery() {
-        do { try recovery.store(draft?.isDirty == true ? draft : nil) }
-        catch { self.error = "Could not preserve draft: \(error.localizedDescription)" }
+    /// Wait until the recovery file holds the current draft (or none): before
+    /// going to the background, and before a sync cycle holds saves.
+    /// False when the last write failed.
+    @discardableResult public func preserveDraft() async -> Bool {
+        recoveryDelay?.cancel()
+        recoveryDelay = nil
+        startRecoveryWriter()
+        // A running writer drains every state recorded before it stops.
+        guard let recoveryWriter else { return !recoveryFailed }
+        return await recoveryWriter.value
+    }
+
+    /// Record the draft for the recovery file. Typing is `throttled`; other
+    /// changes (a save, a sync's decision) are written at once, off the main
+    /// thread either way.
+    private func persistRecovery(throttled: Bool = false) {
+        recoveryTarget = draft?.isDirty == true ? draft : nil
+        recoveryPending = true
+        if throttled {
+            // The first unwritten keystroke starts the clock; later ones do
+            // not push it back, so steady typing is still preserved.
+            guard recoveryDelay == nil, recoveryWriter == nil else { return }
+            recoveryDelay = Task { [weak self] in
+                try? await Task.sleep(for: Self.recoveryInterval)
+                guard !Task.isCancelled, let self else { return }
+                self.recoveryDelay = nil
+                self.startRecoveryWriter()
+            }
+        } else {
+            recoveryDelay?.cancel()
+            recoveryDelay = nil
+            startRecoveryWriter()
+        }
+    }
+
+    /// One writer: states recorded while a write runs are written after it,
+    /// only the latest of them.
+    private func startRecoveryWriter() {
+        guard recoveryWriter == nil, recoveryPending else { return }
+        recoveryWriter = Task { [self] in
+            var stored = true
+            while recoveryPending {
+                recoveryPending = false
+                do {
+                    try await recovery.store(recoveryTarget)
+                    stored = true
+                } catch {
+                    stored = false
+                    self.error = "Could not preserve draft: \(error.localizedDescription)"
+                }
+            }
+            recoveryFailed = !stored
+            recoveryWriter = nil
+            return stored
+        }
+    }
+
+    /// Remove the recovery file before the draft is dropped. Leaves the
+    /// draft in place (the writer reports the error) when that fails.
+    private func removeRecovery() async -> Bool {
+        recoveryTarget = nil
+        recoveryPending = true
+        return await preserveDraft()
+    }
+
+    /// After the draft is dropped: a sync's decision made during the wait may
+    /// have recorded it again; this removal is written after that.
+    private func recoveryFollowsDroppedDraft() {
+        if recoveryPending || recoveryWriter != nil { persistRecovery() }
     }
 
     /// Explicit user decision after exporting or inspecting a conflicting draft.
@@ -323,12 +405,11 @@ import Observation
     public func discardDraft() async {
         guard !isBusy, saving == nil else { return }
         debounce?.cancel()
-        do {
-            try recovery.store(nil)
-            draft = nil
-            error = nil
-            incoming = nil
-            await refresh()
-        } catch { self.error = error.localizedDescription }
+        guard await removeRecovery() else { return }
+        draft = nil
+        recoveryFollowsDroppedDraft()
+        error = nil
+        incoming = nil
+        await refresh()
     }
 }

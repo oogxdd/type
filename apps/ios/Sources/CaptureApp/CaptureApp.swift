@@ -20,6 +20,10 @@ import TypeCoreBindings
             .onOpenURL { url in if url.scheme == "typecapture" && url.host == "sync" { invitation = url } }
             .privacySensitive()
             .overlay { if phase != .active { Color(uiColor: .systemBackground).ignoresSafeArea() } }
+            // Typing is written shortly after each keystroke; leaving the
+            // foreground writes the page now. A failure leaves it unsaved, to
+            // be written with the next keystroke or filing.
+            .onChange(of: phase) { _, phase in if phase != .active { try? outbox?.flush() } }
         }
     }
 
@@ -65,7 +69,8 @@ private struct CaptureScreen: View {
     var body: some View {
         PaperWorkspace(text: Binding(get: { text }, set: { value in
             text = value
-            do { try box.save(value) } catch { self.error = error.localizedDescription }
+            // In memory now; the page file follows off the main thread.
+            do { try box.edit(value) } catch { self.error = error.localizedDescription }
         }), menuOpen: $menuOpen, invitation: $invitation, pageID: pageID, editable: !busy,
         microphone: microphone, attached: hasAudio, pending: pending, connection: delivery,
         newPage: filePage, mic: microphoneTapped, sync: sync, pair: { try await delivery.pair($0) },

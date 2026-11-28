@@ -38,6 +38,22 @@ public struct CapturePage: Codable, Sendable {
     public var hasRecording: Bool { files.fileExists(atPath: recordingURL.path) }
     private var sending = false
 
+    /// Typing (`edit`) changes `current` at once and writes `page.json` at
+    /// most every `writeInterval`, on one serial queue, so writes land in
+    /// order. Everything that writes the draft folder itself or moves it
+    /// (`save`, `seal`, `reopen`, `flush`) first waits for that queue, and
+    /// nothing is queued while it runs on the main actor: a late write can
+    /// never land in (or recreate) a folder that has moved since.
+    private let writer = DispatchQueue(label: "TypeCapture.page", qos: .userInitiated)
+    private var writeDelay: Task<Void, Never>?
+    /// `current` differs from what is written or queued.
+    private var unsaved = false
+    /// Bumped whenever the main actor takes the folder over; a failure
+    /// reported from an earlier write is then out of date.
+    private var generation = 0
+    private var writeError: (any Error)?
+    static let writeInterval: Duration = .milliseconds(300)
+
     public init(root: URL) throws {
         self.root = root
         current = CapturePage()
@@ -59,15 +75,87 @@ public struct CapturePage: Codable, Sendable {
         }
     }
 
+    /// A keystroke: `current` changes now; `page.json` follows shortly, off
+    /// the main thread. Throws a failure of an earlier such write once.
+    public func edit(_ text: String) throws {
+        current.body = text
+        unsaved = true
+        if writeDelay == nil {
+            // The first unwritten keystroke starts the clock; steady typing
+            // is still written every interval.
+            writeDelay = Task { [weak self] in
+                try? await Task.sleep(for: Self.writeInterval)
+                guard !Task.isCancelled, let self else { return }
+                self.writeDelay = nil
+                self.writeBehind()
+            }
+        }
+        if let writeError {
+            self.writeError = nil
+            throw writeError
+        }
+    }
+
+    /// Writes the page now, on the main thread, after any queued write.
     public func save(_ text: String) throws {
-        var page = current
-        page.body = text
+        settle()
+        current.body = text
+        unsaved = true
         try files.createDirectory(at: draft, withIntermediateDirectories: true)
-        try JSONEncoder().encode(page).write(to: draft.appendingPathComponent("page.json"), options: .atomic)
-        current = page
+        try JSONEncoder().encode(current).write(to: draft.appendingPathComponent("page.json"), options: .atomic)
+        unsaved = false
+        writeError = nil
+    }
+
+    /// Makes the typed page durable now: before going to the background.
+    /// Written again even when a queued write has it, since that write's
+    /// failure may still be on its way.
+    public func flush() throws { try save(current.body) }
+
+    private func writeBehind() {
+        guard unsaved else { return }
+        unsaved = false
+        let page = current
+        let folder = draft
+        let generation = generation
+        writer.async { [weak self] in
+            do {
+                // A blank page after sealing has no folder yet.
+                if !FileManager.default.fileExists(atPath: folder.path) {
+                    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                }
+                try JSONEncoder().encode(page).write(to: folder.appendingPathComponent("page.json"), options: .atomic)
+            } catch {
+                Task { @MainActor in self?.writeFailed(error, generation: generation) }
+            }
+        }
+    }
+
+    private func writeFailed(_ error: any Error, generation: Int) {
+        guard generation == self.generation else { return }
+        writeError = error
+        // Written again with the next keystroke, flush or save.
+        unsaved = true
+    }
+
+    /// Before the main actor writes or moves the draft folder: no timer
+    /// left, and the queued writes have landed. `unsaved` stays as it is,
+    /// for the caller (or a retry) to write.
+    private func settle() {
+        writeDelay?.cancel()
+        writeDelay = nil
+        writer.sync {}
+        generation &+= 1
+    }
+
+    /// Typing after a failed seal or reopen is still written.
+    private func resumeWriting() {
+        if unsaved, writeDelay == nil { writeBehind() }
     }
 
     public func seal() throws {
+        settle()
+        defer { resumeWriting() }
         guard hasRecording || !current.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             // Nothing to send. A blank page starts over, so a reopened page
             // that was emptied does not keep its old place in the queue.
@@ -88,9 +176,13 @@ public struct CapturePage: Codable, Sendable {
             }
             sealed.sealedAudioBytes = size
         }
+        // Typed but not written yet: the folder may not exist.
+        try files.createDirectory(at: draft, withIntermediateDirectories: true)
         try JSONEncoder().encode(sealed).write(to: draft.appendingPathComponent("page.json"), options: .atomic)
         try files.moveItem(at: draft, to: pending.appendingPathComponent(current.id.uuidString))
         current = CapturePage()
+        unsaved = false
+        writeError = nil
     }
 
     public func pendingCount() throws -> Int { try directories(pending).count }
@@ -141,6 +233,8 @@ public struct CapturePage: Codable, Sendable {
     private func reopen(_ folder: URL) throws -> Bool {
         let page = try read(folder)
         try seal()
+        settle()
+        defer { resumeWriting() }
         // Sealing moved a written page away; a blank one is still here.
         if files.fileExists(atPath: draft.path) { try files.removeItem(at: draft) }
         try files.moveItem(at: folder, to: draft)

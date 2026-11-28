@@ -71,7 +71,9 @@ public struct Draft: Codable, Sendable, Equatable {
 }
 
 /// Device-local recovery, never a second source of truth for saved notes.
+/// `NotesModel` sends one `store` at a time, in order, and coalesces typing,
+/// so an implementation may do its file work off the main thread.
 @MainActor public protocol DraftRecovery {
     func load() throws -> Draft?
-    func store(_ draft: Draft?) throws
+    func store(_ draft: Draft?) async throws
 }

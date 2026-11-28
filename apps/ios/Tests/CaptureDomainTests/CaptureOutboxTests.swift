@@ -171,3 +171,69 @@ import Testing
     #expect(try box.queuedPages().map(\.page.body) == ["Being written", "Newest", "Middle"])
     #expect(try !box.reopen(id: UUID()))
 }
+
+@MainActor private func writtenBody(_ root: URL) -> String? {
+    struct Page: Decodable { let body: String }
+    guard let data = try? Data(contentsOf: root.appendingPathComponent("current/page.json")) else { return nil }
+    return try? JSONDecoder().decode(Page.self, from: data).body
+}
+
+@MainActor @Test func typingChangesThePageAtOnceAndTheFileShortlyAfter() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let box = try CaptureOutbox(root: root)
+    for text in ["H", "He", "Hel", "Hello"] { try box.edit(text) }
+    #expect(box.current.body == "Hello")
+    #expect(writtenBody(root) == "")
+    for _ in 0..<100 where writtenBody(root) != "Hello" { try await Task.sleep(for: .milliseconds(10)) }
+    #expect(writtenBody(root) == "Hello")
+    try box.edit("Hello again")
+    try box.flush()
+    #expect(writtenBody(root) == "Hello again")
+    #expect(try CaptureOutbox(root: root).current.body == "Hello again")
+}
+
+/// The race: a page write queued (or running) as the page is sealed must not
+/// land in, or recreate, the draft folder afterwards.
+@MainActor @Test func aWriteQueuedBeforeSealingNeverRecreatesTheSealedPage() async throws {
+    let files = FileManager.default
+    let root = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? files.removeItem(at: root) }
+    let box = try CaptureOutbox(root: root)
+    var sealed: [String: String] = [:]
+    for round in 0..<12 {
+        let text = "Page \(round) " + String(repeating: "x", count: round * 5000)
+        try box.edit(String(text.dropLast()))
+        // Around the moment the coalesced write is queued.
+        try await Task.sleep(for: .milliseconds(270 + round * 5))
+        try box.edit(text)
+        sealed[box.current.id.uuidString] = text
+        try box.seal()
+    }
+    try await Task.sleep(for: .milliseconds(500))
+    #expect(!files.fileExists(atPath: root.appendingPathComponent("current").path))
+    #expect(try box.pendingCount() == 12)
+    for (page, _) in try box.queuedPages() { #expect(sealed[page.id.uuidString] == page.body) }
+    // The next page's typing creates the folder again, for that page only.
+    try box.edit("Next")
+    for _ in 0..<100 where writtenBody(root) != "Next" { try await Task.sleep(for: .milliseconds(10)) }
+    let restarted = try CaptureOutbox(root: root)
+    #expect(restarted.current.body == "Next")
+    #expect(sealed[restarted.current.id.uuidString] == nil)
+}
+
+@MainActor @Test func reopeningRightAfterTypingKeepsBothPages() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let box = try CaptureOutbox(root: root)
+    try box.edit("Earlier")
+    // Page ids order by the millisecond they were made.
+    try await Task.sleep(for: .milliseconds(2))
+    try box.seal()
+    try box.edit("Typed just now")
+    #expect(try box.reopenPrevious())
+    #expect(box.current.body == "Earlier")
+    try await Task.sleep(for: .milliseconds(500))
+    #expect(writtenBody(root) == "Earlier")
+    #expect(try box.queuedPages().map(\.page.body) == ["Typed just now"])
+}

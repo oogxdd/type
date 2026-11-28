@@ -4,7 +4,8 @@ import TypeDomain
 /// Leaving the foreground: save the open note and, on the way to the
 /// background, sync what is owed inside the time iOS grants (about 30 s; we
 /// stop waiting at 25 s). Ending the OS assertion does not cancel the Rust
-/// operation, and the durable draft is written before this extra time.
+/// operation. The recovery file is brought up to date first, inside this
+/// extra time, before a save that may wait for a running sync.
 /// What is still owed after that asks iOS for a later wake (`SyncWake`).
 @MainActor final class BackgroundSave {
     private var time: BackgroundTime?
@@ -25,6 +26,7 @@ import TypeDomain
         running = true
         time = BackgroundTime("Save and sync")
         Task {
+            await model.preserveDraft()
             await model.flush()
             // Going inactive first and then to the background: the request
             // may arrive while the save runs.

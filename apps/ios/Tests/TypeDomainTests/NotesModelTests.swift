@@ -165,3 +165,80 @@ private actor Repository: NotesRepository {
     #expect(model.incoming == "Third")
     #expect(await repo.read(path: "note.md") == "Third")
 }
+
+/// Records each store; `hold` keeps the next one in flight until `release`.
+@MainActor private final class SlowRecovery: DraftRecovery {
+    var draft: Draft?
+    var stored: [String?] = []
+    var holding = false
+    private var waiting: CheckedContinuation<Void, Never>?
+    var isWaiting: Bool { waiting != nil }
+    func load() -> Draft? { draft }
+    func store(_ draft: Draft?) async {
+        if holding { await withCheckedContinuation { waiting = $0 } }
+        stored.append(draft?.body)
+        self.draft = draft
+    }
+    func release() { holding = false; waiting?.resume(); waiting = nil }
+}
+
+@MainActor @Test func typingOnlyChangesMemoryAndCoalescesRecoveryWrites() async throws {
+    let repo = Repository()
+    await repo.seed("Original")
+    let recovery = SlowRecovery()
+    let model = NotesModel(repository: repo, recovery: recovery)
+    await model.open(NoteEntry(name: "note", path: "note.md"))
+    for body in ["O", "On", "One", "One t", "One two"] { model.edit(body) }
+    #expect(model.draft?.body == "One two")
+    #expect(recovery.stored.isEmpty)
+    #expect(await model.preserveDraft())
+    #expect(recovery.stored == ["One two"])
+    // Nothing new: nothing written again.
+    #expect(await model.preserveDraft())
+    #expect(recovery.stored.count == 1)
+    // The throttle writes on its own, without waiting for typing to stop.
+    model.edit("One two three")
+    for _ in 0..<100 where recovery.stored.count < 2 { try await Task.sleep(for: .milliseconds(10)) }
+    #expect(recovery.stored.last == "One two three")
+}
+
+@MainActor @Test func aLateRecoveryWriteNeverReplacesANewerDraft() async throws {
+    let repo = Repository()
+    await repo.seed("Original")
+    let recovery = SlowRecovery()
+    let model = NotesModel(repository: repo, recovery: recovery)
+    await model.open(NoteEntry(name: "note", path: "note.md"))
+    recovery.holding = true
+    model.edit("a")
+    let first = Task { await model.preserveDraft() }
+    while !recovery.isWaiting { await Task.yield() }
+    model.edit("ab")
+    model.edit("abc")
+    recovery.release()
+    #expect(await first.value)
+    #expect(await model.preserveDraft())
+    #expect(recovery.stored == ["a", "abc"])
+    #expect(recovery.draft?.body == "abc")
+}
+
+@MainActor @Test func closingWhileARecoveryWriteRunsLeavesNoRecoveredDraft() async throws {
+    let repo = Repository()
+    await repo.seed("Original")
+    let recovery = SlowRecovery()
+    let model = NotesModel(repository: repo, recovery: recovery)
+    await model.open(NoteEntry(name: "note", path: "note.md"))
+    recovery.holding = true
+    model.edit("Edited")
+    let preserving = Task { await model.preserveDraft() }
+    while !recovery.isWaiting { await Task.yield() }
+    let closing = Task { await model.close() }
+    for _ in 0..<20 { await Task.yield() }
+    recovery.release()
+    #expect(await preserving.value)
+    #expect(await closing.value)
+    #expect(model.draft == nil)
+    #expect(recovery.stored.first == "Edited")
+    #expect(recovery.stored.last == .some(nil))
+    #expect(recovery.draft == nil)
+    #expect(await repo.read(path: "note.md") == "Edited")
+}
