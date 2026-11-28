@@ -7,6 +7,7 @@ import TypeDomain
 struct LibraryHome: View {
     @Bindable var model: NotesModel
     let sync: LibrarySync
+    let transcription: LibraryTranscription
     let root: URL
     @Binding var invitation: URL?
     @Environment(\.scenePhase) private var phase
@@ -74,8 +75,11 @@ struct LibraryHome: View {
                 }
             }
         }
+        .environment(\.settingsSections, AnyView(TranscriptionSettingsSection(transcription: transcription)))
         .task {
             await model.start()
+            // Phone transcriptions owed from earlier runs (docs/IOS_TRANSCRIPTION.md).
+            Task { await transcription.resumeTranscriptions() }
             if model.draft == nil { startPage() }
             hasAudio = FileManager.default.fileExists(atPath: recordingURL.path)
             loaded = true
@@ -166,8 +170,11 @@ struct LibraryHome: View {
     private func item(_ note: NoteEntry) -> NoteListItem {
         let summary = model.summaries[note.path]
         let meta = summary?.meta
+        // A recording without its transcript says where it stands instead.
+        let transcribing = meta?.recording_audio_path == nil ? nil
+            : transcription.setup.statusLine(status: meta?.transcription_status, error: meta?.transcription_error)
         return NoteListItem(id: note.path, title: summary?.title.isEmpty == false ? summary!.title : "Untitled",
-                            detail: summary?.second_line.isEmpty == false ? summary?.second_line : nil,
+                            detail: summary?.second_line.isEmpty == false ? summary?.second_line : transcribing,
                             date: meta?.created_ms.map { Date(timeIntervalSince1970: Double($0) / 1000) }
                                 ?? Self.date(of: note.path),
                             audio: meta?.recording_audio_path != nil,
@@ -300,7 +307,10 @@ struct LibraryHome: View {
             let json = try JSONEncoder().encode(options)
             struct Saved: Decodable { let note_path: String }
             let saved = try await saveAudioRecordingFromFile(sourcePath: url.path, argsJson: String(decoding: json, as: UTF8.self))
-            if let note = try? JSONDecoder().decode(Saved.self, from: Data(saved.utf8)) { model.noteChanged(note.note_path) }
+            if let note = try? JSONDecoder().decode(Saved.self, from: Data(saved.utf8)) {
+                model.noteChanged(note.note_path)
+                transcription.recordingSaved(note.note_path)
+            }
             try FileManager.default.removeItem(at: url)
             hasAudio = false
             if scheduleSync { sync.auto.schedule(.action) }

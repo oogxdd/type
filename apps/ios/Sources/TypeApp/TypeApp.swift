@@ -7,6 +7,7 @@ import TypeCoreAdapter
     @State private var invitation: URL?
     @State private var model: NotesModel?
     @State private var sync: LibrarySync?
+    @State private var transcription: LibraryTranscription?
     @State private var wasInBackground = false
     @State private var startupError: String?
     @State private var backgroundSave = BackgroundSave()
@@ -14,8 +15,9 @@ import TypeCoreAdapter
     var body: some Scene {
         WindowGroup {
             Group {
-                if let model, let sync {
-                    LibraryHome(model: model, sync: sync, root: Self.root, invitation: $invitation)
+                if let model, let sync, let transcription {
+                    LibraryHome(model: model, sync: sync, transcription: transcription, root: Self.root,
+                                invitation: $invitation)
                 } else if let startupError {
                     ContentUnavailableView("Could not open Type", systemImage: "exclamationmark.triangle",
                                            description: Text(startupError))
@@ -30,7 +32,10 @@ import TypeCoreAdapter
                 switch phase {
                 case .active:
                     // Back from the background: sync now (and arm timers again).
-                    if wasInBackground { sync?.auto.resume() }
+                    if wasInBackground {
+                        sync?.auto.resume()
+                        Task { await transcription?.resumeTranscriptions() }
+                    }
                     wasInBackground = false
                 case .background:
                     wasInBackground = true
@@ -53,7 +58,9 @@ import TypeCoreAdapter
             let repository = try RustNotesRepository(appData: appData, documents: documents)
             let notes = NotesModel(repository: repository,
                                    recovery: FileDraftRecovery(url: appData.appendingPathComponent("draft.json")))
-            sync = LibrarySync(model: notes, root: appData)
+            let library = LibrarySync(model: notes, root: appData)
+            sync = library
+            transcription = LibraryTranscription(model: notes, sync: library)
             model = notes
         } catch { startupError = error.localizedDescription }
     }

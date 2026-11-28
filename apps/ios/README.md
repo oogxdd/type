@@ -41,6 +41,19 @@ transition. TypeCapture files the take and text as one page. In Type the take
 becomes its own recording note (core's transcription replaces a recording
 note's body, so the typed text stays a separate note); an empty page is dropped.
 
+**Settings → Transcription** (Type only) chooses where the working folder's
+recordings are transcribed: *On the desktop after sync* (they stay pending),
+*On this phone (AssemblyAI)* or *Off*. The choice is the folder's
+`transcription_mode`, shared with the desktop; a folder with no choice (or
+React Native's on-device mode) never uploads from this phone. The AssemblyAI
+key is stored in the app's device config, never synced. On the phone, Stop
+sends the recording at once within background time, so closing the app right
+away is fine; core keeps the AssemblyAI transcript id in the note, and launch
+or return to the foreground fetches what is still owed without uploading
+again. The transcript replaces the note's body and syncs. The Stream list and
+Settings show a recording's state quietly (waiting, transcribing, paused,
+failed with Retry). See [docs/IOS_TRANSCRIPTION.md](../../docs/IOS_TRANSCRIPTION.md).
+
 ## Pair and sync
 
 1. On the desktop, open **Settings → Sync** and start hosting the intended notes folder.
@@ -189,7 +202,8 @@ apps/ios/scripts/test-core.sh
 ```
 
 Swift tests cover edits during an in-flight create, conflicts, empty-note
-lifecycle, missing reads and restored drafts, and sync: schedule policy, retry
+lifecycle, missing reads and restored drafts, transcription policy (which
+folders upload, status words, a transcript reaching the open note), and sync: schedule policy, retry
 backoff, auto-sync states, joining a running sync, the pre-suspend sync, the
 tree patch, and the open note during a cycle. The integration executable tests
 real Rust persistence, Unicode, summaries, unknown frontmatter, stale baselines,
@@ -204,7 +218,8 @@ fixture before initializing core and removes that fixture on completion.
    gestures against the existing app's `GESTURES.md`.
 2. Note organization (move/rename/trash), search, profiles and controlled import.
 3. Profile-switch lifecycle.
-4. Recording playback and transcription adapters.
+4. Recording playback; on-device transcription once the owner has an iOS 26
+   device (AssemblyAI and desktop transcription are in).
 5. Encryption, sealed recovery, lock lifecycle and panic-state teardown.
 
 See [MIGRATION.md](MIGRATION.md) for the current verification record.
