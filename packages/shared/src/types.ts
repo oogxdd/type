@@ -203,6 +203,8 @@ export type RecordingTranscriptionQueueResult = {
   queued: number;
   skipped: number;
   in_flight: number;
+  /** The recordings this call queued (absent from older cores). */
+  queued_paths?: string[];
 };
 
 export type HandwritingOcrQueueResult = {
@@ -437,6 +439,11 @@ export type SaveHandwritingAttachmentArgs = {
 
 export type QueueRecordingsArgs = {
   assembly_api_key?: string | null;
+  /** Mobile FFI only: keep the submitted transcript id and resume after
+   * network trouble instead of failing (docs/IOS_TRANSCRIPTION.md). */
+  resumable?: boolean;
+  /** Mobile FFI only: queue just this recording, whatever its status. */
+  note_path?: string | null;
 };
 
 export type ConnectGitArgs = {

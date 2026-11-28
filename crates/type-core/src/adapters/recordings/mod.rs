@@ -116,6 +116,8 @@ pub struct RecordingTranscriptionQueueResult {
     pub queued: usize,
     pub skipped: usize,
     pub in_flight: usize,
+    /// The recordings this call queued, so a shell can follow them.
+    pub queued_paths: Vec<String>,
 }
 
 /// Live progress for whichever transcription job is currently running (local
@@ -193,6 +195,12 @@ pub struct WhisperStatusResult {
 pub enum TranscriptionMethod {
     AssemblyAi {
         api_key: String,
+        /// Phones: the transcript id is kept in the note as soon as the job is
+        /// submitted, and network trouble leaves the recording to resume on the
+        /// next queue call (`pending` before submission, `processing` with its
+        /// id after) instead of failing it. The OS may suspend a phone app in
+        /// the middle of any request. Desktops leave it off.
+        resumable: bool,
     },
     /// Local faster-whisper running in the app-managed Python environment.
     /// Carries an `AppEnv` so the worker can provision the env lazily.
@@ -215,6 +223,9 @@ pub struct QueuedTranscriptionJob {
     pub audio_path: PathBuf,
     pub method: TranscriptionMethod,
     pub replace_note_body: bool,
+    /// An AssemblyAI transcript submitted earlier and not fetched yet: the
+    /// job polls it instead of uploading the audio again.
+    pub resume_id: Option<String>,
 }
 
 /// Core recordings gateway. It owns native-recorder state, note/audio
@@ -230,7 +241,11 @@ impl RecordingsAdapter {
 
     /// Build the AssemblyAI method, taking the key from the caller's override
     /// or falling back to the stored app config.
-    fn assembly_method(&self, key_override: Option<&str>) -> Result<TranscriptionMethod, String> {
+    fn assembly_method(
+        &self,
+        key_override: Option<&str>,
+        resumable: bool,
+    ) -> Result<TranscriptionMethod, String> {
         let app_data = crate::app_data_dir(&self.app)?;
         let app_config = crate::load_app_config(&app_data);
         let api_key = key_override
@@ -242,6 +257,7 @@ impl RecordingsAdapter {
         }
         Ok(TranscriptionMethod::AssemblyAi {
             api_key: api_key.to_string(),
+            resumable,
         })
     }
 
@@ -279,7 +295,7 @@ impl RecordingsAdapter {
             }
         };
         if requested.eq_ignore_ascii_case(TRANSCRIPTION_PROVIDER_ASSEMBLYAI) {
-            self.assembly_method(key_override)
+            self.assembly_method(key_override, false)
         } else {
             self.whisper_method(model_override)
         }
@@ -294,6 +310,44 @@ impl RecordingsAdapter {
     ) -> Result<RecordingTranscriptionQueueResult, String> {
         let root = crate::ensured_notes_root(&self.app)?;
         queue_recordings_for_provider_transcription(&root, provider)
+    }
+
+    /// The cloud queue for every waiting recording; `resumable` is the phone
+    /// behavior (see [`TranscriptionMethod::AssemblyAi`]). Not part of
+    /// [`RecordingsGateway`] — the mobile FFI calls it.
+    pub fn queue_cloud_with(
+        &self,
+        key_override: Option<&str>,
+        resumable: bool,
+    ) -> Result<RecordingTranscriptionQueueResult, String> {
+        let method = self.assembly_method(key_override, resumable)?;
+        let root = crate::ensured_notes_root(&self.app)?;
+        queue_recordings_with_method(&root, &method)
+    }
+
+    /// Queue one recording for AssemblyAI now, whatever its status: a phone's
+    /// Stop or an explicit retry. A submitted job is polled, not uploaded again.
+    pub fn queue_one_cloud(
+        &self,
+        note_path: &str,
+        key_override: Option<&str>,
+        resumable: bool,
+    ) -> Result<RecordingTranscriptionQueueResult, String> {
+        crate::ensure_security_unlocked_for_app(&self.app)?;
+        let method = self.assembly_method(key_override, resumable)?;
+        let root = crate::ensured_notes_root(&self.app)?;
+        let note_rel = note_path.trim();
+        if note_rel.is_empty() {
+            return Err("Note path is required.".to_string());
+        }
+        let queued = retrigger_with_options(&root, note_rel, method, true)?;
+        Ok(RecordingTranscriptionQueueResult {
+            scanned: 1,
+            queued: usize::from(queued.is_some()),
+            skipped: usize::from(queued.is_none()),
+            in_flight: recording_queue_snapshot().in_flight,
+            queued_paths: queued.into_iter().collect(),
+        })
     }
 }
 
@@ -336,9 +390,7 @@ impl RecordingsGateway for RecordingsAdapter {
     }
 
     fn queue_cloud(&self, args: Self::CloudQueueArgs) -> Result<Self::QueueResult, String> {
-        let method = self.assembly_method(args.assembly_api_key.as_deref())?;
-        let root = crate::ensured_notes_root(&self.app)?;
-        queue_recordings_with_method(&root, &method)
+        self.queue_cloud_with(args.assembly_api_key.as_deref(), false)
     }
 
     fn queue_local(&self, args: Self::LocalQueueArgs) -> Result<Self::QueueResult, String> {
@@ -359,7 +411,7 @@ impl RecordingsGateway for RecordingsAdapter {
             args.model.as_deref(),
             args.assembly_api_key.as_deref(),
         )?;
-        retrigger_with_options(&root, note_rel, method, args.replace_note_body)
+        retrigger_with_options(&root, note_rel, method, args.replace_note_body).map(|_| ())
     }
 
     fn whisper_status(&self, args: Self::WhisperArgs) -> Self::WhisperStatus {
@@ -507,6 +559,9 @@ pub struct RecordingNoteInfo {
     pub audio_path: PathBuf,
     pub status: String,
     pub error: Option<String>,
+    /// The AssemblyAI transcript id: of the result, or of a submitted job
+    /// that a phone has not fetched yet (while the status is in flight).
+    pub transcription_id: Option<String>,
     pub created_ms: Option<i64>,
     pub updated_ms: Option<i64>,
 }
@@ -756,6 +811,7 @@ pub(crate) fn recording_info_from_note_meta(
         audio_path,
         status,
         error: meta.transcription_error.clone(),
+        transcription_id: meta.transcription_id.clone(),
         created_ms: meta.created_ms,
         updated_ms: meta.transcription_updated_ms.or(meta.updated_ms),
     })
@@ -788,6 +844,19 @@ pub fn update_recording_note_status(
     transcript_id: Option<String>,
     transcript_text: Option<&str>,
 ) -> Result<(), String> {
+    // A completed job states its id (or none); other updates keep it.
+    let id = (status == RECORDING_STATUS_COMPLETED || transcript_id.is_some()).then_some(transcript_id);
+    write_recording_status(note_path, status, error, id, transcript_text)
+}
+
+/// `transcript_id`: `None` keeps the note's id, `Some(None)` forgets it.
+fn write_recording_status(
+    note_path: &Path,
+    status: &str,
+    error: Option<String>,
+    transcript_id: Option<Option<String>>,
+    transcript_text: Option<&str>,
+) -> Result<(), String> {
     crate::application::workspace::with_workspace_write(
         note_path.parent().ok_or("Missing note folder.")?,
         || {
@@ -806,7 +875,7 @@ fn update_recording_note_status_unlocked(
     note_path: &Path,
     status: &str,
     error: Option<String>,
-    transcript_id: Option<String>,
+    transcript_id: Option<Option<String>>,
     transcript_text: Option<&str>,
 ) -> Result<(), String> {
     let raw = fs::read_to_string(note_path).map_err(|issue| issue.to_string())?;
@@ -823,7 +892,7 @@ fn update_recording_note_status_unlocked(
     meta.transcription_status = Some(status.to_string());
     meta.transcription_error = error.clone();
     meta.transcription_updated_ms = now.or(meta.transcription_updated_ms);
-    if status == RECORDING_STATUS_COMPLETED || transcript_id.is_some() {
+    if let Some(transcript_id) = transcript_id {
         meta.transcription_id = transcript_id;
     }
     // Queued/processing/error updates must preserve an existing transcript or
@@ -838,11 +907,11 @@ fn update_recording_note_status_unlocked(
 
 fn process_transcription_job(job: QueuedTranscriptionJob) {
     clear_transcription_progress();
-    if let Err(error) = update_recording_note_status(
+    if let Err(error) = write_recording_status(
         &job.note_path,
         RECORDING_STATUS_PROCESSING,
         None,
-        None,
+        cloud_id_while_queued(&job.resume_id),
         None,
     ) {
         eprintln!(
@@ -870,31 +939,22 @@ fn process_transcription_job(job: QueuedTranscriptionJob) {
                 Err(error) => Err(format!("Failed to set up local transcription: {error}")),
             }
         }
-        TranscriptionMethod::AssemblyAi { api_key } => {
-            let audio_bytes = match fs::read(&job.audio_path) {
-                Ok(bytes) => bytes,
-                Err(e) => {
-                    let _ = update_recording_note_status(
-                        &job.note_path,
-                        RECORDING_STATUS_FAILED,
-                        Some(e.to_string()),
-                        None,
-                        None,
-                    );
-                    eprintln!(
-                        "[recordings] failed to read audio for {}: {}",
-                        job.note_rel, e
-                    );
-                    return;
-                }
-            };
-            assembly::transcribe_with_assembly(audio_bytes, api_key).map(|result| {
-                CompletedTranscription {
+        TranscriptionMethod::AssemblyAi { api_key, resumable } => {
+            let outcome = assembly::AssemblySession::new()
+                .map_err(CloudStop::Failed)
+                .and_then(|session| run_assembly_job(&session, &job, api_key, *resumable));
+            match outcome {
+                Ok(result) => Ok(CompletedTranscription {
                     text: result.text,
                     id: Some(result.id),
                     json: Some(("assemblyai", result.json)),
+                }),
+                Err(CloudStop::Later) => {
+                    clear_transcription_progress();
+                    return;
                 }
-            })
+                Err(CloudStop::Failed(error)) => Err(error),
+            }
         }
         TranscriptionMethod::Provider { provider } => provider
             .transcribe(&job.audio_path)
@@ -934,6 +994,144 @@ struct CompletedTranscription {
     text: String,
     id: Option<String>,
     json: Option<(&'static str, String)>,
+}
+
+// ── Cloud jobs that outlive the app ────────────────────────────────────────────
+//
+// While a recording is in flight (`queued`/`processing`), a `transcription_id`
+// means exactly one thing: a phone submitted it to AssemblyAI and has not
+// fetched the result yet. Every other job forgets an old id when it is queued.
+
+/// How long other devices leave a phone's submitted job alone before they
+/// treat it as abandoned and transcribe the recording themselves.
+pub const CLOUD_RESULT_GRACE_MS: i64 = 30 * 60 * 1000;
+
+/// How a cloud job ended without a transcript.
+enum CloudStop {
+    /// Left to resume on a later queue call; the note already says so.
+    Later,
+    Failed(String),
+}
+
+fn is_in_flight(status: &str) -> bool {
+    status == crate::RECORDING_STATUS_QUEUED || status == RECORDING_STATUS_PROCESSING
+}
+
+/// The submitted AssemblyAI transcript this recording still waits for.
+fn awaited_cloud_result(recording: &RecordingNoteInfo) -> Option<String> {
+    recording
+        .transcription_id
+        .clone()
+        .filter(|_| is_in_flight(&recording.status))
+}
+
+/// The transcript a new job for `recording` resumes: only AssemblyAI can.
+fn resume_id_for(recording: &RecordingNoteInfo, method: &TranscriptionMethod) -> Option<String> {
+    matches!(method, TranscriptionMethod::AssemblyAi { .. })
+        .then(|| awaited_cloud_result(recording))
+        .flatten()
+}
+
+/// Keep the id of a job being resumed; forget any other.
+fn cloud_id_while_queued(resume_id: &Option<String>) -> Option<Option<String>> {
+    if resume_id.is_some() {
+        None
+    } else {
+        Some(None)
+    }
+}
+
+/// A phone is still waiting for this recording's cloud result: other
+/// devices (and non-phone queues) leave it alone until the grace ends.
+fn left_to_its_phone(recording: &RecordingNoteInfo, method: &TranscriptionMethod, now: i64) -> bool {
+    !matches!(
+        method,
+        TranscriptionMethod::AssemblyAi {
+            resumable: true,
+            ..
+        }
+    ) && awaited_cloud_result(recording).is_some()
+        && recording
+            .updated_ms
+            .is_some_and(|at| now.saturating_sub(at) < CLOUD_RESULT_GRACE_MS)
+}
+
+/// Upload and submit (or resume a submitted transcript), then wait for it.
+fn run_assembly_job(
+    session: &assembly::AssemblySession,
+    job: &QueuedTranscriptionJob,
+    api_key: &str,
+    resumable: bool,
+) -> Result<assembly::AssemblyTranscript, CloudStop> {
+    if let Some(id) = &job.resume_id {
+        match session.wait_for(id, api_key) {
+            Err(assembly::AssemblyError::UnknownTranscript(error)) => {
+                eprintln!(
+                    "[recordings] cannot poll {} ({error}); uploading again",
+                    job.note_rel
+                );
+                write_recording_status(
+                    &job.note_path,
+                    RECORDING_STATUS_PROCESSING,
+                    None,
+                    Some(None),
+                    None,
+                )
+                .map_err(CloudStop::Failed)?;
+            }
+            result => return finish_cloud_step(job, true, resumable, result),
+        }
+    }
+    let audio_bytes = fs::read(&job.audio_path).map_err(|error| CloudStop::Failed(error.to_string()))?;
+    let id = match session.submit(audio_bytes, api_key) {
+        Ok(id) => id,
+        Err(error) => return finish_cloud_step(job, false, resumable, Err(error)),
+    };
+    if resumable {
+        // From now on an interrupted wait polls instead of uploading again.
+        if let Err(error) = write_recording_status(
+            &job.note_path,
+            RECORDING_STATUS_PROCESSING,
+            None,
+            Some(Some(id.clone())),
+            None,
+        ) {
+            eprintln!(
+                "[recordings] failed to keep the transcript id for {}: {}",
+                job.note_rel, error
+            );
+        }
+    }
+    finish_cloud_step(job, true, resumable, session.wait_for(&id, api_key))
+}
+
+/// Network trouble on a phone leaves the recording to resume: a submitted
+/// job keeps `processing` and its id (only the result is missing), anything
+/// earlier waits as `pending`. The error is kept for the status line.
+fn finish_cloud_step(
+    job: &QueuedTranscriptionJob,
+    submitted: bool,
+    resumable: bool,
+    result: Result<assembly::AssemblyTranscript, assembly::AssemblyError>,
+) -> Result<assembly::AssemblyTranscript, CloudStop> {
+    match result {
+        Ok(transcript) => Ok(transcript),
+        Err(assembly::AssemblyError::Transient(error)) if resumable => {
+            let status = if submitted {
+                RECORDING_STATUS_PROCESSING
+            } else {
+                RECORDING_STATUS_PENDING
+            };
+            write_recording_status(&job.note_path, status, Some(error.clone()), None, None)
+                .map_err(CloudStop::Failed)?;
+            eprintln!(
+                "[recordings] {} will resume later: {}",
+                job.note_rel, error
+            );
+            Err(CloudStop::Later)
+        }
+        Err(error) => Err(CloudStop::Failed(error.into_message())),
+    }
 }
 
 fn complete_transcription(
@@ -1034,6 +1232,7 @@ fn queue_recordings_with_method(
 ) -> Result<RecordingTranscriptionQueueResult, String> {
     let recordings = collect_recording_notes(root)?;
     let active_recordings = active_transcription_note_paths();
+    let now = now_ms().unwrap_or(0);
     let mut scanned = 0usize;
     let mut skipped = 0usize;
     let mut candidates = Vec::new();
@@ -1049,16 +1248,19 @@ fn queue_recordings_with_method(
         }
 
         let is_active = active_recordings.contains(&recording.note_rel);
-        if !should_auto_queue_recording(&recording.status, is_active, recording.error.as_deref()) {
+        if !should_auto_queue_recording(&recording.status, is_active, recording.error.as_deref())
+            || left_to_its_phone(&recording, method, now)
+        {
             skipped += 1;
             continue;
         }
 
-        update_recording_note_status(
+        let resume_id = resume_id_for(&recording, method);
+        write_recording_status(
             &recording.note_path,
             crate::RECORDING_STATUS_QUEUED,
             None,
-            None,
+            cloud_id_while_queued(&resume_id),
             None,
         )?;
         candidates.push(QueuedTranscriptionJob {
@@ -1067,20 +1269,21 @@ fn queue_recordings_with_method(
             audio_path: recording.audio_path,
             method: method.clone(),
             replace_note_body: true,
+            resume_id,
         });
     }
 
-    let queued = {
+    let queued_paths = {
         let queue = transcription_queue_state();
         let mut state = queue.lock().expect("transcription queue poisoned");
-        let mut added = 0usize;
+        let mut added = Vec::new();
         for job in candidates {
             if state.known_recordings.contains(&job.note_rel) {
                 continue;
             }
             state.known_recordings.insert(job.note_rel.clone());
+            added.push(job.note_rel.clone());
             state.pending.push_back(job);
-            added += 1;
         }
         added
     };
@@ -1090,9 +1293,10 @@ fn queue_recordings_with_method(
 
     Ok(RecordingTranscriptionQueueResult {
         scanned,
-        queued,
+        queued: queued_paths.len(),
         skipped,
         in_flight,
+        queued_paths,
     })
 }
 
@@ -1117,15 +1321,16 @@ pub fn retrigger_single_transcription(
     note_rel: &str,
     method: TranscriptionMethod,
 ) -> Result<(), String> {
-    retrigger_with_options(root, note_rel, method, true)
+    retrigger_with_options(root, note_rel, method, true).map(|_| ())
 }
 
+/// Returns the queued note path, or `None` when it was already queued.
 fn retrigger_with_options(
     root: &Path,
     note_rel: &str,
     method: TranscriptionMethod,
     replace_note_body: bool,
-) -> Result<(), String> {
+) -> Result<Option<String>, String> {
     let note_rel = sanitize_relative(note_rel)?
         .to_string_lossy()
         .replace('\\', "/");
@@ -1149,9 +1354,16 @@ fn retrigger_with_options(
         let queue = transcription_queue_state();
         let mut state = queue.lock().expect("transcription queue poisoned");
         if state.known_recordings.contains(&note_rel) {
-            return Ok(());
+            return Ok(None);
         }
-        update_recording_note_status(&note_path, crate::RECORDING_STATUS_QUEUED, None, None, None)?;
+        let resume_id = resume_id_for(&info, &method);
+        write_recording_status(
+            &note_path,
+            crate::RECORDING_STATUS_QUEUED,
+            None,
+            cloud_id_while_queued(&resume_id),
+            None,
+        )?;
         state.known_recordings.insert(note_rel.to_string());
         state.pending.push_back(QueuedTranscriptionJob {
             note_rel: note_rel.to_string(),
@@ -1159,11 +1371,12 @@ fn retrigger_with_options(
             audio_path: info.audio_path,
             method,
             replace_note_body,
+            resume_id,
         });
     }
 
     spawn_transcription_worker_if_needed();
-    Ok(())
+    Ok(Some(note_rel))
 }
 
 #[cfg(test)]
@@ -1202,8 +1415,10 @@ mod tests {
             audio_path: audio_path.clone(),
             method: TranscriptionMethod::AssemblyAi {
                 api_key: "synthetic".into(),
+                resumable: false,
             },
             replace_note_body: true,
+            resume_id: None,
         };
         let whisper = r#"{"text":"Local transcript.","segments":[]}"#;
         complete_transcription(
@@ -1386,6 +1601,7 @@ mod tests {
         // No worker should start until the audio has arrived.
         let method = TranscriptionMethod::AssemblyAi {
             api_key: String::new(),
+            resumable: false,
         };
         for status in [
             RECORDING_STATUS_PENDING,
@@ -1444,6 +1660,241 @@ mod tests {
         assert!(validate_audio_payload(&valid, "m4a").is_ok());
         assert!(validate_audio_payload(&interrupted, "m4a").is_err());
         assert!(validate_audio_payload(&interrupted, "webm").is_ok());
+    }
+
+    // ── Phone cloud jobs (synthetic notes, loopback mock server only) ─────────
+
+    use super::assembly::{
+        mock::{serve, step},
+        AssemblySession,
+    };
+
+    const KEY: &str = "synthetic-test-key";
+
+    /// A temporary root with one recording note (and its audio).
+    fn phone_fixture(tag: &str, front: &str) -> (std::path::PathBuf, std::path::PathBuf) {
+        use super::*;
+        let root = std::env::temp_dir().join(format!("type-phone-{tag}-{}", Uuid::now_v7()));
+        fs::create_dir_all(root.join("_system/stream")).unwrap();
+        fs::create_dir_all(root.join("_system/_recordings")).unwrap();
+        crate::ensure_security_unlocked_for_app(&AppEnv::new(root.join("app"))).unwrap();
+        fs::write(root.join("_system/_recordings/take.m4a"), b"synthetic audio").unwrap();
+        let note = root.join("_system/stream/take.md");
+        fs::write(&note, format!(
+            "---\nid: fixture\ntype: audio_recording\ncustom: retained\nrecording_audio_path: _system/_recordings/take.m4a\n{front}---\n"
+        )).unwrap();
+        (root, note)
+    }
+
+    fn info(root: &std::path::Path) -> super::RecordingNoteInfo {
+        super::collect_recording_notes(root).unwrap().remove(0)
+    }
+
+    fn phone_job(
+        recording: &super::RecordingNoteInfo,
+        method: &super::TranscriptionMethod,
+    ) -> super::QueuedTranscriptionJob {
+        super::QueuedTranscriptionJob {
+            note_rel: recording.note_rel.clone(),
+            note_path: recording.note_path.clone(),
+            audio_path: recording.audio_path.clone(),
+            method: method.clone(),
+            replace_note_body: true,
+            resume_id: super::resume_id_for(recording, method),
+        }
+    }
+
+    fn phone() -> super::TranscriptionMethod {
+        super::TranscriptionMethod::AssemblyAi {
+            api_key: KEY.into(),
+            resumable: true,
+        }
+    }
+
+    #[test]
+    fn phone_job_keeps_its_transcript_id_and_resumes_by_polling() {
+        use super::*;
+        let (root, note) = phone_fixture("resume", "transcription_status: pending\n");
+        // Submitted, then the poll fails as it does after a suspension.
+        let (base, server) = serve(vec![
+            step("POST /upload ", 200, r#"{"upload_url":"https://fixture.invalid/a"}"#),
+            step("POST /transcript ", 200, r#"{"id":"phone-id","status":"queued"}"#),
+            step("GET /transcript/phone-id ", 503, "unavailable"),
+        ]);
+        let job = phone_job(&info(&root), &phone());
+        assert!(job.resume_id.is_none());
+        let stop = run_assembly_job(&AssemblySession::mock(&base, 3), &job, KEY, true);
+        assert!(matches!(stop, Err(CloudStop::Later)));
+        server.join().unwrap();
+        let waiting = info(&root);
+        assert_eq!(waiting.status, RECORDING_STATUS_PROCESSING);
+        assert_eq!(waiting.transcription_id.as_deref(), Some("phone-id"));
+        assert!(waiting.error.is_some());
+        assert!(fs::read_to_string(&note).unwrap().contains("custom: retained"));
+
+        // A scan after relaunch resumes it (not active in this process).
+        assert!(should_auto_queue_recording(&waiting.status, false, None));
+        let resumed = phone_job(&waiting, &phone());
+        assert_eq!(resumed.resume_id.as_deref(), Some("phone-id"));
+        let (base, server) = serve(vec![step(
+            "GET /transcript/phone-id ",
+            200,
+            r#"{"id":"phone-id","status":"completed","text":"Привет, phone!"}"#,
+        )]);
+        let result = run_assembly_job(&AssemblySession::mock(&base, 3), &resumed, KEY, true)
+            .ok()
+            .unwrap();
+        assert_eq!(server.join().unwrap().len(), 1, "no second upload");
+        complete_transcription(
+            &resumed,
+            CompletedTranscription {
+                text: result.text,
+                id: Some(result.id),
+                json: Some(("assemblyai", result.json)),
+            },
+        )
+        .unwrap();
+        let raw = fs::read_to_string(&note).unwrap();
+        let (meta, body) = parse_note_front_matter(&raw);
+        assert_eq!(body.trim(), "Привет, phone!");
+        assert_eq!(meta.transcription_status.as_deref(), Some(RECORDING_STATUS_COMPLETED));
+        assert_eq!(meta.transcription_id.as_deref(), Some("phone-id"));
+        assert!(meta.transcription_error.is_none());
+        assert!(raw.contains("custom: retained"));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn phone_upload_trouble_waits_as_pending_and_desktop_jobs_still_fail() {
+        use super::*;
+        let (root, _) = phone_fixture("offline", "transcription_status: queued\n");
+        let (base, server) = serve(vec![
+            step("POST /upload ", 503, "unavailable"),
+            step("POST /upload ", 503, "unavailable"),
+            step("POST /upload ", 401, "Invalid API key"),
+        ]);
+        let session = AssemblySession::mock(&base, 1);
+        let job = phone_job(&info(&root), &phone());
+        assert!(matches!(run_assembly_job(&session, &job, KEY, true), Err(CloudStop::Later)));
+        let waiting = info(&root);
+        assert_eq!(waiting.status, RECORDING_STATUS_PENDING);
+        assert!(waiting.error.is_some() && waiting.transcription_id.is_none());
+        assert!(should_auto_queue_recording(&waiting.status, false, waiting.error.as_deref()));
+        // The desktop's queue keeps failing such jobs, as before.
+        assert!(matches!(run_assembly_job(&session, &job, KEY, false), Err(CloudStop::Failed(_))));
+        // A refused key fails a phone job too.
+        assert!(matches!(run_assembly_job(&session, &job, KEY, true), Err(CloudStop::Failed(_))));
+        server.join().unwrap();
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn unknown_transcript_is_uploaded_again() {
+        use super::*;
+        let (root, _) = phone_fixture(
+            "foreign",
+            "transcription_status: processing\ntranscription_id: foreign-id\n",
+        );
+        let job = phone_job(&info(&root), &phone());
+        assert_eq!(job.resume_id.as_deref(), Some("foreign-id"));
+        let (base, server) = serve(vec![
+            step("GET /transcript/foreign-id ", 404, "not found"),
+            step("POST /upload ", 200, r#"{"upload_url":"https://fixture.invalid/a"}"#),
+            step("POST /transcript ", 200, r#"{"id":"new-id","status":"queued"}"#),
+            step("GET /transcript/new-id ", 200, r#"{"id":"new-id","status":"completed","text":"ok"}"#),
+        ]);
+        let result = run_assembly_job(&AssemblySession::mock(&base, 2), &job, KEY, true)
+            .ok()
+            .unwrap();
+        server.join().unwrap();
+        assert_eq!(result.id, "new-id");
+        assert_eq!(info(&root).transcription_id.as_deref(), Some("new-id"));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn other_devices_leave_a_phone_job_alone_until_the_grace_ends() {
+        use super::*;
+        let now = 10 * CLOUD_RESULT_GRACE_MS;
+        let mut recording = RecordingNoteInfo {
+            note_rel: "note.md".into(),
+            note_path: "note.md".into(),
+            audio_rel: "a.m4a".into(),
+            audio_path: "a.m4a".into(),
+            status: RECORDING_STATUS_PROCESSING.into(),
+            error: None,
+            transcription_id: Some("phone-id".into()),
+            created_ms: None,
+            updated_ms: Some(now - 60_000),
+        };
+        let desktop_cloud = TranscriptionMethod::AssemblyAi {
+            api_key: KEY.into(),
+            resumable: false,
+        };
+        let provider = TranscriptionMethod::Provider {
+            provider: Arc::new(Fixed("unused")),
+        };
+        assert!(left_to_its_phone(&recording, &provider, now));
+        assert!(left_to_its_phone(&recording, &desktop_cloud, now));
+        assert!(!left_to_its_phone(&recording, &phone(), now), "the phone resumes it");
+        recording.updated_ms = Some(now - CLOUD_RESULT_GRACE_MS);
+        assert!(!left_to_its_phone(&recording, &provider, now), "abandoned: recover");
+        recording.updated_ms = Some(now - 60_000);
+        recording.status = RECORDING_STATUS_COMPLETED.into();
+        assert!(!left_to_its_phone(&recording, &provider, now));
+        recording.status = RECORDING_STATUS_QUEUED.into();
+        recording.transcription_id = None;
+        assert!(!left_to_its_phone(&recording, &provider, now), "no id: as before");
+        assert!(resume_id_for(&recording, &phone()).is_none());
+    }
+
+    struct Fixed(&'static str);
+    impl super::TranscriptionProvider for Fixed {
+        fn id(&self) -> String {
+            "fixed".into()
+        }
+        fn transcribe(&self, _: &std::path::Path) -> Result<String, String> {
+            Ok(self.0.into())
+        }
+    }
+
+    #[test]
+    fn a_stale_phone_job_is_recovered_by_another_queue_and_forgets_its_id() {
+        use super::*;
+        let fresh = now_ms().unwrap();
+        let (root, note) = phone_fixture(
+            "stale",
+            &format!("transcription_status: processing\ntranscription_id: phone-id\ntranscription_updated_ms: {fresh}\n"),
+        );
+        let provider = TranscriptionMethod::Provider {
+            provider: Arc::new(Fixed("Recovered transcript.")),
+        };
+        let before = fs::read(&note).unwrap();
+        let skipped = queue_recordings_with_method(&root, &provider).unwrap();
+        assert_eq!((skipped.queued, skipped.skipped), (0, 1));
+        assert_eq!(fs::read(&note).unwrap(), before, "a waiting phone job is untouched");
+
+        let stale = fresh - CLOUD_RESULT_GRACE_MS - 1;
+        let raw = String::from_utf8(before).unwrap();
+        fs::write(&note, raw.replace(&fresh.to_string(), &stale.to_string())).unwrap();
+        let queued = queue_recordings_with_method(&root, &provider).unwrap();
+        assert_eq!(queued.queued_paths, vec!["_system/stream/take.md".to_string()]);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        // A read can land mid-write (the file is rewritten in place).
+        let completed = || {
+            collect_recording_notes(&root)
+                .unwrap()
+                .first()
+                .is_some_and(|recording| recording.status == RECORDING_STATUS_COMPLETED)
+        };
+        while !completed() {
+            assert!(std::time::Instant::now() < deadline, "worker did not finish");
+            thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let (meta, body) = parse_note_front_matter(&fs::read_to_string(&note).unwrap());
+        assert_eq!(body.trim(), "Recovered transcript.");
+        assert!(meta.transcription_id.is_none());
+        fs::remove_dir_all(root).unwrap();
     }
 }
 
