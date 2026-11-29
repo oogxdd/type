@@ -1,5 +1,28 @@
 # Native iOS migration journal
 
+## 2026-11-29 — the list shows at once and reads only changed notes
+
+On the owner's XR (≈7.7k notes) the lists filled seconds after launch: each
+launch read every note's summary (39 requests of 200).
+- `NotesModel.restoreList()` shows the list as last read
+  (`LibrarySnapshot`: tree, summaries and each file's `NoteStamp`, taken
+  before its summary was read). `FileLibrarySnapshots` keeps it in Caches
+  and keeps none when encryption is enabled (no plaintext previews).
+- `refresh()` then `stat`s every note (`RustNotesRepository.stamps`, the
+  active profile's root from `get_profiles`) and reads only summaries whose
+  stamp changed or that are new. A summary re-read after a save or sync
+  drops its stamp, so the next launch reads it again. A full read that
+  started earlier and lands later is dropped.
+- Until the first read of the run, a save or sync reads the library rather
+  than patching the stored list.
+- Bug fixed: `updateTouched()` asked core for all changed summaries at once;
+  over 200 (core's cap) it failed and the list stayed stale until relaunch.
+  Summaries are now read in batches of 200 everywhere.
+
+Verified: `swift test` (60; the 200 test fails without the fix), simulator
+build with 3000 synthetic notes (snapshot holds 3000 summaries and stamps).
+Not checked on the phone yet.
+
 ## 2026-11-28 — no locked page at launch, during sync or while pairing
 
 First ad-hoc build on the owner's iPhone XR showed three freezes:

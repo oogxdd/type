@@ -84,6 +84,9 @@ struct LibraryHome: View {
             // The page and the menu work before the library is read: a big
             // one takes seconds, and the lists fill when it is.
             model.restore()
+            // The list as last read shows in a moment; the read then only
+            // reads the notes changed since.
+            let list = Task { await model.restoreList() }
             if model.draft == nil { startPage() }
             // A take cut off by a crash, force quit or dead battery is
             // encoded now and imported with the next Stop, page change or sync.
@@ -97,6 +100,7 @@ struct LibraryHome: View {
                 guard !microphone.recording else { return }
                 try await finishAudio(scheduleSync: false).value
             }
+            await list.value
             await model.refresh()
             // Phone transcriptions owed from earlier runs (docs/IOS_TRANSCRIPTION.md).
             Task { await transcription.resumeTranscriptions() }

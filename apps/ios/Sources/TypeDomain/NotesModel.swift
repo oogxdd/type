@@ -37,6 +37,16 @@ import Observation
     private var waiters: [CheckedContinuation<Void, Never>] = []
     /// Full library reads in flight.
     private var reads = 0
+    /// The last full read started: an earlier one landing after it is dropped.
+    private var readGeneration = 0
+    /// The library has been read in this run. A stored list may show before.
+    private var loaded = false
+    /// The stamp each summary was read under. A summary re-read without one
+    /// loses it, so the next full read reads it again.
+    private var stamps: [String: NoteStamp] = [:]
+    private let snapshots: (any LibrarySnapshotStore)?
+    private let snapshotDelay: Duration
+    private var snapshotWrite: Task<Void, Never>?
     /// The recovery file follows the draft: typing writes it at most every
     /// `recoveryInterval`, one write at a time and in order, so a late write
     /// never replaces a newer state. `preserveDraft` waits for it.
@@ -47,9 +57,12 @@ import Observation
     private var recoveryWriter: Task<Bool, Never>?
     static let recoveryInterval: Duration = .milliseconds(300)
 
-    public init(repository: any NotesRepository, recovery: any DraftRecovery) {
+    public init(repository: any NotesRepository, recovery: any DraftRecovery,
+                snapshots: (any LibrarySnapshotStore)? = nil, snapshotDelay: Duration = .seconds(1)) {
         self.repository = repository
         self.recovery = recovery
+        self.snapshots = snapshots
+        self.snapshotDelay = snapshotDelay
     }
 
     public func start() async {
@@ -67,28 +80,72 @@ import Observation
         catch { self.error = "Could not restore draft: \(error.localizedDescription)" }
     }
 
+    /// The list as this device last read it, until `refresh` reads the
+    /// library: a big one takes seconds, this takes a moment.
+    public func restoreList() async {
+        guard tree == nil, let snapshot = await snapshots?.load(), tree == nil else { return }
+        tree = snapshot.tree
+        summaries = Dictionary(snapshot.summaries.map { ($0.path, $0) }, uniquingKeysWith: { $1 })
+        stamps = snapshot.stamps
+        revision += 1
+    }
+
+    /// Read the library. Only notes whose file changed since their summary
+    /// was read (or that have no summary) are read again.
     public func refresh() async {
         reads += 1
         defer { reads -= 1 }
+        readGeneration += 1
+        let generation = readGeneration
         touched = []
         do {
             let next = try await repository.tree()
+            guard generation == readGeneration else { return }
             tree = next
-            // Core caps summaries at 200. Keep full bodies out of list state.
-            func paths(_ folder: Folder) -> [String] {
-                folder.notes.map(\.path) + folder.children.flatMap(paths)
-            }
-            let all = paths(next)
+            let all = next.allNotePaths
+            // Taken before the summaries are read: a note written meanwhile
+            // has a newer stamp next time and is read again then.
+            let current = try await repository.stamps(paths: all)
             var nextSummaries: [String: NoteSummary] = [:]
-            for offset in stride(from: 0, to: all.count, by: 200) {
-                let batch = Array(all[offset..<min(offset + 200, all.count)])
-                for summary in try await repository.summaries(paths: batch) {
-                    nextSummaries[summary.path] = summary
+            var unread: [String] = []
+            for path in all {
+                if let stamp = current[path], stamps[path] == stamp, let kept = summaries[path] {
+                    nextSummaries[path] = kept
+                } else {
+                    unread.append(path)
                 }
             }
+            for summary in try await readSummaries(unread) { nextSummaries[summary.path] = summary }
+            guard generation == readGeneration else { return }
+            tree = next
             summaries = nextSummaries
+            stamps = current
+            loaded = true
             revision += 1
-        } catch { self.error = error.localizedDescription }
+            keepSnapshot()
+        } catch { if generation == readGeneration { self.error = error.localizedDescription } }
+    }
+
+    /// Core caps summaries at 200 per request. Keep full bodies out of list state.
+    private func readSummaries(_ paths: [String]) async throws -> [NoteSummary] {
+        var read: [NoteSummary] = []
+        for offset in stride(from: 0, to: paths.count, by: 200) {
+            read += try await repository.summaries(paths: Array(paths[offset..<min(offset + 200, paths.count)]))
+        }
+        return read
+    }
+
+    /// Store the list a moment after it changes, once for a burst of changes.
+    private func keepSnapshot() {
+        guard let snapshots else { return }
+        snapshotWrite?.cancel()
+        snapshotWrite = Task { [weak self, snapshotDelay] in
+            try? await Task.sleep(for: snapshotDelay)
+            guard !Task.isCancelled, let self, self.loaded, let tree = self.tree else { return }
+            // Encoded and written off the main thread by the store.
+            await snapshots.store(LibrarySnapshot(tree: tree, summaries: Array(self.summaries.values),
+                                                  stamps: self.stamps))
+        }
     }
 
     /// A note written outside the editor (a recording's note) for the list.
@@ -110,9 +167,10 @@ import Observation
     /// only the summaries of the notes written or deleted since.
     public func updateTouched() async {
         guard !touched.isEmpty else { return }
-        // The first read is still going: saves since then stay touched, for
-        // the next update. A second full read could land first and lose them.
-        guard tree != nil else { if reads == 0 { await refresh() }; return }
+        // The first read is still going (a stored list may show meanwhile):
+        // saves since then stay touched, for the next update. A second full
+        // read could land first and lose them.
+        guard loaded else { if reads == 0 { await refresh() }; return }
         let paths = touched
         touched = []
         do {
@@ -120,11 +178,15 @@ import Observation
             let present = paths.filter { path in
                 next.find((path as NSString).deletingLastPathComponent)?.notes.contains { $0.path == path } == true
             }
-            let fresh = try await repository.summaries(paths: present.sorted())
+            let fresh = try await readSummaries(present.sorted())
             tree = next
-            for path in paths where !present.contains(path) { summaries[path] = nil }
+            for path in paths {
+                stamps[path] = nil
+                if !present.contains(path) { summaries[path] = nil }
+            }
             for summary in fresh { summaries[summary.path] = summary }
             revision += 1
+            keepSnapshot()
         } catch {
             touched.formUnion(paths)
             self.error = error.localizedDescription
@@ -176,21 +238,20 @@ import Observation
     /// everything when the window opens.
     public func apply(_ changes: SyncChanges) async {
         guard started else { return }
-        guard tree != nil, !changes.reset_required else { await refresh(); return }
+        // A stored list is not the one these changes follow: read it all.
+        guard loaded, !changes.reset_required else { await refresh(); return }
         guard !changes.isEmpty else { return }
         let existing = Set(changes.entries.map(\.path))
         let paths = changes.notePaths.filter(existing.contains)
-        var fresh: [NoteSummary] = []
-        do {
-            for offset in stride(from: 0, to: paths.count, by: 200) {
-                fresh += try await repository.summaries(paths: Array(paths[offset..<min(offset + 200, paths.count)]))
-            }
-        } catch { await refresh(); return }
+        let fresh: [NoteSummary]
+        do { fresh = try await readSummaries(paths) } catch { await refresh(); return }
         guard let current = tree else { await refresh(); return }
         tree = current.applying(changes)
+        for path in changes.notePaths + changes.removed_paths { stamps[path] = nil }
         for path in changes.removed_paths where !existing.contains(path) { summaries[path] = nil }
         for summary in fresh { summaries[summary.path] = summary }
         revision += 1
+        keepSnapshot()
     }
 
     /// The open note after a sync touched it. A clean draft takes the new

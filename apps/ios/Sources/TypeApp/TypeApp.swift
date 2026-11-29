@@ -72,7 +72,9 @@ import TypeCoreAdapter
                                                     appropriateFor: nil, create: true)
         let repository = try RustNotesRepository(appData: root, documents: documents)
         let notes = NotesModel(repository: repository,
-                               recovery: FileDraftRecovery(url: root.appendingPathComponent("draft.json")))
+                               recovery: FileDraftRecovery(url: root.appendingPathComponent("draft.json")),
+                               snapshots: FileLibrarySnapshots(url: URL.cachesDirectory
+                                   .appendingPathComponent("TypeSwift/library-list.json")))
         let sync = LibrarySync(model: notes, root: root)
         let library = (model: notes, sync: sync, transcription: LibraryTranscription(model: notes, sync: sync))
         opened = library

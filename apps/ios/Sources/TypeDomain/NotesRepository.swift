@@ -17,9 +17,12 @@ public struct Folder: Codable, Sendable, Identifiable, Equatable {
         if self.path == path { return self }
         return children.lazy.compactMap { $0.find(path) }.first
     }
+
+    /// Every note in this folder and below it.
+    public var allNotePaths: [String] { notes.map(\.path) + children.flatMap(\.allNotePaths) }
 }
 
-public struct NoteSummary: Decodable, Sendable {
+public struct NoteSummary: Codable, Sendable {
     public let path: String
     public let title: String
     public let second_line: String
@@ -28,7 +31,7 @@ public struct NoteSummary: Decodable, Sendable {
 }
 
 /// The frontmatter fields the lists read. Core parses them; Swift never does.
-public struct NoteMeta: Decodable, Sendable {
+public struct NoteMeta: Codable, Sendable {
     public let created_ms: Int64?
     public let archived_ms: Int64?
     public let reviewed_ms: Int64?
@@ -52,6 +55,52 @@ public protocol NotesRepository: Sendable {
     func create(folder: String, body: String) async throws -> String
     func write(path: String, body: String, baseline: String) async throws
     func delete(path: String, baseline: String) async throws
+    /// Each note file's stamp, to tell which summaries the list can keep.
+    /// A note left out is read again.
+    func stamps(paths: [String]) async throws -> [String: NoteStamp]
+}
+
+public extension NotesRepository {
+    /// No stamps: every summary is read again.
+    func stamps(paths: [String]) async throws -> [String: NoteStamp] { [:] }
+}
+
+/// A note file's modification time and size. A summary read after its
+/// stamp was taken still holds while the stamp is the same.
+public struct NoteStamp: Codable, Sendable, Equatable {
+    public let seconds: Int64
+    public let nanoseconds: Int64
+    public let size: Int64
+
+    public init(seconds: Int64, nanoseconds: Int64, size: Int64) {
+        self.seconds = seconds
+        self.nanoseconds = nanoseconds
+        self.size = size
+    }
+}
+
+/// The list as this device last read it: shown at launch, until the library
+/// is read, and the summaries whose stamps still hold are not read again.
+public struct LibrarySnapshot: Codable, Sendable {
+    public static let format = 1
+    public var format = Self.format
+    public var tree: Folder
+    public var summaries: [NoteSummary]
+    /// Taken before the summaries were read.
+    public var stamps: [String: NoteStamp]
+
+    public init(tree: Folder, summaries: [NoteSummary], stamps: [String: NoteStamp]) {
+        self.tree = tree
+        self.summaries = summaries
+        self.stamps = stamps
+    }
+}
+
+/// Device-local, never a source of truth for notes. An implementation may
+/// decline to keep titles (an encrypted library) and then loads nothing.
+public protocol LibrarySnapshotStore: Sendable {
+    func load() async -> LibrarySnapshot?
+    func store(_ snapshot: LibrarySnapshot) async
 }
 
 public struct Draft: Codable, Sendable, Equatable {
