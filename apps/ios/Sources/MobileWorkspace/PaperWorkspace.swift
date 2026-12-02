@@ -24,6 +24,8 @@ public struct PaperWorkspace<MenuRows: View>: View {
     let hasNext: Bool
     /// The page's finished take, if any, for the player.
     let audio: URL?
+    /// A saved note can still have a transcript when its audio is off-device.
+    let audioUnavailable: String?
     /// A saved note opened by browsing rather than the page being written:
     /// no Record or placeholder, the date on top and the player under it.
     let viewing: Bool
@@ -126,7 +128,7 @@ public struct PaperWorkspace<MenuRows: View>: View {
                 pair: @escaping (String) async throws -> Void,
                 previousPage: (() async -> Bool)? = nil, hasPrevious: Bool = false,
                 nextPage: (() async -> Bool)? = nil, hasNext: Bool = false, audio: URL? = nil,
-                viewing: Bool = false, date: Date? = nil,
+                audioUnavailable: String? = nil, viewing: Bool = false, date: Date? = nil,
                 notes: @escaping () -> [NoteListItem] = { [] },
                 openNote: @escaping (String) async -> Bool = { _ in false },
                 folders: (() -> FolderLibrary)? = nil, libraryRevision: Int = 0,
@@ -139,7 +141,8 @@ public struct PaperWorkspace<MenuRows: View>: View {
         self.sync = sync; self.pair = pair
         self.previousPage = previousPage; self.hasPrevious = previousPage != nil && hasPrevious
         self.nextPage = nextPage; self.hasNext = nextPage != nil && hasNext
-        self.audio = audio; self.viewing = viewing; self.date = date
+        self.audio = audio; self.audioUnavailable = audioUnavailable
+        self.viewing = viewing; self.date = date
         self.notes = notes; self.openNote = openNote
         self.folders = folders; self.libraryRevision = libraryRevision
         self.syncSource = syncInfo
@@ -389,7 +392,13 @@ public struct PaperWorkspace<MenuRows: View>: View {
             playback.load(source.audio)
         }
         .onChange(of: microphone.recording) { _, active in
-            if active { recordedPage = pageID }
+            if active {
+                recordedPage = pageID
+                preferences = false
+                settings = false
+                syncOpen = false
+                actionsOpen = false
+            }
             controlsVisible = true
         }
         .onChange(of: menuOpen) { _, open in
@@ -642,7 +651,7 @@ public struct PaperWorkspace<MenuRows: View>: View {
     }
 
     /// Room under the date line for the player while viewing an audio note.
-    private var headerDrop: CGFloat { viewing && audio != nil ? 64 : 0 }
+    private var headerDrop: CGFloat { viewing && (audio != nil || audioUnavailable != nil) ? 64 : 0 }
 
     private var dateTitle: String? {
         guard let date else { return nil }
@@ -674,13 +683,19 @@ public struct PaperWorkspace<MenuRows: View>: View {
             if audio != nil {
                 AudioPlayerRow(playback: playback)
                     .padding(.horizontal, 20)
+            } else if let audioUnavailable {
+                Text(audioUnavailable)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
+                    .padding(.horizontal, 20)
             }
         }
         .padding(.top, insets.top + 8)
         .padding(.leading, insets.leading).padding(.trailing, insets.trailing)
         .padding(.bottom, 8)
         .background {
-            if audio != nil {
+            if headerDrop > 0 {
                 theme.background
                     .mask(LinearGradient(stops: [.init(color: .black, location: 0.85), .init(color: .clear, location: 1)],
                                          startPoint: .top, endPoint: .bottom))

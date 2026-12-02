@@ -47,6 +47,7 @@ import Observation
             if player == nil {
                 let next = try AVAudioPlayer(contentsOf: url)
                 next.prepareToPlay()
+                next.currentTime = position
                 player = next
                 if duration == 0 { duration = next.duration }
             }
@@ -73,7 +74,10 @@ import Observation
         player = nil
         playing = false
         position = 0
-        if active { try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation) }
+        let session = AVAudioSession.sharedInstance()
+        if active && session.category == .playback {
+            try? session.setActive(false, options: .notifyOthersOnDeactivation)
+        }
     }
 
     private func tick() {

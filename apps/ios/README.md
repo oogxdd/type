@@ -30,12 +30,16 @@ hint takes the header's place, and on the first note it says so. While
 browsing back, a short pull up opens the next note and a long pull starts a new
 note. In TypeCapture the list is the phone's queue (pages already sent to the
 desktop are no longer on the phone); in Type it is the note's folder (Stream is
-newest first). A page with a recording shows a player (play/pause, waveform with
-tap to seek, time) next to the record button. The menu relists when a library
+newest first). Open a saved audio note to play or pause it under the date, tap
+its waveform to seek, or check its duration. Type shows a status message when
+the recording file is unavailable on the phone. A take on the current writing
+page shows its player next to the record button. The menu relists when a library
 refresh lands (Type refreshes it each time the menu opens).
 
 Recording works like Voice Memos: the red button turns into Stop, with a live
 level meter and timer. Tapping Record again after stopping starts a new take.
+Add Type Swift's small **Record** widget to your Home Screen to open the app
+and start recording in one tap.
 Stop files the page and a blank page replaces it at once, without the page
 transition. Recording keeps going in the background and with the screen locked
 (the `audio` background mode); a phone call or another app taking the audio

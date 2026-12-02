@@ -4,7 +4,12 @@ import SwiftUI
 import WidgetKit
 
 @main struct RecordingWidgets: WidgetBundle {
-    var body: some Widget { RecordingLiveActivityWidget() }
+    var body: some Widget {
+        RecordingLiveActivityWidget()
+        #if TYPE_HOME_SCREEN_WIDGET
+        RecordHomeWidget()
+        #endif
+    }
 }
 
 /// Lock Screen banner and Dynamic Island while a take records.

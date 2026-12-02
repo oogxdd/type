@@ -5,6 +5,11 @@ import TypeCoreBindings
 import TypeDomain
 
 struct LibraryHome: View {
+    private struct RecordingSource: Equatable {
+        let notePath: String
+        let audioPath: String
+    }
+
     @Bindable var model: NotesModel
     let sync: LibrarySync
     let transcription: LibraryTranscription
@@ -16,7 +21,9 @@ struct LibraryHome: View {
     @State private var busy = false
     @State private var loaded = false
     @State private var microphone = CaptureMicrophone()
+    @State private var startingRecording = false
     @State private var hasAudio = false
+    @State private var savedAudio: (source: RecordingSource, url: URL?, error: String?)?
     /// A saved note opened from the list or by browsing.
     @State private var browsed = false
     @State private var importing: Task<Void, Error>?
@@ -25,7 +32,15 @@ struct LibraryHome: View {
     @State private var replace = false
     private var recordingURL: URL { root.appendingPathComponent("pending-recording.m4a") }
 
+    private var recordingSource: RecordingSource? {
+        guard let notePath = model.openPath,
+              let audioPath = model.summaries[notePath]?.meta?.recording_audio_path else { return nil }
+        return RecordingSource(notePath: notePath, audioPath: audioPath)
+    }
+
     var body: some View {
+        let source = recordingSource
+        let resolved = savedAudio?.source == source ? savedAudio : nil
         PaperWorkspace(text: Binding(get: { model.draft?.body ?? "" }, set: { model.edit($0) }),
                        menuOpen: $menu, invitation: $invitation, pageID: pageID, editable: loaded && !busy && !model.isBusy,
                        microphone: microphone, attached: hasAudio, connection: sync.connection,
@@ -50,8 +65,9 @@ struct LibraryHome: View {
                        hasPrevious: loaded && neighbor(forward: false) != nil,
                        nextPage: { await browse(forward: true) },
                        hasNext: loaded && neighbor(forward: true) != nil,
-                       audio: hasAudio ? recordingURL : nil,
-                       viewing: browsed, date: noteDate,
+                       audio: hasAudio ? recordingURL : resolved?.url,
+                       audioUnavailable: hasAudio ? nil : resolved?.error,
+                       viewing: browsed || (!hasAudio && source != nil), date: noteDate,
                        notes: streamNotes, openNote: openListed,
                        folders: folderLibrary, libraryRevision: model.revision,
                        syncInfo: { sync.info }) {
@@ -80,6 +96,20 @@ struct LibraryHome: View {
             TranscriptionSettingsSection(transcription: transcription)
         }))
         .environment(\.libraryLoading, model.tree == nil && model.error == nil)
+        .task(id: source) {
+            guard let source else {
+                savedAudio = nil
+                return
+            }
+            do {
+                let path = try await getRecordingPlaybackPath(path: source.audioPath)
+                try Task.checkCancellation()
+                savedAudio = (source, URL(fileURLWithPath: path), nil)
+            } catch {
+                guard !Task.isCancelled else { return }
+                savedAudio = (source, nil, LibrarySync.message(error))
+            }
+        }
         .task {
             // The page and the menu work before the library is read: a big
             // one takes seconds, and the lists fill when it is.
@@ -97,7 +127,7 @@ struct LibraryHome: View {
             sync.beforeCycle = {
                 // A take being recorded stays out of this sync; a stopped one
                 // is filed first so its note goes along.
-                guard !microphone.recording else { return }
+                guard !startingRecording, !microphone.recording else { return }
                 try await finishAudio(scheduleSync: false).value
             }
             await list.value
@@ -115,6 +145,19 @@ struct LibraryHome: View {
             if CaptureMicrophone.interruptionBegan(notification) { microphone.stop() }
         }
         .onChange(of: microphone.recording) { _, recording in RecordingLiveActivity.show(recording, title: "Type") }
+        .onChange(of: StartRecordingIntent.request.requested && loaded && !busy && !model.isBusy && phase == .active,
+                  initial: true) { _, ready in
+            guard ready else { return }
+            StartRecordingIntent.request.requested = false
+            menu = false
+            guard !microphone.recording else { return }
+            perform {
+                try await leavePage(refreshLibrary: false)
+                startPage()
+                sync.auto.finishEdits()
+                try await startRecording()
+            }
+        }
         // Stop on the Lock Screen card files the page like the button does.
         .onReceive(NotificationCenter.default.publisher(for: StopRecordingIntent.stopRequested)) { _ in
             if microphone.recording { microphoneTapped() }
@@ -300,11 +343,17 @@ struct LibraryHome: View {
         } else {
             perform {
                 try await finishAudio().value
-                guard phase == .active else { return }
-                try await microphone.start { recordingURL }
-                hasAudio = FileManager.default.fileExists(atPath: recordingURL.path)
+                try await startRecording()
             }
         }
+    }
+
+    private func startRecording() async throws {
+        guard phase == .active else { return }
+        startingRecording = true
+        defer { startingRecording = false }
+        try await microphone.start { recordingURL }
+        hasAudio = FileManager.default.fileExists(atPath: recordingURL.path)
     }
 
     /// Stop files the page, as in TypeCapture: the take is in its recording
