@@ -12477,6 +12477,7 @@ dependencies = [
  "argon2 0.5.3",
  "base64 0.22.1",
  "chacha20poly1305",
+ "futures-util",
  "git2",
  "iroh",
  "iroh-blobs",

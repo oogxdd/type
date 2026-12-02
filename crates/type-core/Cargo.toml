@@ -10,6 +10,7 @@ name = "type_core"
 
 [dependencies]
 tempfile = "3"
+futures-util = { version = "0.3", default-features = false }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 regex = "1"

@@ -44,6 +44,14 @@ public struct DesktopConnection: Sendable {
     private var configuration: URL { root.appendingPathComponent("desktop.json") }
     public var configured: Bool { FileManager.default.fileExists(atPath: configuration.path) }
 
+    var syncDiagnostics: String {
+        let historyURL = root.appendingPathComponent("iroh/sync-diagnostics.log")
+        let history = (try? String(contentsOf: historyURL, encoding: .utf8)) ?? "No events recorded yet."
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "unknown"
+        let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "unknown"
+        return "Type iOS \(version) (\(build))\n\(history)"
+    }
+
     public var desktopName: String? {
         guard let data = try? Data(contentsOf: configuration),
               let pairing = try? JSONDecoder().decode(Pairing.self, from: data) else { return nil }

@@ -1,5 +1,20 @@
 # GPUI migration — handoff / live status
 
+## Iroh reconnect and sync diagnostics (2026-12-03)
+
+- Desktop Settings → Sync and native Swift Sync settings can copy recent local
+  transport events. The reports retain outcomes after successful retries and
+  do not contain note names, paths, network addresses, or pairing credentials.
+- Core starts refreshing routes for the paired endpoint two seconds into a
+  stalled dial. The regression uses a synthetic desktop and a stale port,
+  publishes the fresh address, and asserts that the phone reconnects to the
+  same Iroh identity without changing the supplied pairing.
+- Checks passed on macOS: 127 core tests, 121 GPUI tests (including the
+  Settings clipboard action), 60 Swift tests, a Swift simulator build, and
+  `type-ffi` compilation checks for `aarch64-apple-ios`.
+- Testing recovery across real Wi-Fi and relay transitions with updated
+  builds on a physical iPhone and Mac remains open.
+
 ## Published GPUI 0.4.15 Apple Silicon (2026-11-28)
 
 - Published [0.4.15](https://github.com/oogxdd/type/releases/tag/gpui-v0.4.15)
