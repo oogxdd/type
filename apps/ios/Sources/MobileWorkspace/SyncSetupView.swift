@@ -71,6 +71,12 @@ struct SyncSetupView: View {
                     } else if mode != .invitation {
                         Button("Paste pairing link") { mode = .paste; notice = nil }
                     }
+                    if mode == .setup {
+                        Button("Copy sync diagnostics") {
+                            UIPasteboard.general.string = connection.syncDiagnostics
+                            notice = "Sync diagnostics copied."
+                        }
+                    }
                     if let notice { Text(notice).font(.footnote).foregroundStyle(.secondary) }
                     if denied {
                         Button("Open iOS Settings") { if let url = URL(string: UIApplication.openSettingsURLString) { openURL(url) } }

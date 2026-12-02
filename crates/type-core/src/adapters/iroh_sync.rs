@@ -20,13 +20,16 @@
 //!    can race a connection teardown.
 
 mod capture;
+mod diagnostics;
 pub use capture::send_capture;
+pub(crate) use diagnostics::SyncJournal;
 
 use crate::{app_data_dir, AppEnv};
+use futures_util::StreamExt;
 use iroh::{
     endpoint::{presets, Connection, RecvStream, SendStream},
     protocol::{AcceptError, ProtocolHandler, Router},
-    Endpoint, EndpointAddr, EndpointId, SecretKey,
+    Endpoint, EndpointAddr, EndpointId, SecretKey, Watcher,
 };
 use iroh_blobs::{
     api::{Store as BlobStore, TempTag},
@@ -62,9 +65,8 @@ pub const IROH_CLIENT_PROXY_PORT: u16 = 19_418;
 /// On the same network this resolves in milliseconds; through a relay it is a
 /// wide-area round trip, so the budget is generous rather than snappy.
 const IROH_DIAL_TIMEOUT: Duration = Duration::from_secs(20);
-/// Budget for the second dial, which resolves the computer's current addresses
-/// through iroh's pkarr/DNS lookup. Slower: it involves a lookup first.
-const IROH_DISCOVERY_DIAL_TIMEOUT: Duration = Duration::from_secs(30);
+const IROH_DISCOVERY_DELAY: Duration = Duration::from_secs(2);
+const IROH_LOOKUP_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long the phone waits for a relay before publishing a blob ticket. Missing
 /// the deadline is not fatal — the desktop can still find the phone by id.
 const IROH_BLOB_PUBLISH_TIMEOUT: Duration = Duration::from_secs(20);
@@ -109,6 +111,10 @@ pub struct IrohClientStatus {
     /// The last transport failure, so a git error can be explained in terms of
     /// the connection rather than of a loopback port.
     pub last_error: Option<String>,
+}
+
+pub fn sync_diagnostics(app: &AppEnv) -> Option<String> {
+    SyncJournal::new(app).read()
 }
 
 #[derive(Clone, Serialize)]
@@ -227,6 +233,7 @@ pub struct IrohServerHandle {
     runtime: tokio::runtime::Runtime,
     router: Router,
     endpoint_id: String,
+    journal: SyncJournal,
 }
 
 impl IrohServerHandle {
@@ -254,10 +261,15 @@ impl IrohServerHandle {
 
     pub fn stop(self) {
         let Self {
-            runtime, router, ..
+            runtime,
+            router,
+            journal,
+            ..
         } = self;
+        let id = router.endpoint().id();
         let _ = runtime.block_on(router.shutdown());
         runtime.shutdown_background();
+        journal.record_endpoint("desktop Iroh server", "stopped", id, None);
     }
 }
 
@@ -291,6 +303,7 @@ pub fn start_iroh_sync_server(
     pairing_token: Arc<Mutex<String>>,
     consumed_pairing_tokens: Arc<Mutex<Vec<(String, Instant)>>>,
 ) -> Result<IrohServerHandle, String> {
+    let journal = SyncJournal::new(app);
     let secret = load_or_create_secret(app, "server.key")?;
     // The post-0.35 blob store is a rewrite with a different on-disk format.
     // Keep its cache isolated so an experimental upgrade cannot corrupt an
@@ -335,14 +348,40 @@ pub fn start_iroh_sync_server(
     // it in the background lets the QR appear immediately and upgrade itself:
     // `ticket()` is recomputed on every status poll.
     let relay_endpoint = router.endpoint().clone();
-    let relay_id = endpoint_id.clone();
+    journal.record_endpoint(
+        "desktop Iroh server",
+        "listening",
+        relay_endpoint.id(),
+        None,
+    );
+    let address_journal = journal.clone();
     runtime.spawn(async move {
-        relay_endpoint.online().await;
-        match relay_endpoint.addr().relay_urls().next() {
-            Some(relay) => {
-                eprintln!("[iroh-sync] desktop endpoint {relay_id} reachable via {relay}")
+        let mut previous = None;
+        let addresses = relay_endpoint.watch_addr().stream();
+        tokio::pin!(addresses);
+        while let Some(address) = addresses.next().await {
+            let relay = address.relay_urls().next().cloned();
+            if previous.as_ref() != Some(&relay) {
+                let state = if relay.is_some() {
+                    "advertised"
+                } else {
+                    "unavailable"
+                };
+                address_journal.record_endpoint(
+                    "desktop Iroh relay",
+                    state,
+                    relay_endpoint.id(),
+                    None,
+                );
+                previous = Some(relay);
+            } else {
+                address_journal.record_endpoint(
+                    "desktop Iroh addresses",
+                    "changed",
+                    relay_endpoint.id(),
+                    None,
+                );
             }
-            None => eprintln!("[iroh-sync] desktop endpoint {relay_id} is online without a relay"),
         }
     });
 
@@ -351,6 +390,7 @@ pub fn start_iroh_sync_server(
         runtime,
         router,
         endpoint_id,
+        journal,
     })
 }
 
@@ -364,6 +404,12 @@ async fn serve_iroh_connection(
     connection: Connection,
     protocol: TypeSyncProtocol,
 ) -> Result<(), String> {
+    SyncJournal::new(&protocol.app).record_endpoint(
+        "desktop Iroh connection",
+        connection_path(&connection),
+        connection.remote_id(),
+        None,
+    );
     let remote_endpoint_id = connection.remote_id().to_string();
     eprintln!("[iroh-sync] desktop accepted connection from {remote_endpoint_id}");
     let mut streams = tokio::task::JoinSet::new();
@@ -424,9 +470,18 @@ async fn handle_iroh_stream(
     if &handshake != IROH_SSH_HANDSHAKE {
         return Err("Iroh handshake was not recognized.".to_string());
     }
-    let tcp = tokio::net::TcpStream::connect(("127.0.0.1", protocol.target_port))
-        .await
-        .map_err(|error| format!("Could not reach the desktop SSH server: {error}"))?;
+    let started = Instant::now();
+    let tcp = tokio::net::TcpStream::connect(("127.0.0.1", protocol.target_port)).await;
+    SyncJournal::new(&protocol.app).record(
+        "desktop SSH tunnel",
+        if tcp.is_ok() {
+            "local SSH server connected"
+        } else {
+            "local SSH server unreachable"
+        },
+        Some(started.elapsed()),
+    );
+    let tcp = tcp.map_err(|error| format!("Could not reach the desktop SSH server: {error}"))?;
     forward_bidi(tcp, send, recv).await
 }
 
@@ -658,6 +713,20 @@ struct IrohDialer {
     /// check, and audio offers all multiplex onto it.
     connection: Arc<tokio::sync::Mutex<Option<Connection>>>,
     diagnostics: Arc<Mutex<ClientDiagnostics>>,
+    journal: SyncJournal,
+}
+
+fn connection_path(connection: &Connection) -> &'static str {
+    let paths = connection.paths();
+    let selected = paths
+        .iter()
+        .find(|path| path.is_selected())
+        .or_else(|| paths.iter().next());
+    match selected {
+        Some(path) if path.is_ip() => "direct",
+        Some(path) if path.is_relay() => "relay",
+        _ => "unknown",
+    }
 }
 
 impl IrohDialer {
@@ -689,19 +758,7 @@ impl IrohDialer {
     /// Holepunching finishes after the handshake, so this is re-read on reuse
     /// rather than only when the connection is created.
     fn record_path(&self, connection: &Connection) {
-        let label = {
-            let paths = connection.paths();
-            let selected = paths
-                .iter()
-                .find(|path| path.is_selected())
-                .or_else(|| paths.iter().next());
-            match selected {
-                Some(path) if path.is_ip() => "direct",
-                Some(path) if path.is_relay() => "relay",
-                _ => "unknown",
-            }
-        };
-        self.update(|state| state.connection = Some(label));
+        self.update(|state| state.connection = Some(connection_path(connection)));
     }
 
     async fn connection(&self) -> Result<Connection, String> {
@@ -744,62 +801,130 @@ impl IrohDialer {
     }
 
     async fn dial(&self, target: &RemoteTarget) -> Result<Connection, String> {
-        let short = short_endpoint_id(&target.id);
-        let mut failures = Vec::new();
-        if !target.addr.is_empty() {
-            eprintln!("[iroh-sync] dialing computer {short} on its paired addresses");
-            match tokio::time::timeout(
-                IROH_DIAL_TIMEOUT,
-                self.endpoint.connect(target.addr.clone(), IROH_ALPN),
-            )
-            .await
-            {
-                Ok(Ok(connection)) => {
-                    self.record_path(&connection);
-                    self.update(|state| state.last_error = None);
-                    eprintln!("[iroh-sync] connected to computer {short} on a paired address");
-                    return Ok(connection);
-                }
-                Ok(Err(error)) => failures.push(format!("paired address: {error}")),
-                Err(_) => failures.push(format!(
-                    "paired address: no answer within {}s",
-                    IROH_DIAL_TIMEOUT.as_secs()
-                )),
+        let started = Instant::now();
+        let result = if target.addr.is_empty() {
+            self.dial_recovered(target.id)
+                .await
+                .map_err(|error| vec![error])
+        } else {
+            let paired = self.try_addresses(target.addr.clone(), "phone saved addresses");
+            let recovery = async {
+                tokio::time::sleep(IROH_DISCOVERY_DELAY).await;
+                self.dial_recovered(target.id).await
+            };
+            tokio::pin!(paired, recovery);
+            // Keep the saved path available while resolving fresh addresses.
+            // Dropping the losing future also cancels its in-flight dial.
+            tokio::select! {
+                result = &mut paired => match result {
+                    Ok(connection) => Ok(connection),
+                    Err(paired_error) => recovery.await.map_err(|error| vec![paired_error, error]),
+                },
+                result = &mut recovery => match result {
+                    Ok(connection) => Ok(connection),
+                    Err(recovery_error) => paired.await.map_err(|error| vec![error, recovery_error]),
+                },
             }
-        }
-        // Second attempt: identity only. iroh looks the computer up through the
-        // n0 pkarr/DNS service, so a pairing made on another network still
-        // reaches it after it moved.
-        eprintln!("[iroh-sync] dialing computer {short} through address lookup");
-        match tokio::time::timeout(
-            IROH_DISCOVERY_DIAL_TIMEOUT,
-            self.endpoint.connect(target.id, IROH_ALPN),
-        )
-        .await
-        {
-            Ok(Ok(connection)) => {
+        };
+        match result {
+            Ok(connection) => {
                 self.record_path(&connection);
                 self.update(|state| state.last_error = None);
-                eprintln!("[iroh-sync] connected to computer {short} through address lookup");
+                self.journal.record_endpoint(
+                    "phone Iroh connected",
+                    connection_path(&connection),
+                    target.id,
+                    Some(started.elapsed()),
+                );
                 Ok(connection)
             }
-            Ok(Err(error)) => {
-                failures.push(format!("address lookup: {error}"));
-                Err(self.unreachable(failures))
+            Err(failures) => Err(self.unreachable(failures)),
+        }
+    }
+
+    async fn try_addresses(
+        &self,
+        address: EndpointAddr,
+        stage: &'static str,
+    ) -> Result<Connection, String> {
+        let started = Instant::now();
+        let id = address.id;
+        self.journal.record_endpoint(stage, "dialing", id, None);
+        let result =
+            tokio::time::timeout(IROH_DIAL_TIMEOUT, self.endpoint.connect(address, IROH_ALPN))
+                .await;
+        let outcome = match &result {
+            Ok(Ok(_)) => "connected",
+            Ok(Err(_)) => "connection failed",
+            Err(_) => "connection timed out",
+        };
+        self.journal
+            .record_endpoint(stage, outcome, id, Some(started.elapsed()));
+        match result {
+            Ok(Ok(connection)) => Ok(connection),
+            Ok(Err(error)) => Err(format!("{stage}: {error}")),
+            Err(_) => Err(format!(
+                "{stage}: no answer within {}s",
+                IROH_DIAL_TIMEOUT.as_secs()
+            )),
+        }
+    }
+
+    async fn dial_recovered(&self, id: EndpointId) -> Result<Connection, String> {
+        let started = Instant::now();
+        let lookup = tokio::time::timeout(IROH_LOOKUP_TIMEOUT, async {
+            let services = self
+                .endpoint
+                .address_lookup()
+                .map_err(|_| "lookup unavailable")?;
+            let results = services.resolve(id);
+            tokio::pin!(results);
+            while let Some(result) = results.next().await {
+                match result {
+                    Ok(Ok(item)) => {
+                        let address = item.into_endpoint_addr();
+                        if address.id == id && !address.is_empty() {
+                            return Ok(address);
+                        }
+                    }
+                    Ok(Err(_)) => {
+                        self.journal.record_endpoint(
+                            "phone address lookup",
+                            "resolver error",
+                            id,
+                            None,
+                        );
+                    }
+                    Err(_) => return Err("no addresses returned"),
+                }
             }
-            Err(_) => {
-                failures.push(format!(
-                    "address lookup: no answer within {}s",
-                    IROH_DISCOVERY_DIAL_TIMEOUT.as_secs()
-                ));
-                Err(self.unreachable(failures))
+            Err("no addresses returned")
+        })
+        .await;
+        let (addresses, outcome) = match lookup {
+            Ok(Ok(addresses)) => (Some(addresses), "addresses found"),
+            Ok(Err(outcome)) => (None, outcome),
+            Err(_) => (None, "lookup timed out"),
+        };
+        self.journal
+            .record_endpoint("phone address lookup", outcome, id, Some(started.elapsed()));
+        // Preserve the identity-only attempt when explicit lookup does not
+        // yield an address. Iroh may already know a working path for this ID.
+        match addresses {
+            Some(addresses) => {
+                self.try_addresses(addresses, "phone discovered addresses")
+                    .await
             }
+            None => self
+                .try_addresses(EndpointAddr::new(id), "phone identity-only fallback")
+                .await
+                .map_err(|error| format!("address lookup: {outcome}; {error}")),
         }
     }
 
     fn unreachable(&self, failures: Vec<String>) -> String {
         let message = format!(
-            "Could not reach the computer over the direct connection ({}). Open Type on the computer and make sure its sync server is running.",
+            "Could not reach the computer over Iroh ({}). Open Type on the computer and make sure its sync server is running.",
             failures.join("; ")
         );
         self.record_error(&message);
@@ -1050,15 +1175,19 @@ fn create_iroh_client(app: &AppEnv, target: RemoteTarget) -> Result<IrohClientHa
         Ok::<_, String>((router, store))
     })?;
 
-    let local_endpoint_id = router.endpoint().id().to_string();
+    let endpoint_id = router.endpoint().id();
+    let local_endpoint_id = endpoint_id.to_string();
+    let journal = SyncJournal::new(app);
     let dialer = IrohDialer {
         endpoint: router.endpoint().clone(),
         remote: Arc::new(Mutex::new(target)),
         connection: Arc::new(tokio::sync::Mutex::new(None)),
         diagnostics: Arc::new(Mutex::new(ClientDiagnostics::default())),
+        journal: journal.clone(),
     };
 
     let proxy = runtime.block_on(PhoneProxy::bind(IROH_CLIENT_PROXY_PORT, dialer.clone()))?;
+    journal.record_endpoint("phone Iroh endpoint", "ready", endpoint_id, None);
 
     Ok(IrohClientHandle {
         runtime: Arc::new(runtime),
@@ -1103,6 +1232,7 @@ pub fn archive_mobile_audio_with_iroh(app: &AppEnv) -> Result<IrohAudioArchiveRe
             remote: Arc::new(Mutex::new(client.dialer.target()?)),
             connection: Arc::new(tokio::sync::Mutex::new(None)),
             diagnostics: Arc::new(Mutex::new(client.dialer.diagnostics())),
+            journal: client.dialer.journal.clone(),
         };
         (
             client.runtime.clone(),
@@ -1283,7 +1413,18 @@ async fn open_desktop_stream(
 }
 
 async fn forward_tcp_to_iroh(tcp: tokio::net::TcpStream, dialer: IrohDialer) -> Result<(), String> {
-    let (send, recv) = open_desktop_stream(&dialer, IROH_SSH_HANDSHAKE).await?;
+    let started = Instant::now();
+    let stream = open_desktop_stream(&dialer, IROH_SSH_HANDSHAKE).await;
+    dialer.journal.record(
+        "phone SSH tunnel",
+        if stream.is_ok() {
+            "stream opened"
+        } else {
+            "stream failed"
+        },
+        Some(started.elapsed()),
+    );
+    let (send, recv) = stream?;
     forward_bidi(tcp, send, recv).await
 }
 
@@ -1611,7 +1752,43 @@ mod tests {
             remote: Arc::new(Mutex::new(RemoteTarget { id: addr.id, addr })),
             connection: Arc::new(tokio::sync::Mutex::new(None)),
             diagnostics: Arc::new(Mutex::new(ClientDiagnostics::default())),
+            journal: SyncJournal::default(),
         }
+    }
+
+    #[tokio::test]
+    async fn stale_saved_address_recovers_via_lookup_with_the_same_identity() {
+        use iroh::address_lookup::MemoryLookup;
+
+        let folder = tempfile::tempdir().unwrap();
+        let auth = test_auth(folder.path(), "deadbeef");
+        let desktop = spawn_test_desktop(folder.path(), auth, 0).await;
+        let unused = std::net::UdpSocket::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let saved = EndpointAddr::new(desktop.addr.id).with_ip_addr(unused.local_addr().unwrap());
+        let mut dialer = test_dialer(saved.clone()).await;
+        let lookup = MemoryLookup::new();
+        dialer
+            .endpoint
+            .address_lookup()
+            .unwrap()
+            .add(lookup.clone());
+        dialer.journal = SyncJournal::new(&AppEnv::new(folder.path().join("phone")));
+        let fresh = desktop.addr.clone();
+        // The first dial starts while lookup still lacks the new address.
+        let update = tokio::spawn(async move {
+            tokio::time::sleep(IROH_DISCOVERY_DELAY / 2).await;
+            lookup.add_endpoint_info(fresh);
+        });
+        let connection = tokio::time::timeout(Duration::from_secs(8), dialer.connection())
+            .await
+            .expect("recovery should not wait for the stale dial's timeout")
+            .unwrap();
+        update.await.unwrap();
+        assert_eq!(connection.remote_id(), saved.id);
+        assert_eq!(dialer.target().unwrap().addr, saved);
+        let report = dialer.journal.read().unwrap();
+        assert!(report.contains("phone address lookup: addresses found"));
+        assert!(report.contains("phone discovered addresses: connected"));
     }
 
     #[test]

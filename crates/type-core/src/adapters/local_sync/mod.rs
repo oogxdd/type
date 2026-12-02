@@ -280,6 +280,7 @@ pub fn start_local_sync_server_impl(app: &AppEnv) -> Result<LocalSyncServerStatu
             devices_path: devices_path.clone(),
             operations: Arc::new(tokio::sync::Mutex::new(())),
             maintenance: maintenance.clone(),
+            journal: crate::adapters::iroh_sync::SyncJournal::new(app),
         });
         let server = ssh_server::start_ssh_server(shared, &host_key, LOCAL_SYNC_PORT)?;
 
@@ -302,6 +303,11 @@ pub fn start_local_sync_server_impl(app: &AppEnv) -> Result<LocalSyncServerStatu
                 (Some(iroh), None)
             }
             Err(error) => {
+                crate::adapters::iroh_sync::SyncJournal::new(app).record(
+                    "desktop Iroh server",
+                    "startup failed",
+                    None,
+                );
                 eprintln!(
                     "[iroh-sync] desktop endpoint unavailable; LAN sync remains active: {error}"
                 );

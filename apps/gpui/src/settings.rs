@@ -717,6 +717,7 @@ impl TypeApp {
                 ] {
                     git = git.child(self.setting_row(field, label, help, secret, cx));
                 }
+                let diagnostic_env = self.backend.env.clone();
                 settings = settings.child(git).child(
                     self.settings_card(
                         "Phone sync",
@@ -737,7 +738,20 @@ impl TypeApp {
                                 "Stop server",
                                 Choice::StopServer,
                                 cx,
-                            )),
+                            ))
+                            .child(
+                                Button::new("sync-diagnostics-copy")
+                                    .ghost()
+                                    .label("Copy sync diagnostics")
+                                    .on_click(move |_, _, cx| {
+                                        let history = type_core::sync_diagnostics(&diagnostic_env)
+                                            .unwrap_or_else(|| "No events recorded yet.".into());
+                                        cx.write_to_clipboard(ClipboardItem::new_string(format!(
+                                            "Type desktop {}\n{history}",
+                                            env!("CARGO_PKG_VERSION"),
+                                        )));
+                                    }),
+                            ),
                     ),
                 );
                 if let Some(status) = &self.local_server {

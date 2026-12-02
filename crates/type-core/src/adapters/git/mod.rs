@@ -15,6 +15,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use crate::adapters::iroh_sync::SyncJournal;
 use crate::ports::git_sync::GitSyncGateway;
 use crate::{is_system_folder_rel_path, ORDER_FILE, PROTECTED_SYSTEM_FOLDERS, SYSTEM_FOLDER};
 
@@ -198,6 +199,11 @@ impl GitSyncAdapter {
     pub fn sync_cycle(&self, args: GitSyncCycleArgs) -> Result<GitSyncCycleResult, String> {
         let _timing = GitPhaseTimer::start("sync cycle total");
         let (root, settings) = self.resolve_settings();
+        let journal = if settings.git_iroh_ticket.is_empty() {
+            SyncJournal::default()
+        } else {
+            SyncJournal::new(&self.app)
+        };
         let repo = ensure_git_repo(&root)?;
         let branch = args
             .branch
@@ -216,7 +222,10 @@ impl GitSyncAdapter {
             ensure_origin_remote(&repo, remote_url)?;
         }
         if let Some(url) = git_remote_url(&repo) {
-            probe_remote_url(&url)?;
+            if let Err(error) = probe_remote_url(&url) {
+                journal.record("phone Git connection", "remote probe failed", None);
+                return Err(error);
+            }
         }
         let username = args
             .username
@@ -246,7 +255,9 @@ impl GitSyncAdapter {
         let public_key = ssh_public_key_if_exists(&self.app);
         let pin = trusted_ssh_host_key_from_settings(&settings);
         // Authenticate before committing, preserving offline coalescing.
-        let fetched = match perform_fetch(
+        journal.record("phone Git fetch", "started", None);
+        let fetch_started = Instant::now();
+        let fetched = perform_fetch(
             &repo,
             &branch,
             username,
@@ -254,7 +265,17 @@ impl GitSyncAdapter {
             private_key.clone(),
             public_key.clone(),
             pin.clone(),
-        ) {
+        );
+        journal.record(
+            "phone Git fetch",
+            if fetched.is_ok() {
+                "completed"
+            } else {
+                "returned an error"
+            },
+            Some(fetch_started.elapsed()),
+        );
+        let fetched = match fetched {
             Ok(commit) => Some(commit),
             Err(error) if error.to_lowercase().contains("couldn't find remote ref") => None,
             // libgit2's local transport successfully fetches an empty remote,
@@ -327,7 +348,8 @@ impl GitSyncAdapter {
         // Do not scan/commit again during send: edits arriving after the local
         // phase stay dirty, and the shell owes another cycle for those edits.
         let push_error = if send_required {
-            remote_push(
+            let started = Instant::now();
+            let error = remote_push(
                 &repo,
                 &branch,
                 message,
@@ -338,7 +360,17 @@ impl GitSyncAdapter {
                 pin,
                 false,
             )
-            .err()
+            .err();
+            journal.record(
+                "phone Git push",
+                if error.is_none() {
+                    "completed"
+                } else {
+                    "failed"
+                },
+                Some(started.elapsed()),
+            );
+            error
         } else {
             None
         };

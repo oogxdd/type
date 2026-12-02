@@ -73,13 +73,12 @@ syncs.
    pairing check, and audio offers are all streams on it. Besides removing a
    QUIC handshake per libgit2 connection, this means no reply can ever race a
    teardown: the connection outlives every individual exchange.
-3. **The endpoint ticket is a snapshot; the endpoint id is not.** A ticket minted
-   at server start carries the addresses of that moment, and
-   `Endpoint::connect` only falls back to address lookup when the address it was
-   given has no relay URL — so a stale relay actively blocks discovery. The
-   desktop therefore recomputes its ticket on every status poll (the QR updates
-   itself), and the phone dials the ticket's addresses first and then retries
-   with the bare `EndpointId`, which `presets::N0` publishes to n0's pkarr/DNS.
+3. **The endpoint ticket contains a snapshot of the routes.** The desktop
+   recomputes its ticket on every status poll. The phone tries the saved
+   routes and begins an explicit pkarr/DNS lookup after two seconds if the
+   dial is still waiting. It can use fresh routes for the same authenticated
+   `EndpointId` without updating the pairing. If lookup returns no usable
+   addresses, the phone can still dial the known identity using Iroh's cache.
 
 Waiting for a relay is never a precondition for hosting. It used to be: a slow
 first relay handshake produced a QR with no Iroh ticket at all, silently
@@ -114,6 +113,13 @@ would pass against the broken code.
   transfer is paired, and the last transport failure. When the transport is what
   broke, the phone shows that instead of libgit2's message about a loopback
   port, which named the wrong problem entirely.
+- **Copy sync diagnostics** in desktop and Swift Sync settings copies the most
+  recent 128 local events, including earlier failures. The report uses UTC
+  times, short public Iroh IDs, and fixed stage outcomes. On the phone it
+  distinguishes address lookup, connection, SSH tunnel and Git fetch/push.
+  On the desktop it records server and relay state, Iroh connections, SSH
+  authentication and Git requests. The file lives under app data, outside
+  the synced notes, and contains no note paths, addresses, or credentials.
 - Capture and menu surfaces show `Saved locally`, `Waiting for computer`,
   `Syncing…`, or `Synced` without turning an offline Mac into an error dialog.
 - iOS and Android background execution is not promised. The reliable triggers

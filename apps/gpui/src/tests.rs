@@ -2525,6 +2525,9 @@ fn sidebar_actions_and_filter_menu_keep_their_behavior(cx: &mut TestAppContext) 
 #[gpui_kit::test]
 fn settings_hides_capture_pairing_code_until_expanded(cx: &mut TestAppContext) {
     let f = Fixture::new();
+    let diagnostics = f.0.env.app_data_dir.join("iroh/sync-diagnostics.log");
+    std::fs::create_dir_all(diagnostics.parent().unwrap()).unwrap();
+    std::fs::write(&diagnostics, "2026-12-03T00:00:00Z desktop Iroh relay: advertised\n").unwrap();
     let (window, app) = launch_sized(&f, cx, size(px(1150.), px(1900.)));
     let mut server = type_core::local_sync_server_status(&f.0.env).unwrap();
     server.running = true;
@@ -2540,6 +2543,10 @@ fn settings_hides_capture_pairing_code_until_expanded(cx: &mut TestAppContext) {
         window.render_frame(cx);
         assert!(window.try_find("phone-pairing-code").is_some());
         assert!(window.try_find("capture-pairing-code").is_none());
+        window.click("sync-diagnostics-copy", cx);
+        let report = cx.read_from_clipboard().unwrap().text().unwrap();
+        assert!(report.contains("desktop Iroh relay: advertised"));
+        assert!(!report.contains("pair-fixture"));
         window.click("capture-pairing-toggle", cx);
         window.render_frame(cx);
         assert!(window.try_find("capture-pairing-code").is_some());

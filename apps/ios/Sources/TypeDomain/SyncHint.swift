@@ -11,6 +11,9 @@ public enum SyncHint {
         if has("merge commit") { return "Diverged history. Resolve on desktop, then pull on mobile." }
         if has("merge conflicts") { return "Merge conflict detected. Resolve on desktop, then sync again." }
         if has("non-fast-forward") { return "Remote is newer. Pull first, then push again." }
+        if has("could not reach the computer over iroh") || has("could not reach the computer over the direct connection") {
+            return "Keep Type open on the Mac and retry. If it persists, copy sync diagnostics from Sync settings on both devices."
+        }
         if has("credentials") { return "Authentication failed. Verify username and token." }
         if ["timed out", "connection refused", "no route to host", "network is unreachable", "is unreachable"].contains(where: has) {
             if ["local network", "same wi-fi", "hotspot"].contains(where: has) {

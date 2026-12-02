@@ -22,6 +22,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::{Child, ChildStdin, Command};
 
 use super::devices;
+use crate::adapters::iroh_sync::SyncJournal;
 
 /// After one key pairs, libgit2/mobile flows may open another SSH auth session
 /// before the UI has switched to the token-less durable remote. Keep the just
@@ -43,6 +44,7 @@ pub(super) struct ServerShared {
     pub devices_path: PathBuf,
     pub operations: Arc<tokio::sync::Mutex<()>>,
     pub maintenance: super::maintenance::Maintenance,
+    pub journal: SyncJournal,
 }
 
 pub(super) struct SshServerHandle {
@@ -215,6 +217,9 @@ impl Handler for ClientHandler {
         };
         let key_preview = &key_line[key_line.len().saturating_sub(12)..];
         if devices::is_authorized(&self.shared.devices_path, &key_line) {
+            self.shared
+                .journal
+                .record("desktop SSH authentication", "known device accepted", None);
             eprintln!(
                 "[local-sync] auth ok: paired device key (…{key_preview}) as '{}'",
                 pairing_user_for_log(user)
@@ -230,6 +235,11 @@ impl Handler for ClientHandler {
                 let name = devices::device_name_from_key(key);
                 match devices::register_device(&self.shared.devices_path, &key_line, &name) {
                     Ok(()) => {
+                        self.shared.journal.record(
+                            "desktop SSH authentication",
+                            "new device accepted",
+                            None,
+                        );
                         // Rotate for the desktop QR, but leave the consumed token
                         // usable for a short grace period. The mobile setup path can
                         // otherwise expire its own QR between connect and first pull.
@@ -258,6 +268,11 @@ impl Handler for ClientHandler {
                 let name = devices::device_name_from_key(key);
                 match devices::register_device(&self.shared.devices_path, &key_line, &name) {
                     Ok(()) => {
+                        self.shared.journal.record(
+                            "desktop SSH authentication",
+                            "new device accepted",
+                            None,
+                        );
                         eprintln!(
                             "[local-sync] paired new device '{name}' (…{key_preview}) with recently consumed QR token '{}'",
                             pairing_user_for_log(user)
@@ -279,6 +294,9 @@ impl Handler for ClientHandler {
             pairing_user_for_log(user),
             recent_pairing_token_count(&self.shared.consumed_pairing_tokens)
         );
+        self.shared
+            .journal
+            .record("desktop SSH authentication", "key rejected", None);
         Ok(reject())
     }
 
@@ -308,12 +326,23 @@ impl Handler for ClientHandler {
             &self.shared.served_name,
             &self.shared.repo_path,
         ) {
+            self.shared
+                .journal
+                .record("desktop Git request", "repository did not match", None);
             session.channel_success(channel)?;
             fail_channel(session, channel, "Repository not found on this computer.");
             return Ok(());
         }
 
         static NEXT_CYCLE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let operation_name = if service == "git-upload-pack" {
+            "fetch received"
+        } else {
+            "push received"
+        };
+        self.shared
+            .journal
+            .record("desktop Git request", operation_name, None);
         let cycle = NEXT_CYCLE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         eprintln!("[local-sync] cycle={cycle} serving {service}");
         // Flush before acquiring any core/Git lock: server -> UI -> core must
@@ -801,6 +830,7 @@ mod tests {
                 devices_path: devices_path.clone(),
                 operations: Arc::new(tokio::sync::Mutex::new(())),
                 maintenance: maintenance.clone(),
+                journal: SyncJournal::default(),
             }),
             &host_key_text,
             port,
