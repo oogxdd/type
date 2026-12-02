@@ -201,9 +201,10 @@ open apps/ios/Type.xcodeproj
 
 Select **TypeCapture** for the write-only app or **Type** for the library, and an iOS simulator. For a physical device, choose
 your signing team on the app and framework targets. Generated bindings, XCFramework and Xcode
-project are ignored; `project.yml` is the source of truth. Run `prepare.sh` again
-after changing Rust exports or the project specification. Both Rust slices use
-the debug profile; distribution/signing/optimized packaging are a later step.
+project are ignored. `project.yml` is the source of truth. Run `prepare.sh`
+again after changing Rust exports, or run XcodeGen after a project-only change.
+The default preparation uses debug Rust builds. Use the optimized device build
+below when publishing.
 
 Command-line build without signing:
 
@@ -213,28 +214,93 @@ xcodebuild -project apps/ios/Type.xcodeproj -scheme Type \
   -derivedDataPath apps/ios/DerivedData CODE_SIGNING_ALLOWED=NO build
 ```
 
-### Ad-hoc install on the owner's phone (no TestFlight)
+### Publish Type Swift for ad-hoc OTA installation
 
-Uses the React Native app's account setup (team, App Store Connect API key,
-`apps/mobile/ExportOptionsAdHoc.plist`, `scripts/ota.mjs`); see
-`apps/mobile/AD_HOC_DISTRIBUTION.md`. Type Swift has its own bundle id, so it
-installs next to the React Native app.
+Use the **Type** scheme and bundle ID `com.digital.type.swift.dev`.
+Installation is available on registered devices running iOS 18 or later.
+The release uses Apple Developer team `Y377P5XKGJ`, the App Store Connect API key
+from the [local ad-hoc prerequisites](../mobile/AD_HOC_DISTRIBUTION.md#local-build-prerequisites),
+and the Vercel project `maxim-ignatevs-projects-ef3992aa/type-swift-ota`.
+Keep the `.p8` key outside the repo and the deployment folder.
 
-1. Optimize the workspace crates in the device slice. Dependencies already
-   build at `opt-level = 2`, so only `type-core`/`type-ffi` rebuild (~30 s):
-   `IPHONEOS_DEPLOYMENT_TARGET=18.0 CARGO_PROFILE_DEV_OPT_LEVEL=2 cargo build --locked -p type-ffi --target aarch64-apple-ios`,
-   then rerun the `xcodebuild -create-xcframework` step of `prepare.sh`.
-2. Archive unsigned (no local development certificate is needed), raising
-   the build number: `xcodebuild -project apps/ios/Type.xcodeproj -scheme Type -configuration Release -destination generic/platform=iOS -archivePath <dir>/Type.xcarchive archive CODE_SIGNING_ALLOWED=NO DEVELOPMENT_TEAM=Y377P5XKGJ CURRENT_PROJECT_VERSION=<n>`.
-3. Export with `-exportArchive -exportOptionsPlist apps/mobile/ExportOptionsAdHoc.plist -allowProvisioningUpdates`
-   and the API key flags from the React Native guide; Xcode signs with the
-   cloud-managed Apple Distribution certificate. `PLA Update available`
-   means the account holder must accept the new agreement at
-   developer.apple.com/account first.
-4. `node apps/mobile/scripts/ota.mjs build <export>/Type.ipa --base-url https://type-swift-ota.vercel.app --out <dir>/type-swift-ota`,
-   then `vercel deploy --prod --yes` from that folder (Vercel project
-   `type-swift-ota`; `type-ota` is the React Native page). Open the URL in
-   Safari on the phone.
+**Prepare the device build.** Run the commands from the repo root. Check the
+currently published build number on the [installation page](https://type-swift-ota.vercel.app/)
+and choose a higher one. The archive command sets the build number for both
+the app and its recording extension. On a clean checkout, run `prepare.sh`
+from the build instructions above first to generate the bindings and both
+Rust slices.
+
+```sh
+swift_build_number=8  # Example. Increase the currently published build number.
+mkdir -p apps/ios/DerivedData
+swift_release_dir="$(mktemp -d "$PWD/apps/ios/DerivedData/ota-${swift_build_number}.XXXXXX")"
+
+IPHONEOS_DEPLOYMENT_TARGET=18.0 CARGO_PROFILE_DEV_OPT_LEVEL=2 \
+  cargo build --locked -p type-ffi --target aarch64-apple-ios &&
+xcodebuild -create-xcframework \
+  -library "$PWD/target/aarch64-apple-ios-sim/debug/libtype_ffi.a" -headers "$PWD/apps/ios/Generated/Headers" \
+  -library "$PWD/target/aarch64-apple-ios/debug/libtype_ffi.a" -headers "$PWD/apps/ios/Generated/Headers" \
+  -output "$swift_release_dir/TypeCore.xcframework" &&
+  rm -rf apps/ios/Frameworks/TypeCore.xcframework &&
+  mv "$swift_release_dir/TypeCore.xcframework" apps/ios/Frameworks/TypeCore.xcframework &&
+  xcodegen generate --spec apps/ios/project.yml
+```
+
+**Archive and sign.** Supply the API key ID and issuer ID from the ad-hoc guide
+as `asc_key_id` and `asc_issuer_id` in the same shell. The archive is unsigned.
+Xcode obtains the cloud-managed Apple Distribution certificate during export.
+If export reports `PLA Update available`, the account holder must accept the
+updated agreement in the [Apple Developer account](https://developer.apple.com/account/)
+before retrying.
+
+```sh
+xcodebuild -project apps/ios/Type.xcodeproj -scheme Type -configuration Release \
+  -destination 'generic/platform=iOS' -derivedDataPath apps/ios/DerivedData \
+  -archivePath "$swift_release_dir/Type.xcarchive" \
+  CODE_SIGNING_ALLOWED=NO DEVELOPMENT_TEAM=Y377P5XKGJ \
+  CURRENT_PROJECT_VERSION="$swift_build_number" archive
+
+xcodebuild -exportArchive \
+  -archivePath "$swift_release_dir/Type.xcarchive" \
+  -exportOptionsPlist apps/mobile/ExportOptionsAdHoc.plist \
+  -exportPath "$swift_release_dir/export" -allowProvisioningUpdates \
+  -authenticationKeyPath "$HOME/.appstoreconnect/private_keys/AuthKey_${asc_key_id}.p8" \
+  -authenticationKeyID "$asc_key_id" -authenticationKeyIssuerID "$asc_issuer_id"
+```
+
+**Verify the signed IPA.** Unpack `export/Type.ipa` and run
+`codesign --verify --deep --strict` on `Payload/Type.app`. Check
+`CFBundleIdentifier`, `CFBundleVersion`, and the embedded provisioning profile
+for both the app and `PlugIns/TypeRecordingWidget.appex`. Both should carry the
+chosen build number and cover the devices that could install the previous
+build. [IPA and provisioning profile commands](../mobile/AD_HOC_DISTRIBUTION.md#17-verify-the-ipa)
+
+**Deploy and check the live files.** Generate a site from the signed IPA and
+explicitly link the output to `type-swift-ota`. Vercel link may pull a local
+`.env.local` file. Discard it from this generated folder before deploying.
+The OTA site only needs its page, manifest, IPA, and content-type configuration.
+
+```sh
+swift_ota_dir="$swift_release_dir/type-swift-ota"
+swift_ota_url=https://type-swift-ota.vercel.app
+swift_vercel_scope=maxim-ignatevs-projects-ef3992aa
+
+node apps/mobile/scripts/ota.mjs build "$swift_release_dir/export/Type.ipa" \
+  --base-url "$swift_ota_url" --out "$swift_ota_dir" &&
+  vercel link --cwd "$swift_ota_dir" --scope "$swift_vercel_scope" --project type-swift-ota --yes &&
+  rm -f "$swift_ota_dir/.env.local" &&
+  vercel deploy --prod --yes --cwd "$swift_ota_dir" --scope "$swift_vercel_scope"
+
+curl -fsS "$swift_ota_url/" -o "$swift_release_dir/live-index.html" &&
+  curl -fsS "$swift_ota_url/manifest.plist" -o "$swift_release_dir/live-manifest.plist" &&
+  curl -fsS "$swift_ota_url/Type.ipa" -o "$swift_release_dir/live.ipa" &&
+  cmp "$swift_ota_dir/index.html" "$swift_release_dir/live-index.html" &&
+  cmp "$swift_ota_dir/manifest.plist" "$swift_release_dir/live-manifest.plist" &&
+  cmp "$swift_release_dir/export/Type.ipa" "$swift_release_dir/live.ipa"
+```
+
+Open the installation page in Safari on a registered iPhone and tap
+**Install**.
 
 ## Boundaries
 
