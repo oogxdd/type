@@ -67,7 +67,8 @@ impl TypeApp {
             recording: false,
             capture: None,
             pending_recording: None,
-            processing_status: String::new(),
+            handwriting_jobs: None,
+            import_running: false,
             recordings: None,
             playback: None,
             playback_task: None,
@@ -75,6 +76,10 @@ impl TypeApp {
             audio_details: false,
             transcription_selection: None,
             transcription_search: transcription_search.clone(),
+            recordings_view: settings::RecordingsView::Queue,
+            queue_failed_only: false,
+            recordings_page: 0,
+            git_settings_open: false,
             capture_qr_open: false,
             local_server: None,
             job_status: String::new(),
@@ -114,7 +119,10 @@ impl TypeApp {
         app.subscriptions
             .push(cx.observe(&pane_state, |_, _, cx| cx.notify()));
         app.subscriptions.push(
-            cx.subscribe(&transcription_search, |_, _, _: &InputEvent, cx| {
+            cx.subscribe(&transcription_search, |this, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    this.recordings_page = 0;
+                }
                 cx.notify()
             }),
         );
@@ -357,7 +365,7 @@ impl TypeApp {
             .background_executor()
             .spawn(async move { jobs::processing_snapshot(&backend, auto_transcribe) });
         self.processing_task = Some(cx.spawn_in(window, async move |view, cx| {
-            let (status, recordings) = task.await;
+            let (recordings, handwriting, import_running) = task.await;
             let _ = view.update_in(cx, |this, _, cx| {
                 this.processing_task = None;
                 if this.locked || this.backend.root != root || this.revision != revision {
@@ -366,7 +374,8 @@ impl TypeApp {
                 this.recordings = recordings;
                 // A hidden queuing scan must not throttle the next visible one.
                 if visible {
-                    this.processing_status = status;
+                    this.handwriting_jobs = handwriting;
+                    this.import_running = import_running;
                     this.processing_updated = Some(Instant::now());
                 }
                 cx.notify();

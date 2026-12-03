@@ -1,5 +1,40 @@
 # GPUI migration — handoff / live status
 
+## Settings and processing queues (2026-12-03)
+
+- Settings uses grouped navigation, a consistent content width and inline
+  controls. A back arrow sits above the Settings heading, and Trash opens
+  from the navigation footer. General previews each filename format. Phone
+  pairing sits above Git, with Git credentials under a disclosure. Profiles
+  show the active folder inline, and Keyboard pairs actions with shortcuts.
+- New note and Settings remain visible whenever the notes sidebar is shown.
+  Older appearance files can still contain the retired `rail` value. The
+  writing timer is now in New note's context menu.
+- Transcription opens on its Queue tab beside Single recording. The queue
+  shows active work first and can filter to failed recordings from its failure
+  count. Failed rows show short reasons with full details on selection. Both
+  tabs use a searchable, paginated list in the main settings scroll area. The
+  desktop settings offer only the Mac's automatic processing switch and its
+  provider. Microphone capture remains in the command palette.
+- Recording transcription and handwriting OCR have independent actions in
+  Settings and the command palette. Configured cloud providers show missing
+  key guidance next to their controls. Running OCR leaves recording scheduling
+  to its own action and the existing automatic routing.
+- New cloud jobs in the shared AssemblyAI adapter request
+  `assemblyai-stt-3-7` with `universal-2` fallback. Automatic language
+  detection supports native code switching on 3.7 and the request enables it
+  explicitly for Universal-2. The request preserves the previous clean-text
+  default by setting `disfluencies: false`.
+- Synthetic GPUI coverage checks independent provider credentials, the
+  failure filter and selection, shared vertical scrolling, legacy sidebar
+  preferences, and the timer context menu. The cloud request test uses a
+  loopback AssemblyAI mock. All 127 core tests and 124 GPUI tests passed on
+  macOS. The updated Type GPUI Dev bundle was signed locally and opened with
+  synthetic fixtures, then relaunched at the user's request with
+  `--dev --production` after checking for another running desktop shell.
+  [The transcription handoff](GPUI_TRANSCRIPTION_HANDOFF.md) records design
+  decisions and open questions for the next iteration.
+
 ## Iroh reconnect and sync diagnostics (2026-12-03)
 
 - Desktop Settings → Sync and native Swift Sync settings can copy recent local

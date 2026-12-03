@@ -6,7 +6,6 @@ use gpui_kit::{KeyDownEvent, Keystroke};
 pub enum Command {
     Palette,
     Search,
-    Rail,
     Sidebar,
     Focus,
     Cycle,
@@ -26,7 +25,6 @@ pub const SHORTCUTS: &[(&str, Command)] = &[
     ("k", Command::Palette),
     ("shift-f", Command::Search),
     ("/", Command::Palette),
-    ("b", Command::Rail),
     ("t", Command::Sidebar),
     ("w", Command::Focus),
     ("j", Command::Cycle),

@@ -11,7 +11,6 @@ pub struct Preferences {
     pub vim: bool,
     pub font_size: f32,
     pub sidebar: bool,
-    pub rail: bool,
     pub line_numbers: bool,
     pub heading_folding: bool,
     pub current_line_highlight: bool,
@@ -28,7 +27,6 @@ impl Default for Preferences {
             vim: true,
             font_size: 17.,
             sidebar: true,
-            rail: true,
             line_numbers: true,
             heading_folding: true,
             current_line_highlight: true,
@@ -101,7 +99,7 @@ mod tests {
             r#"{"dark":false,"vim":false,"font_size":22,"sidebar":false,"rail":false}"#,
         )
         .unwrap();
-        assert!(!prefs.dark && !prefs.vim && !prefs.sidebar && !prefs.rail);
+        assert!(!prefs.dark && !prefs.vim && !prefs.sidebar);
         assert_eq!(prefs.font_size, 22.);
         assert!(prefs.line_numbers && prefs.heading_folding && prefs.current_line_highlight);
         assert!(prefs.assembly_replace_note_body);
