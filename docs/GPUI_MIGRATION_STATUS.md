@@ -1,5 +1,30 @@
 # GPUI migration — handoff / live status
 
+## Published GPUI 0.4.16 Apple Silicon (2026-12-04)
+
+- [Type 0.4.16](https://github.com/oogxdd/type/releases/tag/gpui-v0.4.16) ships
+  Settings and transcription work plus stale-route recovery and sync
+  diagnostics. The release tag points to `55b38a5` on `main`. Independent
+  Swift UI, widget, and OTA work stayed in the local feature branch.
+- Local arm64 packaging passed 124 GPUI, 127 core, and 19 release-script
+  tests. A transient upload failure occurred before Apple assigned an ID.
+  Retrying the same signed app succeeded. Apple accepted app submission
+  `13ff7872-52c1-4751-8090-72517773fc5b` and DMG submission
+  `bd88b01a-0954-4457-b967-4b719e98a612`. The candidate workflow was
+  restored immediately after the tag and draft upload.
+- The downloaded DMG passed the manifest and SHA-256 checks, Sparkle feed
+  and archive signature verification, Developer ID, both notarization
+  staples, Gatekeeper, and the arm64 executable check. SHA-256
+  `14622c7d5701f0ff9d68d59cd31391d6cbf5ba329dd438a1803d592e0218eef9`.
+  The signed app launched, quit, and reopened with a synthetic Unicode
+  fixture. This session lacked keyboard event access for interactive
+  typing in the downloaded app. Native tests exercised editing and save.
+- [Promotion](https://github.com/oogxdd/type/actions/runs/47223072905)
+  succeeded with rollout interval `0`. The signed public feed matches the
+  GitHub asset and lists 0.4.16 first with the arm64 requirement. Intel
+  retains the compatible 0.4.14 item. The public DMG responds to a range
+  request, and legacy GitHub Latest remains `desktop-v0.8.1`.
+
 ## Settings and processing queues (2026-12-03)
 
 - Settings uses grouped navigation, a consistent content width and inline
@@ -49,6 +74,34 @@
   `type-ffi` compilation checks for `aarch64-apple-ios`.
 - Testing recovery across real Wi-Fi and relay transitions with updated
   builds on a physical iPhone and Mac remains open.
+
+## Published GPUI 0.4.15 Apple Silicon (2026-11-28)
+
+- Published [0.4.15](https://github.com/oogxdd/type/releases/tag/gpui-v0.4.15)
+  at user request, shipping all of `feat/gpui-search` (fast-forwarded into
+  `main` at `3407763`) plus release commit `b7ef230`: grep note search, sidebar
+  click focus, click-to-Insert, sidebar Ctrl+D/U paging, Type Capture QR and
+  shared core changes. iOS-only commits do not affect the desktop bundle.
+- Built locally for arm64 with `desktop:release:local` (warm arm64 cache);
+  Intel clients stay on 0.4.14 through the feed's arm64 hardware requirement.
+  The wrapper's checks passed: GPUI 51 library + 70 binary, core 125 and the
+  release-script tests. Apple accepted the app (`c9463fae-035a-4c1c-ad8d-e769aa6b1054`)
+  and DMG (`0fea1ed2-885e-4251-bc7f-4bd0500a39df`). Notary profile restored by
+  the maintainer from the existing team API key (see RELEASING.md).
+- Tag and draft were pushed together; the duplicate candidate run `46185626930`
+  stopped at "Release already exists" as designed.
+- Downloaded draft verified: manifest version/arch/commit/bundle ID, DMG
+  SHA-256 `10c4f3aee7c58b3f9544701fcc4ea7bb579dd9948517635afea6c97229092e60`,
+  previous-feed baseline equal to the live 0.4.14 feed, DMG and app Developer ID
+  signatures, staples, Gatekeeper (Notarized Developer ID), arm64 executable,
+  Info.plist version/feed URL, Sparkle feed and enclosure signatures. The
+  downloaded app launched on a synthetic `--data-dir` profile and stopped
+  cleanly; no Unicode typing/quit/reopen automation was run this time.
+- Promotion `46185780803` succeeded with rollout interval `0`. Live feed via
+  `gh` and the public URL is identical, signed, lists 0.4.15 first (arm64) and
+  retains earlier items; the DMG URL returns 200. Legacy Latest stays
+  `desktop-v0.8.1`. The user's running production app was not restarted;
+  update via Settings → Updates → Check for updates. UI/feel is for the user.
 
 ## Sidebar focus, click-to-Insert and sidebar paging (2026-11-28)
 
