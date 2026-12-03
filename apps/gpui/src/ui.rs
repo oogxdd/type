@@ -35,7 +35,7 @@ impl TypeApp {
             }))
     }
 
-    fn phone_sync_running(&self) -> bool {
+    pub(crate) fn phone_sync_running(&self) -> bool {
         self.local_server
             .as_ref()
             .is_some_and(|status| status.running)
@@ -420,6 +420,7 @@ impl TypeApp {
         use gpui_kit::assets::IconName as Icons;
         let view = cx.weak_entity();
         let root_menu_view = view.clone();
+        let writing_menu_view = view.clone();
         let mut folder_rows = 0;
         if self.view == View::Folders {
             while self.tree.read(cx).entry(folder_rows).is_some() {
@@ -450,37 +451,28 @@ impl TypeApp {
         v_flex()
             .size_full()
             .track_focus(&self.navigation_focus)
-            .when(self.prefs.rail, |panel| {
-                panel.child(
-                    h_flex()
-                        .h(px(70.))
-                        .px_3()
-                        .flex_none()
-                        .child(
-                            self.sidebar_button("new", "New note", Choice::New, cx)
-                                .flex_1()
-                                .context_menu(|menu, _, _| {
-                                    // Placeholder only: recording is not part of this action.
-                                    menu.item(
-                                        PopupMenuItem::new("Start a voice note")
-                                            .icon(Icons::Mic)
-                                            .on_click(|_, _, _| {}),
-                                    )
-                                }),
-                        )
-                        .child(
-                            Button::new("writing-timer")
-                                .ghost()
-                                .small()
-                                .icon(Icons::Timer)
-                                .accessibility_label("Start writing timer")
-                                .tooltip("Writing practice")
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.execute(Choice::Writing, window, cx)
-                                })),
-                        ),
-                )
-            })
+            .child(
+                h_flex()
+                    .h(px(70.))
+                    .px_3()
+                    .flex_none()
+                    .child(
+                        self.sidebar_button("new", "New note", Choice::New, cx)
+                            .flex_1()
+                            .context_menu(move |menu, _, _| {
+                                let view = writing_menu_view.clone();
+                                menu.item(
+                                    PopupMenuItem::new("Start writing timer…")
+                                        .icon(Icons::Timer)
+                                        .on_click(move |_, window, cx| {
+                                            let _ = view.update(cx, |this, cx| {
+                                                this.execute(Choice::Writing, window, cx);
+                                            });
+                                        }),
+                                )
+                            }),
+                    ),
+            )
             .child(
                 h_flex()
                     .h(px(44.))
@@ -677,59 +669,57 @@ impl TypeApp {
                         )
                     }),
             )
-            .when(self.prefs.rail, |panel| {
-                panel.child(
-                    h_flex()
-                        .h(px(48.))
-                        .px_3()
-                        .gap_2()
-                        .flex_none()
-                        .child(
-                            self.sidebar_button("settings", "Settings", Choice::Settings, cx)
-                                .flex_1(),
-                        )
-                        .child(
-                            div()
-                                .id("sync-hover")
-                                .tooltip(move |window, cx| {
-                                    let view = sync_view.clone();
-                                    gpui_kit::component::tooltip::Tooltip::element(move |_, cx| {
-                                        view.upgrade()
-                                            .map(|view| view.read(cx).render_sync_tooltip(cx))
-                                            .unwrap_or_else(|| div().into_any_element())
-                                    })
-                                    .build(window, cx)
+            .child(
+                h_flex()
+                    .h(px(48.))
+                    .px_3()
+                    .gap_2()
+                    .flex_none()
+                    .child(
+                        self.sidebar_button("settings", "Settings", Choice::Settings, cx)
+                            .flex_1(),
+                    )
+                    .child(
+                        div()
+                            .id("sync-hover")
+                            .tooltip(move |window, cx| {
+                                let view = sync_view.clone();
+                                gpui_kit::component::tooltip::Tooltip::element(move |_, cx| {
+                                    view.upgrade()
+                                        .map(|view| view.read(cx).render_sync_tooltip(cx))
+                                        .unwrap_or_else(|| div().into_any_element())
                                 })
-                                .child(
-                                    Button::new("status")
-                                        .ghost()
-                                        .small()
-                                        .disabled(self.busy || self.locked)
-                                        .accessibility_label(if self.phone_sync_running() {
-                                            "Stop phone sync server"
+                                .build(window, cx)
+                            })
+                            .child(
+                                Button::new("status")
+                                    .ghost()
+                                    .small()
+                                    .disabled(self.busy || self.locked)
+                                    .accessibility_label(if self.phone_sync_running() {
+                                        "Stop phone sync server"
+                                    } else {
+                                        "Start phone sync server"
+                                    })
+                                    .child(div().size(px(9.)).rounded_full().bg(
+                                        // Saves, recording, jobs and errors do not control this dot.
+                                        if self.phone_sync_running() {
+                                            rgb(0x00b88b).into()
                                         } else {
-                                            "Start phone sync server"
-                                        })
-                                        .child(div().size(px(9.)).rounded_full().bg(
-                                            // Saves, recording, jobs and errors do not control this dot.
-                                            if self.phone_sync_running() {
-                                                rgb(0x00b88b).into()
-                                            } else {
-                                                cx.theme().muted_foreground.opacity(0.45)
-                                            },
-                                        ))
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            let choice = if this.phone_sync_running() {
-                                                Choice::StopServer
-                                            } else {
-                                                Choice::Server
-                                            };
-                                            this.execute(choice, window, cx);
-                                        })),
-                                ),
-                        ),
-                )
-            })
+                                            cx.theme().muted_foreground.opacity(0.45)
+                                        },
+                                    ))
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        let choice = if this.phone_sync_running() {
+                                            Choice::StopServer
+                                        } else {
+                                            Choice::Server
+                                        };
+                                        this.execute(choice, window, cx);
+                                    })),
+                            ),
+                    ),
+            )
     }
 }
 
@@ -893,7 +883,14 @@ impl Render for TypeApp {
         };
         if let Some(tab) = self.current_folder().filter(|_| !self.locked) {
             body = body.child(div().size_full().min_h_0().child(tab));
-        } else if (self.prefs.sidebar || self.settings) && !self.locked && self.writing.is_none() {
+        } else if self.settings && !self.locked {
+            body = body.child(
+                h_flex().size_full().min_h_0().pt(top_inset)
+                    .child(div().h_full().w(px(210.)).flex_none()
+                        .child(self.render_settings_navigation(cx)))
+                    .child(div().h_full().flex_1().min_w_0().child(content)),
+            );
+        } else if self.prefs.sidebar && !self.locked && self.writing.is_none() {
             body = body.child(
                 div().size_full().min_h_0().child(
                     h_resizable("main-panes")
@@ -902,11 +899,7 @@ impl Render for TypeApp {
                             resizable_panel()
                                 .size(px(330.))
                                 .size_range(px(240.)..px(600.))
-                                .child(div().size_full().pt(top_inset).child(if self.settings {
-                                    self.render_settings_navigation(cx).into_any_element()
-                                } else {
-                                    self.render_navigation(cx).into_any_element()
-                                })),
+                                .child(div().size_full().pt(top_inset).child(self.render_navigation(cx))),
                         )
                         .child(
                             resizable_panel().size_range(px(380.)..Pixels::MAX).child(

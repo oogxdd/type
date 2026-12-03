@@ -103,6 +103,7 @@ pub struct ResultData {
     pub clipboard: Option<String>,
     pub server: Option<LocalSyncServerStatus>,
     pub report: Option<String>,
+    scan_for_new_recordings: bool,
 }
 impl ResultData {
     pub fn message(s: impl Into<String>) -> Self {
@@ -112,6 +113,14 @@ impl ResultData {
             clipboard: None,
             server: None,
             report: None,
+            scan_for_new_recordings: true,
+        }
+    }
+
+    pub fn processing(message: impl Into<String>) -> Self {
+        Self {
+            scan_for_new_recordings: false,
+            ..Self::message(message)
         }
     }
 }
@@ -192,7 +201,7 @@ impl TypeApp {
                         // File versions invalidate only changed previews. A
                         // checkpoint, host toggle or backup changes no bodies.
                         this.processing_updated = None;
-                        this.transcribe_pending = true;
+                        this.transcribe_pending |= result.scan_for_new_recordings;
                         this.revision += 1;
                         if let Some(path) = result.open {
                             this.open_note(path.into(), true, window, cx);
@@ -302,7 +311,33 @@ impl TypeApp {
                     export.export_path
                 )))
             }),
-            Choice::Queue => self.run_job("Queuing transcription and OCR…", window, cx, queue),
+            Choice::QueueRecordings => {
+                self.run_job("Queuing recordings…", window, cx, |b| {
+                    let result = queue_recordings(&b)?;
+                    Ok(ResultData::processing(if result.queued == 0 {
+                        "No recordings ready to queue".into()
+                    } else {
+                        format!("Queued {} for transcription", result.queued)
+                    }))
+                });
+            }
+            Choice::QueueHandwriting => {
+                self.run_job("Queuing handwriting OCR…", window, cx, |b| {
+                    let result = HandwritingUseCases::new(HandwritingAdapter::new(b.env)).queue(
+                        QueueHandwritingOcrArgs {
+                            provider: None,
+                            api_key: None,
+                            model: None,
+                            model_path: None,
+                        },
+                    )?;
+                    Ok(ResultData::processing(if result.queued == 0 {
+                        "No handwriting images ready to queue".into()
+                    } else {
+                        format!("Queued {} for handwriting OCR", result.queued)
+                    }))
+                });
+            }
             Choice::CheckWhisper => {
                 self.run_job("Checking Whisper engine and model…", window, cx, |b| {
                     let config = load_app_config(&b.env.app_data_dir);
@@ -555,29 +590,6 @@ fn file_name_format(b: &Backend) -> NoteFileNameFormat {
         _ => NoteFileNameFormat::UtcTimestampSlug,
     }
 }
-fn queue(b: Backend) -> Result<ResultData, String> {
-    let config = load_app_config(&b.env.app_data_dir);
-    let recordings = RecordingsUseCases::new(RecordingsAdapter::new(b.env.clone()));
-    let result = if config.transcription_provider == "assemblyai" {
-        recordings.queue_cloud(QueueRecordingsArgs {
-            assembly_api_key: None,
-        })?
-    } else {
-        recordings.queue_local(QueueLocalTranscriptionsArgs { model: None })?
-    };
-    let ocr = HandwritingUseCases::new(HandwritingAdapter::new(b.env)).queue(
-        QueueHandwritingOcrArgs {
-            provider: None,
-            api_key: None,
-            model: None,
-            model_path: None,
-        },
-    )?;
-    Ok(ResultData::message(format!(
-        "Queued {} recordings and {} handwriting images",
-        result.queued, ocr.queued
-    )))
-}
 pub fn percent(value: &str) -> String {
     value
         .bytes()
@@ -614,7 +626,11 @@ pub(crate) static PROCESSING_SCANS: std::sync::atomic::AtomicUsize =
 pub fn processing_snapshot(
     b: &Backend,
     auto_transcribe: bool,
-) -> (String, Option<RecordingsListResult>) {
+) -> (
+    Option<RecordingsListResult>,
+    Option<HandwritingOcrListResult>,
+    bool,
+) {
     #[cfg(test)]
     PROCESSING_SCANS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     let service = RecordingsUseCases::new(RecordingsAdapter::new(b.env.clone()));
@@ -642,47 +658,10 @@ pub fn processing_snapshot(
     let handwriting = HandwritingUseCases::new(HandwritingAdapter::new(b.env.clone()))
         .list()
         .ok();
-    let import = ImportUseCases::new(ImportAdapter::new(b.env.clone()))
+    let import_running = ImportUseCases::new(ImportAdapter::new(b.env.clone()))
         .status()
-        .ok();
-    let mut lines = vec![];
-    if let Some(list) = &recordings {
-        lines.push(format!("Transcription: {} in flight", list.queue.in_flight));
-        for recording in list
-            .recordings
-            .iter()
-            .filter(|r| r.status != "completed")
-            .take(15)
-        {
-            lines.push(format!(
-                "{} · {}{}",
-                recording.note_path,
-                recording.status,
-                recording
-                    .error
-                    .as_ref()
-                    .map(|e| format!(" · {e}"))
-                    .unwrap_or_default()
-            ));
-        }
-    }
-    if let Some(list) = handwriting {
-        lines.push(format!("OCR: {} in flight", list.queue.in_flight));
-        for job in list
-            .jobs
-            .iter()
-            .filter(|j| j.status != "completed")
-            .take(15)
-        {
-            lines.push(format!("{} · {}", job.note_path, job.status));
-        }
-    }
-    if let Some(import) = import {
-        if import.running {
-            lines.push("Apple Notes import is running".into());
-        }
-    }
-    (lines.join("\n"), recordings)
+        .is_ok_and(|import| import.running);
+    (recordings, handwriting, import_running)
 }
 
 pub fn desktop_transcription_enabled(b: &Backend) -> bool {

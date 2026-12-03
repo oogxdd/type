@@ -11,7 +11,12 @@ fn writing_timer_creates_editable_note_and_finishes_without_losing_text(cx: &mut
     let f = Fixture::new();
     let (window, app) = launch(&f, cx);
     cx.update_window(window, |_, window, cx| {
-        window.click("writing-timer", cx);
+        window.right_click("new", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.within("popup-menu").click(0usize, cx);
         assert_eq!(
             app.read(cx)
                 .modal
@@ -240,6 +245,9 @@ fn manual_assembly_selection_preserves_default_and_persists_replace_option(
             app.execute(Choice::Settings, window, cx);
             app.settings_section = Section::Transcription;
         });
+        window.render_frame(cx);
+        assert!(window.try_find("manual-assembly-transcribe").is_none());
+        window.within("recording-tabs").click(1usize, cx);
         window.render_frame(cx);
         window.click(
             gpui_kit::SharedString::from(format!("manual-recording-{}", recording.note_path)),
@@ -1319,7 +1327,12 @@ fn settings_sections_focus_and_controls_persist(cx: &mut TestAppContext) {
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
         window.click("transcription_provider-assemblyai", cx);
-        window.click("transcription_mode-off", cx);
+        if app.read(cx).setting_value("transcription_mode") != "desktop" {
+            window.render_frame(cx);
+            window.click("desktop-auto-transcription", cx);
+        }
+        window.render_frame(cx);
+        window.click("desktop-auto-transcription", cx);
     })
     .unwrap();
     cx.run_until_parked();
@@ -1373,6 +1386,148 @@ fn settings_sections_focus_and_controls_persist(cx: &mut TestAppContext) {
         f.0.notes().unwrap().read_note(&path).unwrap(),
         "unchanged draft"
     );
+}
+
+#[gpui_kit::test]
+fn recording_queue_pages_and_scrolls_with_settings(cx: &mut TestAppContext) {
+    use super::{commands::Choice, settings::Section};
+    let f = Fixture::new();
+    let (window, app) = launch_sized(&f, cx, size(px(1150.), px(530.)));
+    cx.update_window(window, |_, window, cx| {
+        app.update(cx, |app, cx| {
+            app.execute(Choice::Settings, window, cx);
+            app.settings_section = Section::Transcription;
+            let mut list = type_core::application::recordings::RecordingsUseCases::new(
+                type_core::RecordingsAdapter::new(f.0.env.clone()),
+            )
+            .list()
+            .unwrap();
+            list.recordings = (0..9)
+                .map(|index| type_core::RecordingListItem {
+                    note_path: format!("Recording-{index}.md"),
+                    folder_path: "".into(),
+                    audio_path: Some(format!("Recording-{index}.wav")),
+                    archived_on_desktop: false,
+                    status: match index {
+                        0 => "completed",
+                        7 => "failed",
+                        _ => "pending",
+                    }
+                    .into(),
+                    error: (index == 7).then(|| {
+                        "language_detection cannot be performed on files with no spoken audio."
+                            .into()
+                    }),
+                    updated_ms: None,
+                    is_queued: false,
+                    is_processing: false,
+                })
+                .collect();
+            app.recordings = Some(list);
+            cx.notify();
+        });
+        window.render_frame(cx);
+        assert!(window.try_find("manual-recording-Recording-0.md").is_none());
+        assert!(window.try_find("manual-recording-Recording-7.md").is_none());
+        let queue_button = window.find("queue").bounds().top();
+        let first_row = window.find("manual-recording-Recording-1.md").bounds().top();
+        let nav = window.find("settings-General").bounds().top();
+        window.scroll(
+            "manual-recording-Recording-1.md",
+            gpui_kit::ScrollDelta::Pixels(point(px(0.), px(-60.))),
+            cx,
+        );
+        window.render_frame(cx);
+        let moved = queue_button - window.find("queue").bounds().top();
+        assert!(moved > px(0.));
+        assert_eq!(first_row - window.find("manual-recording-Recording-1.md").bounds().top(), moved);
+        assert_eq!(window.find("settings-General").bounds().top(), nav);
+        window.click("manual-recordings-next", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("manual-recording-Recording-1.md").is_none());
+        assert!(window.try_find("manual-recording-Recording-7.md").is_some());
+        window.click("queue-failures", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("manual-recording-Recording-8.md").is_none());
+        window.click("manual-recording-Recording-7.md", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("manual-recording-open").is_some());
+        assert_eq!(
+            app.read(cx).selected_recording().and_then(|item| item.error.as_deref()),
+            Some("language_detection cannot be performed on files with no spoken audio.")
+        );
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn settings_filename_rows_save_format_and_sidebar_opens_trash(cx: &mut TestAppContext) {
+    let f = Fixture::new();
+    let (window, app) = launch(&f, cx);
+    press(cx, window, "cmd-,");
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("note_file_name_format-uuid_v7_prefix_slug", cx);
+        assert_eq!(app.read(cx).setting_value("note_file_name_format"), "uuid_v7_prefix_slug");
+        window.click("settings-Keyboard", cx);
+        window.render_frame(cx);
+        window.within("settings-navigation").click("settings-trash", cx);
+        let app = app.read(cx);
+        assert!(!app.settings);
+        assert_eq!(app.view, View::Trash);
+    })
+    .unwrap();
+    assert_eq!(
+        f.0.profiles().list().unwrap().app_config.note_file_name_format,
+        "uuid_v7_prefix_slug"
+    );
+}
+
+#[gpui_kit::test]
+fn settings_queues_use_only_their_own_provider_credentials(cx: &mut TestAppContext) {
+    let f = Fixture::new();
+    let mut config = type_core::load_app_config(&f.0.env.app_data_dir);
+    config.transcription_provider = "assemblyai".into();
+    config.assemblyai_api_key = "synthetic-audio-key".into();
+    config.handwriting_ocr_provider = "openai".into();
+    config.openai_api_key.clear();
+    type_core::save_app_config(&f.0.env.app_data_dir, &config).unwrap();
+    let (window, app) = launch(&f, cx);
+    press(cx, window, "cmd-,");
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("settings-Transcription", cx);
+        window.render_frame(cx);
+        window.click("queue", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        assert!(app.read(cx).error.is_none(), "{:?}", app.read(cx).error);
+        assert_eq!(app.read(cx).status, "No recordings ready to queue");
+        window.render_frame(cx);
+        window.click("settings-Handwriting", cx);
+        window.render_frame(cx);
+        window.click("ocr-queue", cx);
+        assert!(!app.read(cx).busy);
+        app.update(cx, |app, cx| {
+            app.save_setting("assemblyai_api_key", String::new())
+                .unwrap();
+            app.save_setting("openai_api_key", "synthetic-ocr-key".into())
+                .unwrap();
+            cx.notify();
+        });
+        window.render_frame(cx);
+        window.click("ocr-queue", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update(|cx| {
+        let app = app.read(cx);
+        assert!(app.error.is_none(), "{:?}", app.error);
+        assert_eq!(app.status, "No handwriting images ready to queue");
+        assert!(!app.transcribe_pending);
+    });
 }
 
 #[gpui_kit::test]
@@ -2447,12 +2602,18 @@ fn deletion_skips_empty_folders_and_confirms_contents_with_cancel_focused(cx: &m
 fn sidebar_actions_and_filter_menu_keep_their_behavior(cx: &mut TestAppContext) {
     use super::{Filter, commands::Choice};
     let f = Fixture::new();
+    std::fs::write(
+        f.0.env.app_data_dir.join("gpui-appearance.json"),
+        r#"{"sidebar":true,"rail":false}"#,
+    )
+    .unwrap();
     let (window, app) = launch(&f, cx);
     let original = cx.read(|cx| app.read(cx).active.clone());
     cx.update_window(window, |_, window, cx| {
         let new = window.find("new").bounds();
         let settings = window.find("settings").bounds();
         let stream = window.find("nav-stream").bounds();
+        assert!(window.try_find("writing-timer").is_none());
         assert_eq!(new.left(), stream.left());
         assert_eq!(settings.left(), stream.left());
         assert_eq!(new.size.height, px(32.));
@@ -2469,10 +2630,11 @@ fn sidebar_actions_and_filter_menu_keep_their_behavior(cx: &mut TestAppContext) 
         window.render_frame(cx);
         assert_eq!(
             window.within("popup-menu").find(0usize).label(),
-            Some("Start a voice note")
+            Some("Start writing timer…")
         );
         window.within("popup-menu").click(0usize, cx);
         assert_eq!(app.read(cx).active, original);
+        window.press("escape", cx);
         assert!(!app.read(cx).recording);
         assert!(app.read(cx).capture.is_none());
         assert!(!app.read(cx).busy);
@@ -3119,7 +3281,8 @@ fn incoming_push_coalesces_busy_refresh_and_preserves_dirty_baseline(cx: &mut Te
         assert_eq!(app.active.as_str(), dirty);
         assert!(!app.refresh_pending);
         assert!(app.processing_task.is_none());
-        assert!(app.processing_status.is_empty());
+        assert!(app.handwriting_jobs.is_none());
+        assert!(!app.import_running);
     })
     .unwrap();
 }

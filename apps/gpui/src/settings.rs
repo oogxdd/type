@@ -1,7 +1,42 @@
 use super::*;
 use commands::Choice;
 use gpui_kit::base::{Disableable, Selectable};
+use gpui_kit::component::alert::Alert;
 use gpui_kit::component::checkbox::Checkbox;
+use gpui_kit::component::tab::TabBar;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum RecordingsView {
+    Queue,
+    SingleRecording,
+}
+
+fn recording_failure_summary(error: Option<&str>) -> &str {
+    let Some(error) = error else {
+        return "No error details were saved.";
+    };
+    let lower = error.to_ascii_lowercase();
+    if lower.contains("no spoken audio") {
+        "No speech detected."
+    } else if lower.contains("model.bin")
+        || lower.contains("localentrynotfound")
+        || lower.contains("snapshot_download")
+        || lower.contains("huggingface")
+    {
+        "Whisper couldn't load the model files."
+    } else if lower.contains("moov atom")
+        || lower.contains("invalid data found")
+        || lower.contains("invaliddataerror")
+        || lower.contains("could not find codec")
+    {
+        "The audio couldn't be decoded."
+    } else {
+        error
+            .lines()
+            .find(|line| !line.trim().is_empty())
+            .unwrap_or("No error details were saved.")
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Section {
@@ -17,25 +52,30 @@ pub enum Section {
     Updates,
 }
 impl Section {
-    pub const ALL: [Self; 10] = [
-        Self::General,
-        Self::Profiles,
-        Self::Appearance,
-        Self::Sync,
-        Self::Transcription,
-        Self::Handwriting,
-        Self::Import,
-        Self::Security,
-        Self::Keyboard,
-        Self::Updates,
+    const GROUPS: [(&'static str, &'static [Self]); 3] = [
+        (
+            "Workspace",
+            &[Self::General, Self::Profiles, Self::Appearance],
+        ),
+        (
+            "Capture & data",
+            &[
+                Self::Transcription,
+                Self::Handwriting,
+                Self::Sync,
+                Self::Import,
+            ],
+        ),
+        ("App", &[Self::Security, Self::Keyboard, Self::Updates]),
     ];
+
     fn title(self) -> &'static str {
         match self {
             Self::General => "General",
             Self::Profiles => "Profiles",
             Self::Appearance => "Appearance & editor",
             Self::Sync => "Sync",
-            Self::Transcription => "Voice transcription",
+            Self::Transcription => "Transcription",
             Self::Handwriting => "Handwriting",
             Self::Import => "Import & backup",
             Self::Security => "Security",
@@ -43,35 +83,30 @@ impl Section {
             Self::Updates => "Updates",
         }
     }
-    fn description(self) -> &'static str {
-        match self {
-            Self::General => "How new files are named.",
-            Self::Profiles => "A profile is simply the folder you work in.",
-            Self::Appearance => {
-                "Make the editor comfortable. These preferences stay on this device."
-            }
-            Self::Sync => "Sync the current profile folder with Git or pair your phone.",
-            Self::Transcription => {
-                "Choose where recordings are transcribed and which provider this desktop uses."
-            }
-            Self::Handwriting => {
-                "Turn imported images into text. Provider credentials stay on this device."
-            }
-            Self::Import => "Bring notes into Type or make a portable copy of your collections.",
-            Self::Security => "Encrypt note bodies. Filenames and frontmatter remain readable.",
-            Self::Keyboard => "Application shortcuts and editor navigation.",
-            Self::Updates => "Keep Type up to date on this Mac.",
-        }
-    }
     pub fn adjacent(self, direction: isize) -> Self {
-        let index = Self::ALL.iter().position(|s| *s == self).unwrap_or(0);
-        Self::ALL[index
-            .saturating_add_signed(direction)
-            .min(Self::ALL.len() - 1)]
+        let mut sections = Self::GROUPS
+            .iter()
+            .flat_map(|(_, sections)| sections.iter().copied());
+        let index = sections
+            .clone()
+            .position(|section| section == self)
+            .unwrap_or(0);
+        sections
+            .nth(index.saturating_add_signed(direction))
+            .unwrap_or(self)
     }
 }
 
 impl TypeApp {
+    fn assembly_key_configured(&self) -> bool {
+        !self
+            .profiles
+            .app_config
+            .assemblyai_api_key
+            .trim()
+            .is_empty()
+    }
+
     pub(super) fn selected_recording(&self) -> Option<&type_core::RecordingListItem> {
         let path = self.transcription_selection.as_deref()?;
         self.recordings
@@ -93,13 +128,7 @@ impl TypeApp {
         if item.is_processing || item.is_queued {
             return Err("This recording is already being transcribed.".into());
         }
-        if self
-            .profiles
-            .app_config
-            .assemblyai_api_key
-            .trim()
-            .is_empty()
-        {
+        if !self.assembly_key_configured() {
             return Err("Add an AssemblyAI API key in these settings first.".into());
         }
         Ok(type_core::RetriggerTranscriptionArgs {
@@ -122,7 +151,9 @@ impl TypeApp {
                         type_core::RecordingsAdapter::new(backend.env),
                     )
                     .retrigger(args)?;
-                    Ok(jobs::ResultData::message("AssemblyAI transcription queued"))
+                    Ok(jobs::ResultData::processing(
+                        "AssemblyAI transcription queued",
+                    ))
                 },
             ),
             Err(error) => {
@@ -132,21 +163,45 @@ impl TypeApp {
         }
     }
 
-    fn render_manual_transcription(&self, cx: &mut Context<Self>) -> Div {
+    fn render_recordings_list(&self, view: RecordingsView, cx: &mut Context<Self>) -> Div {
+        const PER_PAGE: usize = 6;
+        let manual = view == RecordingsView::SingleRecording;
         let query = self.transcription_search.read(cx).value().to_lowercase();
-        let mut list = v_flex()
-            .id("manual-recording-list")
-            .max_h(px(240.))
-            .overflow_y_scroll()
-            .gap_1();
-        let matches: Vec<_> = self
+        let mut list = v_flex().gap_1();
+        let recordings: Vec<_> = self
             .recordings
             .as_ref()
             .into_iter()
             .flat_map(|list| &list.recordings)
+            .filter(|item| {
+                if manual {
+                    true
+                } else if self.queue_failed_only {
+                    item.status == "failed"
+                } else {
+                    item.status != "completed" || item.is_processing || item.is_queued
+                }
+            })
+            .collect();
+        let mut matches: Vec<_> = recordings
+            .iter()
+            .copied()
             .filter(|item| item.note_path.to_lowercase().contains(&query))
             .collect();
-        for item in matches.iter().take(100) {
+        if !manual {
+            matches.sort_by_key(|item| {
+                if item.is_processing {
+                    0
+                } else if item.is_queued {
+                    1
+                } else {
+                    2
+                }
+            });
+        }
+        let pages = matches.len().div_ceil(PER_PAGE);
+        let page = self.recordings_page.min(pages.saturating_sub(1));
+        for item in matches.iter().skip(page * PER_PAGE).take(PER_PAGE) {
             let path = item.note_path.clone();
             let status = if item.is_processing {
                 "processing"
@@ -161,7 +216,46 @@ impl TypeApp {
                 Button::new(SharedString::from(format!("manual-recording-{}", path)))
                     .ghost()
                     .w_full()
-                    .label(format!("{} · {}", path, status))
+                    .accessibility_label(format!("{path} · {status}"))
+                    .h(if item.status == "failed" {
+                        px(48.)
+                    } else {
+                        px(32.)
+                    })
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .min_w_0()
+                            .gap_2()
+                            .child(
+                                v_flex()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .gap_0p5()
+                                    .child(div().truncate().child(path.clone()))
+                                    .when(item.status == "failed", |row| {
+                                        row.child(
+                                            div()
+                                                .truncate()
+                                                .text_xs()
+                                                .text_color(cx.theme().muted_foreground)
+                                                .child(
+                                                    recording_failure_summary(
+                                                        item.error.as_deref(),
+                                                    )
+                                                    .to_owned(),
+                                                ),
+                                        )
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .text_xs()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(status.to_owned()),
+                            ),
+                    )
                     .selected(self.transcription_selection.as_deref() == Some(path.as_str()))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.transcription_selection = Some(path.clone());
@@ -169,66 +263,128 @@ impl TypeApp {
                     })),
             );
         }
-        if matches.is_empty() {
+        if matches.is_empty() && (manual || !query.is_empty() || self.queue_failed_only) {
             list = list.child(
                 div()
                     .text_sm()
                     .text_color(cx.theme().muted_foreground)
                     .child(if self.recordings.is_none() {
                         "Loading recordings…"
+                    } else if self.queue_failed_only && !manual && query.is_empty() {
+                        "No failed recordings."
                     } else {
                         "No recordings found."
                     }),
             );
-        } else if matches.len() > 100 {
-            list = list.child(div().text_sm().child(format!(
-                "Showing 100 of {}. Narrow the search to find a recording.",
-                matches.len()
-            )));
+        } else if pages > 1 {
+            list = list.child(
+                h_flex()
+                    .gap_2()
+                    .child(
+                        Button::new("manual-recordings-prev")
+                            .small()
+                            .ghost()
+                            .label("Previous")
+                            .disabled(page == 0)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.recordings_page = page.saturating_sub(1);
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(format!(
+                                "{}–{} of {}",
+                                page * PER_PAGE + 1,
+                                ((page + 1) * PER_PAGE).min(matches.len()),
+                                matches.len()
+                            )),
+                    )
+                    .child(
+                        Button::new("manual-recordings-next")
+                            .small()
+                            .ghost()
+                            .label("Next")
+                            .disabled(page + 1 == pages)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.recordings_page = page + 1;
+                                cx.notify();
+                            })),
+                    ),
+            );
         }
-        let mut card = self.settings_card("Transcribe one recording with AssemblyAI",
-            "Choose a recording for an additional cloud transcript. Clicking Transcribe uploads only this recording to AssemblyAI. Your default provider stays unchanged; both providers’ JSON results are kept.", cx)
-            .child(Input::new(&self.transcription_search))
-            .child(list)
-            .child(Checkbox::new("assembly-replace-note-text").label("Replace note text after successful transcription")
-                .checked(self.prefs.assembly_replace_note_body)
-                .on_click(cx.listener(|this, checked: &bool, _, cx| {
-                    this.prefs.assembly_replace_note_body = *checked;
-                    this.persist_preferences();
-                    cx.notify();
-                })))
-            .child(div().text_sm().text_color(cx.theme().muted_foreground).whitespace_normal()
-                .child("When off, only the AssemblyAI JSON is saved. Existing note text stays available while processing and after errors."));
-        if let Some(item) = self.selected_recording() {
+        let mut card = v_flex()
+            .gap_3()
+            .when(manual && !self.assembly_key_configured(), |card| {
+                card.child(
+                    self.command_button(
+                        "manual-assembly-key",
+                        "Add AssemblyAI key…",
+                        Choice::Config("assemblyai_api_key"),
+                        cx,
+                    )
+                    .outline(),
+                )
+            })
+            .when(!recordings.is_empty(), |card| {
+                card.child(Input::new(&self.transcription_search))
+            })
+            .child(list);
+        let selected = self.selected_recording().filter(|item| {
+            matches
+                .iter()
+                .any(|recording| recording.note_path == item.note_path)
+        });
+        card = card.when(manual && selected.is_some(), |card| {
+            card.child(
+                Checkbox::new("assembly-replace-note-text")
+                    .label("Replace note text after successful transcription")
+                    .checked(self.prefs.assembly_replace_note_body)
+                    .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                        this.prefs.assembly_replace_note_body = *checked;
+                        this.persist_preferences();
+                        cx.notify();
+                    })),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .whitespace_normal()
+                    .child("The transcript is saved separately in either case."),
+            )
+        });
+        if let Some(item) = selected {
             card = card.child(
                 div()
                     .text_sm()
                     .whitespace_normal()
-                    .child(format!("Selected: {}", item.note_path)),
+                    .child(item.note_path.clone()),
             );
-            if let Some(audio) = &item.audio_path {
+            if let Some(audio) = item.audio_path.as_ref().filter(|_| manual) {
                 let paths = type_core::transcript_json_paths(&self.backend.root.join(audio));
-                card = card.child(
-                    div()
-                        .text_sm()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(format!(
-                            "Saved JSON · Whisper: {} · AssemblyAI: {}",
-                            if paths.whisper.is_file() || paths.legacy_whisper.is_file() {
-                                "yes"
-                            } else {
-                                "no"
-                            },
-                            if paths.assemblyai.is_file() {
-                                "yes"
-                            } else {
-                                "no"
-                            },
-                        )),
-                );
+                let saved = match (
+                    paths.whisper.is_file() || paths.legacy_whisper.is_file(),
+                    paths.assemblyai.is_file(),
+                ) {
+                    (true, true) => Some("Saved transcripts · Whisper and AssemblyAI"),
+                    (true, false) => Some("Saved transcript · Whisper"),
+                    (false, true) => Some("Saved transcript · AssemblyAI"),
+                    (false, false) => None,
+                };
+                if let Some(saved) = saved {
+                    card = card.child(
+                        div()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(saved),
+                    );
+                }
             }
             if let Some(error) = &item.error {
-                card = card.child(div().text_sm().whitespace_normal().child(error.clone()));
+                card = card.child(Alert::error("manual-recording-error", error.clone()));
             }
             let path = item.note_path.clone();
             card = card.child(
@@ -240,26 +396,22 @@ impl TypeApp {
                     })),
             );
         }
-        card.child(
-            Button::new("manual-assembly-transcribe")
-                .label("Transcribe with AssemblyAI")
-                .disabled(
-                    self.busy
-                        || self.locked
-                        || self.selected_recording().is_none_or(|item| {
-                            item.audio_path.is_none() || item.is_queued || item.is_processing
-                        }),
-                )
-                .on_click(cx.listener(|this, _, window, cx| {
-                    this.transcribe_selected_with_assembly(window, cx)
-                })),
-        )
-        .child(
-            div()
-                .text_sm()
-                .whitespace_normal()
-                .child(self.processing_status.clone()),
-        )
+        card.when(manual && selected.is_some(), |card| {
+            card.child(
+                Button::new("manual-assembly-transcribe")
+                    .primary()
+                    .label("Transcribe with AssemblyAI")
+                    .disabled(
+                        selected.is_none()
+                            || self.busy
+                            || self.locked
+                            || self.assembly_recording_args().is_err(),
+                    )
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.transcribe_selected_with_assembly(window, cx)
+                    })),
+            )
+        })
     }
 
     fn editor_preference(
@@ -269,18 +421,14 @@ impl TypeApp {
         enabled: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        Button::new(id)
-            .ghost()
-            .label(format!(
-                "{label}: {} · {}",
-                if enabled { "On" } else { "Off" },
-                if enabled { "disable" } else { "enable" }
-            ))
-            .on_click(cx.listener(move |this, _, window, cx| {
+        Checkbox::new(id)
+            .label(label)
+            .checked(enabled)
+            .on_click(cx.listener(move |this, checked: &bool, window, cx| {
                 match id {
-                    "line-numbers" => this.prefs.line_numbers = !this.prefs.line_numbers,
+                    "line-numbers" => this.prefs.line_numbers = *checked,
                     "heading-folding" => {
-                        this.prefs.heading_folding = !this.prefs.heading_folding;
+                        this.prefs.heading_folding = *checked;
                         for note in this.notes.values() {
                             if let Some(editor) = &note.editor {
                                 editor.update(cx, |state, cx| {
@@ -289,9 +437,7 @@ impl TypeApp {
                             }
                         }
                     }
-                    "current-line-highlight" => {
-                        this.prefs.current_line_highlight = !this.prefs.current_line_highlight
-                    }
+                    "current-line-highlight" => this.prefs.current_line_highlight = *checked,
                     _ => unreachable!(),
                 }
                 this.persist_preferences();
@@ -308,66 +454,122 @@ impl TypeApp {
     }
 
     pub fn render_settings_navigation(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut nav = v_flex()
+        let nav = v_flex()
             .id("settings-navigation")
             .size_full()
-            .p_4()
-            .gap_2()
+            .p_3()
+            .gap_3()
+            .border_r_1()
+            .border_color(cx.theme().border)
+            .bg(cx.theme().list_hover)
             .track_focus(&self.navigation_focus)
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, window, cx| this.navigation_focus.focus(window, cx)),
             )
-            .child(self.command_button("settings-back", "← Back to notes", Choice::BackToNotes, cx))
+            .child(
+                h_flex().flex_none().child(
+                    Button::new("settings-back")
+                        .ghost()
+                        .small()
+                        .size(px(32.))
+                        .icon(IconName::ChevronLeft)
+                        .accessibility_label("Back to notes")
+                        .tooltip("Back to notes")
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.execute(Choice::BackToNotes, window, cx)
+                        })),
+                ),
+            )
             .child(
                 div()
                     .px_2()
-                    .py_3()
+                    .flex_none()
                     .text_lg()
                     .font_weight(FontWeight::SEMIBOLD)
                     .child("Settings"),
             );
-        for section in Section::ALL {
-            nav = nav.child(
-                Button::new(SharedString::from(format!("settings-{:?}", section)))
-                    .ghost()
-                    .w_full()
-                    .label(section.title())
-                    .selected(self.settings_section == section)
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.settings_section = section;
-                        this.navigation_focus.focus(window, cx);
-                        if section == Section::Transcription {
-                            this.refresh(window, cx);
-                        }
-                        cx.notify();
-                    })),
+        let mut sections = v_flex()
+            .id("settings-sections")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .gap_3();
+        for (label, group) in Section::GROUPS {
+            let mut rows = v_flex().flex_none().gap_1().child(
+                div()
+                    .px_2()
+                    .text_xs()
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(cx.theme().muted_foreground)
+                    .child(label),
             );
+            for &section in group {
+                rows = rows.child(
+                    Button::new(SharedString::from(format!("settings-{:?}", section)))
+                        .ghost()
+                        .small()
+                        .w_full()
+                        .flex_none()
+                        .accessibility_label(section.title())
+                        .child(div().w_full().child(section.title()))
+                        .selected(self.settings_section == section)
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.settings_section = section;
+                            this.navigation_focus.focus(window, cx);
+                            if matches!(
+                                section,
+                                Section::Transcription | Section::Handwriting | Section::Import
+                            ) {
+                                this.refresh(window, cx);
+                            }
+                            cx.notify();
+                        })),
+                );
+            }
+            sections = sections.child(rows);
         }
-        nav.child(div().flex_1()).child(
+        nav.child(sections).child(
             div()
-                .px_2()
-                .text_sm()
-                .text_color(cx.theme().muted_foreground)
-                .child("↑ / ↓ or j / k · Ctrl W: switch pane · Esc: notes"),
+                .flex_none()
+                .pt_2()
+                .border_t_1()
+                .border_color(cx.theme().border)
+                .child(
+                    Button::new("settings-trash")
+                        .ghost()
+                        .small()
+                        .w_full()
+                        .accessibility_label("Trash")
+                        .child(div().w_full().child("Trash"))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.execute(Choice::TrashView, window, cx)
+                        })),
+                ),
         )
     }
 
     fn settings_card(&self, title: &'static str, description: &'static str, cx: &App) -> Div {
         v_flex()
             .gap_3()
-            .p_4()
-            .border_1()
+            .pt_4()
+            .border_t_1()
             .border_color(cx.theme().border)
-            .rounded_lg()
-            .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
             .child(
                 div()
                     .text_sm()
-                    .text_color(cx.theme().muted_foreground)
-                    .whitespace_normal()
-                    .child(description),
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(title),
             )
+            .when(!description.is_empty(), |card| {
+                card.child(
+                    div()
+                        .text_sm()
+                        .text_color(cx.theme().muted_foreground)
+                        .whitespace_normal()
+                        .child(description),
+                )
+            })
     }
 
     pub fn setting_value(&self, field: &str) -> String {
@@ -419,10 +621,11 @@ impl TypeApp {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let value = self.setting_value(field);
-        let display = if value.is_empty() {
+        let configured = !value.trim().is_empty();
+        let display = if !configured {
             "Not set".into()
         } else if secret {
-            "••••••••".into()
+            "Key saved".into()
         } else {
             value
         };
@@ -436,16 +639,27 @@ impl TypeApp {
                     .min_w_0()
                     .gap_1()
                     .child(div().text_sm().child(label))
-                    .child(
-                        div()
-                            .text_sm()
-                            .text_color(cx.theme().muted_foreground)
-                            .whitespace_normal()
-                            .child(help),
-                    )
+                    .when(!help.is_empty(), |row| {
+                        row.child(
+                            div()
+                                .text_sm()
+                                .text_color(cx.theme().muted_foreground)
+                                .whitespace_normal()
+                                .child(help),
+                        )
+                    })
                     .child(div().text_sm().whitespace_normal().child(display)),
             )
-            .child(self.command_button(field, "Edit…", Choice::Config(field), cx))
+            .child(
+                self.command_button(
+                    field,
+                    if configured { "Edit…" } else { "Set up…" },
+                    Choice::Config(field),
+                    cx,
+                )
+                .outline()
+                .flex_none(),
+            )
     }
 
     // Preset controls and text fields share validation and persistence.
@@ -477,6 +691,7 @@ impl TypeApp {
                     .small()
                     .ghost()
                     .selected(value == key)
+                    .disabled(self.busy || self.locked)
                     .label(label)
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.choose_setting(field, key, window, cx);
@@ -486,144 +701,435 @@ impl TypeApp {
         row
     }
 
+    fn render_transcription_settings(&self, cx: &mut Context<Self>) -> Div {
+        let cloud = self.profiles.app_config.transcription_provider == "assemblyai";
+        let has_key = self.assembly_key_configured();
+        let failed = self.recordings.as_ref().map_or(0, |list| {
+            list.recordings
+                .iter()
+                .filter(|item| item.status == "failed")
+                .count()
+        });
+        let queue_summary = match &self.recordings {
+            None => "Loading recordings…".into(),
+            Some(list) => {
+                let pending = list
+                    .recordings
+                    .iter()
+                    .filter(|item| {
+                        item.status == "pending"
+                            && item.audio_path.is_some()
+                            && !item.is_queued
+                            && !item.is_processing
+                    })
+                    .count();
+                let unavailable = list
+                    .recordings
+                    .iter()
+                    .filter(|item| {
+                        item.status != "completed"
+                            && item.status != "failed"
+                            && item.audio_path.is_none()
+                    })
+                    .count();
+                let counts = [
+                    (pending, "pending"),
+                    (list.queue.in_flight, "in queue"),
+                    (unavailable, "missing audio"),
+                ];
+                let activity = counts
+                    .into_iter()
+                    .filter(|(count, _)| *count > 0)
+                    .map(|(count, label)| format!("{count} {label}"))
+                    .collect::<Vec<_>>();
+                if activity.is_empty() {
+                    "No active jobs".into()
+                } else {
+                    activity.join(" · ")
+                }
+            }
+        };
+        let tabs = TabBar::new("recording-tabs")
+            .underline()
+            .small()
+            .child("Queue")
+            .child("Single recording")
+            .selected_index(usize::from(
+                self.recordings_view == RecordingsView::SingleRecording,
+            ))
+            .on_click(cx.listener(|this, index: &usize, _, cx| {
+                this.recordings_view = if *index == 0 {
+                    RecordingsView::Queue
+                } else {
+                    RecordingsView::SingleRecording
+                };
+                this.recordings_page = 0;
+                this.transcription_selection = None;
+                cx.notify();
+            }));
+
+        let queue_toolbar = h_flex()
+            .flex_wrap()
+            .gap_2()
+            .child(
+                div()
+                    .flex_1()
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground)
+                    .whitespace_normal()
+                    .child(queue_summary),
+            )
+            .when(failed > 0 || self.queue_failed_only, |row| {
+                row.child(
+                    Button::new("queue-failures")
+                        .small()
+                        .ghost()
+                        .outline()
+                        .selected(self.queue_failed_only)
+                        .label(if self.queue_failed_only {
+                            "Show all".into()
+                        } else {
+                            format!("{failed} failed")
+                        })
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.queue_failed_only = !this.queue_failed_only;
+                            this.recordings_page = 0;
+                            this.transcription_selection = None;
+                            cx.notify();
+                        })),
+                )
+            })
+            .child(
+                if cloud && !has_key {
+                    self.command_button(
+                        "queue-add-assembly-key",
+                        "Add AssemblyAI key…",
+                        Choice::Config("assemblyai_api_key"),
+                        cx,
+                    )
+                } else {
+                    self.command_button("queue", "Process queue", Choice::QueueRecordings, cx)
+                }
+                .primary()
+                .disabled(self.busy),
+            );
+
+        let mode = self.setting_value("transcription_mode");
+        let mut setup = self.settings_card("Processing preferences", "", cx)
+            .child(Checkbox::new("desktop-auto-transcription")
+                .label("Automatically queue recordings on this Mac")
+                .checked(mode == "desktop")
+                .disabled(self.busy)
+                .on_click(cx.listener(|this, checked: &bool, window, cx| {
+                    this.choose_setting("transcription_mode", if *checked { "desktop" } else { "off" }, window, cx);
+                    if *checked && this.error.is_none() {
+                        this.transcribe_pending = true;
+                        this.refresh_processing(window, cx);
+                    }
+                })))
+            .when(matches!(mode.as_str(), "assemblyai" | "native"), |setup| {
+                setup.child(div().text_xs().text_color(cx.theme().muted_foreground)
+                    .whitespace_normal().child("Enabling this switches the profile’s automatic processing to this Mac."))
+            })
+            .child(v_flex().gap_1()
+                .child(div().text_sm().child("Provider on this Mac"))
+                .child(self.setting_options(
+                    "transcription_provider",
+                    &[("whisper", "Local Whisper"), ("assemblyai", "AssemblyAI cloud")],
+                    cx,
+                )));
+        if cloud {
+            setup = setup.child(self.setting_row(
+                "assemblyai_api_key",
+                "AssemblyAI API key",
+                "Stored on this Mac. STT 3.7 detects language changes automatically.",
+                true,
+                cx,
+            ));
+        } else {
+            setup = setup
+                .child(self.setting_row(
+                    "whisper_model",
+                    "Whisper model",
+                    "Transcribes on this Mac. Use a model name or a local model folder.",
+                    false,
+                    cx,
+                ))
+                .child(
+                    h_flex()
+                        .flex_wrap()
+                        .gap_2()
+                        .child(
+                            self.command_button(
+                                "whisper-browse",
+                                "Browse model folder…",
+                                Choice::PickWhisper,
+                                cx,
+                            )
+                            .disabled(self.busy),
+                        )
+                        .child(
+                            self.command_button(
+                                "whisper-check",
+                                "Check / set up model",
+                                Choice::CheckWhisper,
+                                cx,
+                            )
+                            .disabled(self.busy),
+                        ),
+                );
+        }
+
+        v_flex()
+            .gap_5()
+            .child(
+                v_flex()
+                    .gap_3()
+                    .child(tabs)
+                    .when(self.recordings_view == RecordingsView::Queue, |pane| {
+                        pane.child(queue_toolbar).when(cloud && has_key, |pane| {
+                            pane.child(
+                                div()
+                                    .text_xs()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child("Processing sends pending audio to AssemblyAI."),
+                            )
+                        })
+                    })
+                    .child(self.render_recordings_list(self.recordings_view, cx)),
+            )
+            .child(setup)
+    }
+
     pub fn render_settings(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let profile = self.active_profile();
         let mut settings = v_flex()
             .w_full()
-            .max_w(px(860.))
+            .max_w(px(696.))
             .gap_5()
-            .p_6()
+            .px_6()
+            .py_5()
             .child(
                 div()
-                    .text_xl()
+                    .text_2xl()
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(self.settings_section.title()),
-            )
-            .child(
-                div()
-                    .text_sm()
-                    .text_color(cx.theme().muted_foreground)
-                    .whitespace_normal()
-                    .child(self.settings_section.description()),
             );
         match self.settings_section {
             Section::Updates => {
                 let available = self.updater.is_some();
                 let automatic = self.updater.as_ref().is_some_and(|u| u.automatic());
                 settings = settings.child(
-                    self.settings_card(
-                        "Type",
-                        if available { "Updates are signed and installed with your confirmation. Type saves your notes before restarting." }
-                        else { "Updates are available in configured macOS release builds. Development builds use manual installation." },
-                        cx,
-                    )
-                    .child(div().text_sm().child(format!("Version {}", env!("CARGO_PKG_VERSION"))))
-                    .child(Button::new("check-updates").label("Check for updates…").disabled(!available)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            if this.prepare_update(cx) {
-                                if let Some(updater) = &this.updater { updater.check(); }
-                            }
-                        })))
-                    .child(Button::new("automatic-updates").ghost().disabled(!available)
-                        .label(format!("Automatically check: {}", if automatic { "On" } else { "Off" }))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            if let Some(updater) = &this.updater { updater.set_automatic(!updater.automatic()); }
-                            cx.notify();
-                        })))
-                );
-            }
-            Section::General => {
-                settings = settings
-                    .child(
-                        self.settings_card(
-                            "New notes",
-                            "Naming applies to newly created files.",
-                            cx,
+                    self.settings_card("Installed version", "", cx)
+                        .child(
+                            div()
+                                .text_sm()
+                                .child(format!("Type {}", env!("CARGO_PKG_VERSION"))),
                         )
-                        .child(self.setting_options(
-                            "note_file_name_format",
-                            &[
-                                ("utc_timestamp_slug", "UTC timestamp + title"),
-                                ("uuid_v7", "UUID v7"),
-                                ("uuid_v7_prefix_slug", "UUID prefix + title"),
-                            ],
-                            cx,
-                        )),
-                    )
-                    .child(
-                        self.settings_card(
-                            "Trash",
-                            "Restore archived files or delete them permanently.",
-                            cx,
-                        )
-                        .child(self.command_button(
-                            "settings-trash",
-                            "Open Trash",
-                            Choice::TrashView,
-                            cx,
-                        )),
-                    );
-            }
-            Section::Profiles => {
-                let mut card = self.settings_card(
-                    "Profiles",
-                    "Open an existing notes folder or create one by entering a new path.",
-                    cx,
-                );
-                for p in &self.profiles.profiles {
-                    let id = p.id.clone();
-                    card = card.child(
-                        v_flex()
-                            .gap_1()
-                            .child(
-                                Button::new(SharedString::from(format!("profile-{}", p.id)))
-                                    .ghost()
-                                    .selected(p.id == self.profiles.active_profile_id)
-                                    .label(p.name.clone())
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        this.execute(Choice::Profile(id.clone()), window, cx)
-                                    })),
-                            )
-                            .child(
+                        .when(!available, |card| {
+                            card.child(
                                 div()
                                     .text_sm()
                                     .text_color(cx.theme().muted_foreground)
-                                    .whitespace_normal()
-                                    .child(p.notes_root.clone()),
-                            ),
+                                    .child("Automatic updates are available in release builds."),
+                            )
+                        })
+                        .child(
+                            Button::new("check-updates")
+                                .label("Check for updates…")
+                                .disabled(!available)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    if this.prepare_update(cx) {
+                                        if let Some(updater) = &this.updater {
+                                            updater.check();
+                                        }
+                                    }
+                                })),
+                        )
+                        .when(available, |card| {
+                            card.child(
+                                Checkbox::new("automatic-updates")
+                                    .label("Check for updates automatically")
+                                    .checked(automatic)
+                                    .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                                        if let Some(updater) = &this.updater {
+                                            updater.set_automatic(*checked);
+                                        }
+                                        cx.notify();
+                                    })),
+                            )
+                        }),
+                );
+            }
+            Section::General => {
+                let current = self.setting_value("note_file_name_format");
+                let mut filenames = self.settings_card("New note filenames", "", cx).gap_1();
+                for (format, label, example) in [
+                    (
+                        "utc_timestamp_slug",
+                        "UTC timestamp + title",
+                        "2026-12-03T14-30-00Z-weekly-planning.md",
+                    ),
+                    (
+                        "uuid_v7",
+                        "UUID v7",
+                        "01a23c4f-ea40-7b12-8a34-567890abcdef.md",
+                    ),
+                    (
+                        "uuid_v7_prefix_slug",
+                        "UUID prefix + title",
+                        "01a23c4f-ea40-weekly-planning.md",
+                    ),
+                ] {
+                    filenames = filenames.child(
+                        Button::new(SharedString::from(format!(
+                            "note_file_name_format-{format}"
+                        )))
+                        .ghost()
+                        .w_full()
+                        .h(px(52.))
+                        .selected(current == format)
+                        .disabled(self.busy || self.locked)
+                        .accessibility_label(format!("{label}, for example {example}"))
+                        .child(
+                            v_flex()
+                                .w_full()
+                                .min_w_0()
+                                .gap_1()
+                                .child(div().text_sm().child(label))
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .font_family(cx.theme().mono_font_family.clone())
+                                        .text_color(cx.theme().muted_foreground)
+                                        .child(example),
+                                ),
+                        )
+                        .on_click(cx.listener(
+                            move |this, _, window, cx| {
+                                this.choose_setting("note_file_name_format", format, window, cx)
+                            },
+                        )),
                     );
                 }
-                settings = settings.child(card.child(h_flex().gap_2()
-                    .child(self.command_button("pick-profile", "Choose folder…", Choice::PickProfile, cx))
-                    .child(self.command_button("new-profile", "Enter path…", Choice::NewProfile, cx))))
-                    .child(self.settings_card("Active profile",
-                        "To relocate this folder, move it in Finder, add its new path here, then remove the old entry. Removing a profile keeps all its files.", cx)
-                        .child(self.setting_row("profile_name", "Name", "A display name for this folder.", false, cx))
-                        .child(h_flex().gap_2()
-                            .child(self.command_button("reveal-profile", "Show in Finder", Choice::RevealProfile, cx))
-                            .child(Button::new("remove-profile").ghost()
-                                .label("Remove from Type")
-                                .disabled(self.profiles.profiles.len() <= 1)
-                                .on_click(cx.listener(|this, _, window, cx| this.execute(Choice::RemoveProfile, window, cx))))));
+                settings = settings.child(filenames);
+            }
+            Section::Profiles => {
+                let mut card = self.settings_card("Notes folders", "", cx);
+                for p in &self.profiles.profiles {
+                    let id = p.id.clone();
+                    card =
+                        card.child(
+                            h_flex()
+                                .gap_3()
+                                .items_center()
+                                .child(
+                                    v_flex()
+                                        .gap_1()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .child(
+                                            div()
+                                                .text_sm()
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .child(p.name.clone()),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_sm()
+                                                .text_color(cx.theme().muted_foreground)
+                                                .whitespace_normal()
+                                                .child(p.notes_root.clone()),
+                                        ),
+                                )
+                                .map(|row| {
+                                    if p.id == self.profiles.active_profile_id {
+                                        row.child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(cx.theme().muted_foreground)
+                                                .child("Active"),
+                                        )
+                                    } else {
+                                        row.child(
+                                            Button::new(SharedString::from(format!(
+                                                "profile-{}",
+                                                p.id
+                                            )))
+                                            .small()
+                                            .ghost()
+                                            .outline()
+                                            .label("Switch")
+                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                                this.execute(
+                                                    Choice::Profile(id.clone()),
+                                                    window,
+                                                    cx,
+                                                )
+                                            })),
+                                        )
+                                    }
+                                }),
+                        );
+                }
+                settings = settings
+                    .child(
+                        card.child(
+                            h_flex()
+                                .gap_2()
+                                .child(self.command_button(
+                                    "pick-profile",
+                                    "Choose folder…",
+                                    Choice::PickProfile,
+                                    cx,
+                                ))
+                                .child(self.command_button(
+                                    "new-profile",
+                                    "Enter path…",
+                                    Choice::NewProfile,
+                                    cx,
+                                )),
+                        ),
+                    )
+                    .child(
+                        self.settings_card("Active folder", "", cx)
+                            .child(self.setting_row("profile_name", "Display name", "", false, cx))
+                            .child(
+                                h_flex()
+                                    .gap_2()
+                                    .child(self.command_button(
+                                        "reveal-profile",
+                                        "Show in Finder",
+                                        Choice::RevealProfile,
+                                        cx,
+                                    ))
+                                    .child(
+                                        Button::new("remove-profile")
+                                            .ghost()
+                                            .label("Remove from Type")
+                                            .disabled(self.profiles.profiles.len() <= 1)
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.execute(Choice::RemoveProfile, window, cx)
+                                            })),
+                                    ),
+                            ),
+                    );
             }
             Section::Appearance => {
                 settings = settings.child(
-                    self.settings_card("Appearance", "Switch the app color scheme.", cx)
-                        .child(self.command_button(
-                            "theme",
-                            if self.prefs.dark {
-                                "Theme: Dark · switch to Light"
-                            } else {
-                                "Theme: Light · switch to Dark"
-                            },
-                            Choice::Theme,
-                            cx,
-                        )),
+                    self.settings_card("Theme", "", cx).child(
+                        Checkbox::new("theme")
+                            .label("Dark appearance")
+                            .checked(self.prefs.dark)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.execute(Choice::Theme, window, cx)
+                            })),
+                    ),
                 );
                 let mut size_row = h_flex().gap_2().child(
                     div()
                         .text_sm()
-                        .child(format!("{} px", self.prefs.font_size)),
+                        .child(format!("Font size · {} px", self.prefs.font_size)),
                 );
                 for (id, label, delta) in [
                     ("font-smaller", "−", -1.),
@@ -644,105 +1150,78 @@ impl TypeApp {
                         ));
                 }
                 settings = settings.child(
-                    self.settings_card(
-                        "Editor",
-                        "Font size, gutter controls and modal editing.",
-                        cx,
-                    )
-                    .child(size_row)
-                    .child(self.editor_preference(
-                        "line-numbers",
-                        "Line numbers",
-                        self.prefs.line_numbers,
-                        cx,
-                    ))
-                    .child(self.editor_preference(
-                        "heading-folding",
-                        "Collapse headings",
-                        self.prefs.heading_folding,
-                        cx,
-                    ))
-                    .child(self.editor_preference(
-                        "current-line-highlight",
-                        "Highlight current line",
-                        self.prefs.current_line_highlight,
-                        cx,
-                    ))
-                    .child(self.command_button(
-                        "vim",
-                        if self.prefs.vim {
-                            "Vim: On · disable"
-                        } else {
-                            "Vim: Off · enable"
-                        },
-                        Choice::Vim,
-                        cx,
-                    )),
+                    self.settings_card("Editor", "", cx)
+                        .child(size_row)
+                        .child(self.editor_preference(
+                            "line-numbers",
+                            "Line numbers",
+                            self.prefs.line_numbers,
+                            cx,
+                        ))
+                        .child(self.editor_preference(
+                            "heading-folding",
+                            "Collapse headings",
+                            self.prefs.heading_folding,
+                            cx,
+                        ))
+                        .child(self.editor_preference(
+                            "current-line-highlight",
+                            "Highlight current line",
+                            self.prefs.current_line_highlight,
+                            cx,
+                        ))
+                        .child(
+                            Checkbox::new("vim")
+                                .label("Vim editing")
+                                .checked(self.prefs.vim)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.execute(Choice::Vim, window, cx)
+                                })),
+                        ),
                 );
             }
             Section::Sync => {
-                let mut git = self.settings_card("Git sync", "Sync this profile folder with a remote repository. Credentials stay on this device.", cx)
-                    .child(div().text_sm().whitespace_normal().child(profile.map(|p| p.settings.git_remote_url.clone()).filter(|s| !s.is_empty()).unwrap_or_else(|| "No remote connected".into())))
-                    .child(h_flex().flex_wrap().gap_2()
-                        .child(self.command_button("remote", "Connect…", Choice::Remote, cx))
-                        .child(self.command_button("pull", "Pull", Choice::Pull, cx))
-                        .child(self.command_button("push", "Commit + push", Choice::Push, cx))
-                        .child(self.command_button("commit", "Checkpoint", Choice::Commit, cx)))
-                    .child(h_flex().gap_2().child(self.command_button("ssh", "Copy SSH key", Choice::Ssh, cx)).child(self.command_button("history", "History", Choice::History, cx)));
-                for (field, label, help, secret) in [
-                    (
-                        "git_branch",
-                        "Branch",
-                        "Remote branch for this profile folder.",
-                        false,
-                    ),
-                    (
-                        "git_username",
-                        "Username",
-                        "For HTTPS authentication.",
-                        false,
-                    ),
-                    (
-                        "git_password",
-                        "Access token / password",
-                        "Stored in the local device configuration.",
-                        true,
-                    ),
-                    (
-                        "git_commit_message",
-                        "Commit message",
-                        "Message used when saving a checkpoint.",
-                        false,
-                    ),
-                ] {
-                    git = git.child(self.setting_row(field, label, help, secret, cx));
-                }
                 let diagnostic_env = self.backend.env.clone();
-                settings = settings.child(git).child(
-                    self.settings_card(
+                let running = self.phone_sync_running();
+                let mut phone = self
+                    .settings_card(
                         "Phone sync",
-                        "Start the local server, then scan the pairing code on your phone.",
+                        if running {
+                            "Scan the pairing code on your phone."
+                        } else {
+                            "Start phone sync to generate a pairing code."
+                        },
                         cx,
                     )
                     .child(
                         h_flex()
+                            .flex_wrap()
                             .gap_2()
-                            .child(self.command_button(
-                                "server-start",
-                                "Start server",
-                                Choice::Server,
-                                cx,
-                            ))
-                            .child(self.command_button(
-                                "server-stop",
-                                "Stop server",
-                                Choice::StopServer,
-                                cx,
-                            ))
+                            .child(
+                                if running {
+                                    self.command_button(
+                                        "server-stop",
+                                        "Stop phone sync",
+                                        Choice::StopServer,
+                                        cx,
+                                    )
+                                    .outline()
+                                } else {
+                                    self.command_button(
+                                        "server-start",
+                                        "Start phone sync",
+                                        Choice::Server,
+                                        cx,
+                                    )
+                                    .primary()
+                                }
+                                .disabled(self.busy),
+                            )
                             .child(
                                 Button::new("sync-diagnostics-copy")
+                                    .small()
                                     .ghost()
-                                    .label("Copy sync diagnostics")
+                                    .label("Copy diagnostics")
                                     .on_click(move |_, _, cx| {
                                         let history = type_core::sync_diagnostics(&diagnostic_env)
                                             .unwrap_or_else(|| "No events recorded yet.".into());
@@ -752,8 +1231,7 @@ impl TypeApp {
                                         )));
                                     }),
                             ),
-                    ),
-                );
+                    );
                 if let Some(status) = &self.local_server {
                     if status.running {
                         if let Some(link) = jobs::pairing_link(
@@ -761,14 +1239,16 @@ impl TypeApp {
                             profile.map(|p| p.name.as_str()).unwrap_or("Type"),
                             &self.backend.env,
                         ) {
-                            if let Some(code) = ui::pairing_code("phone-pairing-code", &link, 300.) {
-                                settings = settings.child(code);
+                            if let Some(code) = ui::pairing_code("phone-pairing-code", &link, 240.)
+                            {
+                                phone = phone.child(code);
                             }
                             let clipboard_link = link.clone();
-                            settings = settings.child(
+                            let mut links = h_flex().flex_wrap().gap_2().child(
                                 Button::new("pairing-copy")
+                                    .small()
                                     .ghost()
-                                    .label("Copy phone pairing link")
+                                    .label("Copy pairing link")
                                     .on_click(move |_, _, cx| {
                                         cx.write_to_clipboard(ClipboardItem::new_string(
                                             clipboard_link.clone(),
@@ -776,8 +1256,9 @@ impl TypeApp {
                                     }),
                             );
                             if status.iroh_ticket.is_some() {
-                                settings = settings.child(
+                                links = links.child(
                                     Button::new("capture-pairing-toggle")
+                                        .small()
                                         .ghost()
                                         .icon(if self.capture_qr_open {
                                             IconName::ChevronDown
@@ -790,57 +1271,106 @@ impl TypeApp {
                                             cx.notify();
                                         })),
                                 );
-                                if self.capture_qr_open {
-                                    let capture = link.replacen("type2://", "typecapture://", 1);
-                                    if let Some(code) =
-                                        ui::pairing_code("capture-pairing-code", &capture, 300.)
-                                    {
-                                        settings = settings.child(code);
-                                    }
+                            }
+                            phone = phone.child(links);
+                            if status.iroh_ticket.is_some() && self.capture_qr_open {
+                                let capture = link.replacen("type2://", "typecapture://", 1);
+                                if let Some(code) =
+                                    ui::pairing_code("capture-pairing-code", &capture, 240.)
+                                {
+                                    phone = phone.child(code);
                                 }
                             }
                         }
-                        settings = settings.child(
+                        phone = phone.child(
                             div()
                                 .text_sm()
-                                .child(format!("{} paired devices", status.paired_devices.len())),
+                                .text_color(cx.theme().muted_foreground)
+                                .child(format!("Paired devices · {}", status.paired_devices.len())),
                         );
                     }
                     if let Some(error) = &status.error {
-                        settings = settings.child(
-                            div()
-                                .text_sm()
-                                .text_color(cx.theme().danger)
-                                .child(error.clone()),
-                        );
+                        phone = phone.child(Alert::error("phone-sync-error", error.clone()));
                     }
                 }
+
+                let remote = profile
+                    .map(|p| p.settings.git_remote_url.as_str())
+                    .filter(|url| !url.is_empty());
+                let mut git = self
+                    .settings_card("Git repository", "", cx)
+                    .child(
+                        div()
+                            .text_sm()
+                            .whitespace_normal()
+                            .child(remote.unwrap_or("No remote connected").to_owned()),
+                    )
+                    .child(
+                        h_flex()
+                            .flex_wrap()
+                            .gap_2()
+                            .child(
+                                self.command_button(
+                                    "remote",
+                                    if remote.is_some() {
+                                        "Edit remote…"
+                                    } else {
+                                        "Connect remote…"
+                                    },
+                                    Choice::Remote,
+                                    cx,
+                                )
+                                .outline(),
+                            )
+                            .child(self.command_button("pull", "Pull", Choice::Pull, cx))
+                            .child(self.command_button("push", "Commit & push", Choice::Push, cx))
+                            .child(self.command_button("commit", "Checkpoint", Choice::Commit, cx))
+                            .child(self.command_button("history", "History", Choice::History, cx)),
+                    )
+                    .child(
+                        Button::new("git-settings-toggle")
+                            .small()
+                            .ghost()
+                            .icon(if self.git_settings_open {
+                                IconName::ChevronDown
+                            } else {
+                                IconName::ChevronRight
+                            })
+                            .label("Git settings")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.git_settings_open = !this.git_settings_open;
+                                cx.notify();
+                            })),
+                    );
+                if self.git_settings_open {
+                    for (field, label, help, secret) in [
+                        ("git_branch", "Branch", "", false),
+                        (
+                            "git_username",
+                            "Username",
+                            "For HTTPS authentication.",
+                            false,
+                        ),
+                        (
+                            "git_password",
+                            "Access token / password",
+                            "Stored on this Mac.",
+                            true,
+                        ),
+                        ("git_commit_message", "Checkpoint message", "", false),
+                    ] {
+                        git = git.child(self.setting_row(field, label, help, secret, cx));
+                    }
+                    git = git.child(self.command_button("ssh", "Copy SSH key", Choice::Ssh, cx));
+                }
+                settings = settings.child(phone).child(git);
             }
             Section::Transcription => {
-                settings = settings.child(self.settings_card("Recording destination", "Desktop automatically processes new recordings after capture or sync. Other destinations are handled by the phone. Failed recordings can be retried from their note.", cx)
-                    .child(self.setting_options("transcription_mode", &[("off", "Off"), ("desktop", "Desktop"), ("assemblyai", "AssemblyAI"), ("native", "Native mobile")], cx)))
-                    .child(self.settings_card("Desktop provider", "Whisper processes audio locally. AssemblyAI uploads recordings to its cloud service when processing.", cx)
-                        .child(self.setting_options("transcription_provider", &[("whisper", "Local Whisper"), ("assemblyai", "AssemblyAI cloud")], cx))
-                        .child(if self.profiles.app_config.transcription_provider == "assemblyai" {
-                            div().text_sm().child("AssemblyAI uploads audio when processing.").into_any_element()
-                        } else {
-                            v_flex().gap_2()
-                                .child(self.setting_row("whisper_model", "Whisper model / path", "Model name (large-v3, medium, small) or a local folder containing model.bin. Ready cached models are loaded without a network refresh.", false, cx))
-                                .child(h_flex().gap_2()
-                                    .child(self.command_button("whisper-browse", "Browse model folder", Choice::PickWhisper, cx).disabled(self.busy))
-                                    .child(self.command_button("whisper-check", "Check / set up model", Choice::CheckWhisper, cx).disabled(self.busy)))
-                                .child(div().text_sm().whitespace_normal().child(self.status.clone()))
-                                .into_any_element()
-                        })
-                        .child(self.setting_row("assemblyai_api_key", "AssemblyAI API key", "Stored on this device. Also used for manual runs when the default provider is Whisper.", true, cx)))
-                    .child(self.settings_card("Recording & queue", "Capture audio or process pending recordings.", cx)
-                        .child(h_flex().gap_2().child(self.command_button("recording", if self.recording { "Stop recording" } else { "Start recording" }, Choice::Record, cx))
-                            .child(self.command_button("queue", "Process queue", Choice::Queue, cx)))
-                        .child(div().text_sm().whitespace_normal().child(self.processing_status.clone())))
-                    .child(self.render_manual_transcription(cx));
+                settings = settings.child(self.render_transcription_settings(cx));
             }
             Section::Handwriting => {
-                let provider = self.profiles.app_config.handwriting_ocr_provider.as_str();
+                let config = &self.profiles.app_config;
+                let provider = config.handwriting_ocr_provider.as_str();
                 let mut card = self.settings_card("Recognition provider", "Local OCR stays on your device. Cloud providers upload the image when processing.", cx)
                     .child(self.setting_options("handwriting_ocr_provider", &[("local", "Local OCR"), ("openai", "OpenAI"), ("huggingface", "Hugging Face")], cx));
                 let fields = match provider {
@@ -863,27 +1393,71 @@ impl TypeApp {
                         cx,
                     ));
                 }
+                let required_key = match provider {
+                    "openai" if config.openai_api_key.trim().is_empty() => Some("OpenAI"),
+                    "huggingface" if config.huggingface_api_key.trim().is_empty() => {
+                        Some("Hugging Face")
+                    }
+                    _ => None,
+                };
+                if let Some(provider) = required_key {
+                    card = card.child(Alert::warning(
+                        "ocr-key-needed",
+                        format!("Add the {provider} API key to process handwriting images."),
+                    ));
+                }
+                let mut queue = self.settings_card(
+                    "Handwriting images",
+                    "Import an image or run text recognition on pending images.",
+                    cx,
+                );
+                if let Some(list) = &self.handwriting_jobs {
+                    queue = queue.child(
+                        div()
+                            .text_sm()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(format!("{} queued or processing", list.queue.in_flight)),
+                    );
+                    for job in list
+                        .jobs
+                        .iter()
+                        .filter(|job| job.status != "completed")
+                        .take(5)
+                    {
+                        let detail = job.error.as_deref().unwrap_or(&job.status);
+                        queue = queue.child(
+                            div()
+                                .text_sm()
+                                .whitespace_normal()
+                                .child(format!("{} · {detail}", job.note_path)),
+                        );
+                    }
+                }
                 settings = settings.child(card).child(
-                    self.settings_card(
-                        "Images",
-                        "Import an image and process the pending queue.",
-                        cx,
-                    )
-                    .child(
+                    queue.child(
                         h_flex()
                             .gap_2()
-                            .child(self.command_button(
-                                "handwriting",
-                                "Import image…",
-                                Choice::Handwriting,
-                                cx,
-                            ))
-                            .child(self.command_button(
-                                "ocr-queue",
-                                "Process queue",
-                                Choice::Queue,
-                                cx,
-                            )),
+                            .flex_wrap()
+                            .child(
+                                self.command_button(
+                                    "handwriting",
+                                    "Import image…",
+                                    Choice::Handwriting,
+                                    cx,
+                                )
+                                .outline()
+                                .disabled(self.busy || self.locked),
+                            )
+                            .child(
+                                self.command_button(
+                                    "ocr-queue",
+                                    "Process OCR queue",
+                                    Choice::QueueHandwriting,
+                                    cx,
+                                )
+                                .primary()
+                                .disabled(self.busy || self.locked || required_key.is_some()),
+                            ),
                     ),
                 );
             }
@@ -891,10 +1465,13 @@ impl TypeApp {
                 settings = settings
                     .child(
                         self.settings_card(
-                            "Import",
-                            "Bring an Apple Notes export into the current profile folder.",
+                            "Apple Notes",
+                            "Import an export into the active notes folder.",
                             cx,
                         )
+                        .when(self.import_running, |card| {
+                            card.child(div().text_sm().child("Apple Notes import is running"))
+                        })
                         .child(self.command_button(
                             "import",
                             "Import Apple Notes…",
@@ -903,12 +1480,7 @@ impl TypeApp {
                         )),
                     )
                     .child(
-                        self.settings_card(
-                            "Backup & export",
-                            "Save a backup archive or export your notes.",
-                            cx,
-                        )
-                        .child(
+                        self.settings_card("Backup & export", "", cx).child(
                             h_flex()
                                 .gap_2()
                                 .child(self.command_button(
@@ -929,29 +1501,29 @@ impl TypeApp {
             Section::Security => {
                 let state = self.backend.security().state();
                 let enabled = state.as_ref().is_ok_and(|s| s.encryption_enabled);
-                let mut card = self
-                    .settings_card("Encryption", "Protect note bodies with a password.", cx)
-                    .child(div().text_sm().child(if enabled {
-                        "Encryption is enabled"
+                let mut card = self.settings_card(
+                    if enabled {
+                        "Note bodies are encrypted"
                     } else {
-                        "Encryption is disabled"
-                    }));
-                if let Ok(state) = &state {
+                        "Encryption is off"
+                    },
+                    "Encryption protects note bodies. Filenames and frontmatter stay readable.",
+                    cx,
+                );
+                if let Ok(state) = &state
+                    && state.encryption_enabled
+                {
                     let auto_lock = state.auto_lock_on_background;
                     card = card.child(
-                        Button::new("security-auto-lock")
-                            .ghost()
-                            .label(if auto_lock {
-                                "Lock in background: On · disable"
-                            } else {
-                                "Lock in background: Off · enable"
-                            })
-                            .on_click(cx.listener(move |this, _, _, cx| {
+                        Checkbox::new("security-auto-lock")
+                            .label("Lock when Type goes into the background")
+                            .checked(auto_lock)
+                            .on_click(cx.listener(move |this, checked: &bool, _, cx| {
                                 this.error = this
                                     .backend
                                     .security()
                                     .set_preferences(type_core::SetSecurityPreferencesArgs {
-                                        auto_lock_on_background: !auto_lock,
+                                        auto_lock_on_background: *checked,
                                     })
                                     .err();
                                 cx.notify();
@@ -973,7 +1545,7 @@ impl TypeApp {
                 settings = settings.child(
                     self.settings_card(
                         "Sidebar paging",
-                        "What Ctrl D / Ctrl U do while the sidebar is focused: move half a page, as in the editor, or jump to the next / previous day in Stream and folder in Folders.",
+                        "Choose what Ctrl D and Ctrl U do in the sidebar.",
                         cx,
                     )
                     .child(
@@ -998,7 +1570,7 @@ impl TypeApp {
                 for (title, help) in [
                     (
                         "Application",
-                        "⌘/Ctrl K — command palette\n⌘/Ctrl N — new note\nCtrl W — switch navigation / content\n⌘/Ctrl , — settings\nEsc — back to notes from settings\n⌘/Ctrl S — save\n⌘/Ctrl + / − / 0 — font size\n⌘/Ctrl Shift L — lock",
+                        "⌘/Ctrl K — command palette\n⌘/Ctrl N — new note\nCtrl W — switch navigation / content\n⌘/Ctrl T — show or hide the sidebar\n⌘/Ctrl , — settings\nEsc — back to notes from settings\n⌘/Ctrl S — save\n⌘/Ctrl + / − / 0 — font size\n⌘/Ctrl Shift L — lock",
                     ),
                     (
                         "Navigation",
@@ -1009,10 +1581,34 @@ impl TypeApp {
                         "i / a / I / A — Insert · click — Insert at the pointer, drag — Visual\no / O — new line\nv / V — Visual / line selection\nCtrl D / Ctrl U — half page down / up\ndd / cc / yy — delete / change / copy line\np / P — paste\nu / Ctrl R — undo / redo\n/ — search\nEsc — Normal mode",
                     ),
                 ] {
-                    settings = settings.child(
-                        self.settings_card(title, "", cx)
-                            .child(div().text_sm().whitespace_normal().child(help)),
-                    );
+                    let mut group = self.settings_card(title, "", cx).gap_1();
+                    for (shortcut, action) in help.lines().filter_map(|line| line.split_once(" — "))
+                    {
+                        group = group.child(
+                            h_flex()
+                                .gap_3()
+                                .items_start()
+                                .py_1()
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .text_sm()
+                                        .whitespace_normal()
+                                        .child(action),
+                                )
+                                .child(
+                                    div()
+                                        .max_w(px(196.))
+                                        .text_right()
+                                        .text_sm()
+                                        .text_color(cx.theme().muted_foreground)
+                                        .whitespace_normal()
+                                        .child(shortcut),
+                                ),
+                        );
+                    }
+                    settings = settings.child(group);
                 }
             }
         }
@@ -1024,17 +1620,36 @@ impl TypeApp {
                     .child(self.job_status.clone()),
             );
         }
-        div()
+        let scroll = div()
             .id(SharedString::from(format!(
                 "settings-scroll-{:?}",
                 self.settings_section
             )))
-            .size_full()
+            .w_full()
+            .flex_1()
+            .min_h_0()
             .overflow_y_scroll()
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, window, cx| this.focus.focus(window, cx)),
             )
-            .child(settings)
+            .child(h_flex().w_full().justify_center().child(settings));
+        v_flex().size_full().child(scroll).when(
+            self.status != "Ready" && self.error.is_none(),
+            |panel| {
+                panel.child(
+                    div()
+                        .flex_none()
+                        .px_6()
+                        .py_2()
+                        .border_t_1()
+                        .border_color(cx.theme().border)
+                        .text_sm()
+                        .text_color(cx.theme().muted_foreground)
+                        .whitespace_normal()
+                        .child(self.status.clone()),
+                )
+            },
+        )
     }
 }

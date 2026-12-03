@@ -82,7 +82,8 @@ pub enum Choice {
     Record,
     Handwriting,
     Import,
-    Queue,
+    QueueRecordings,
+    QueueHandwriting,
     Retry,
     Play,
     CheckWhisper,
@@ -147,7 +148,8 @@ impl Choice {
             Self::Record
             | Self::Handwriting
             | Self::Import
-            | Self::Queue
+            | Self::QueueRecordings
+            | Self::QueueHandwriting
             | Self::Retry
             | Self::Play => "Capture and processing",
             Self::Lock | Self::Enable => "Security",
@@ -536,7 +538,8 @@ impl TypeApp {
             ("Start / stop recording", Choice::Record),
             ("Import handwriting image…", Choice::Handwriting),
             ("Import exported Apple Notes folder…", Choice::Import),
-            ("Queue transcription and OCR", Choice::Queue),
+            ("Process recording queue", Choice::QueueRecordings),
+            ("Process handwriting OCR queue", Choice::QueueHandwriting),
             ("Retry transcription for open note", Choice::Retry),
             ("Check / set up local Whisper model", Choice::CheckWhisper),
             ("Play note audio in default player", Choice::Play),
@@ -703,10 +706,6 @@ impl TypeApp {
             match command {
                 Search => self.show_modal(ModalKind::Search, "", window, cx),
                 Palette => self.show_modal(ModalKind::Palette, "", window, cx),
-                Rail => {
-                    self.prefs.rail = !self.prefs.rail;
-                    self.persist_preferences();
-                }
                 Sidebar => {
                     self.writing = None;
                     self.prefs.sidebar = !self.prefs.sidebar;
@@ -1395,10 +1394,14 @@ impl TypeApp {
         self.processing_task = None;
         self.server_status_task = None;
         self.processing_updated = None;
-        self.processing_status.clear();
+        self.handwriting_jobs = None;
+        self.import_running = false;
         self.stop_playback();
         self.recordings = None;
         self.transcription_selection = None;
+        self.recordings_view = crate::settings::RecordingsView::Queue;
+        self.queue_failed_only = false;
+        self.recordings_page = 0;
         self.backend = Backend::new(self.backend.env.clone())?;
         self.profiles = self.backend.profiles().list()?;
         self.notes.clear();
@@ -1429,6 +1432,7 @@ impl TypeApp {
                 Ok(_) => {
                     self.stop_playback();
                     self.recordings = None;
+                    self.handwriting_jobs = None;
                     self.transcription_selection = None;
                     self.clear_search();
                     self.locked = true;
@@ -1763,6 +1767,9 @@ impl TypeApp {
                 Choice::Settings => {
                     self.flush(false, cx)?;
                     self.capture_qr_open = false;
+                    self.recordings_view = crate::settings::RecordingsView::Queue;
+                    self.queue_failed_only = false;
+                    self.recordings_page = 0;
                     self.settings = true;
                     self.navigation_focus.focus(window, cx);
                     cx.notify();

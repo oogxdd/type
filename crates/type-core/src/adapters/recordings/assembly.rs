@@ -115,14 +115,18 @@ impl AssemblySession {
             .json::<AssemblyUploadResponse>()
             .map_err(|error| transient("AssemblyAI upload response parse failed", error))?;
 
+        // 3.7 code-switches natively. The option enables it for Universal-2,
+        // and explicit disfluencies preserve the previous clean-text default.
         let transcript_create_response = self
             .client
             .post(&self.transcript_url)
             .header("authorization", api_key)
             .json(&serde_json::json!({
                 "audio_url": upload_payload.upload_url,
-                "speech_models": ["universal-3-pro", "universal-2"],
-                "language_detection": true
+                "speech_models": ["assemblyai-stt-3-7", "universal-2"],
+                "language_detection": true,
+                "language_detection_options": { "code_switching": true },
+                "disfluencies": false
             }))
             .send()
             .map_err(|error| transient("AssemblyAI transcript request failed", error))?;
@@ -326,7 +330,7 @@ mod tests {
     fn cloud_protocol_keeps_full_response_and_requests_language_detection() {
         let completed = serde_json::json!({
             "id": "fixture-id", "status": "completed", "text": "Привет, fixture!",
-            "language_code": "ru", "speech_model_used": "universal-2",
+            "language_code": "ru", "speech_model_used": "assemblyai-stt-3-7",
             "words": [{"text":"Привет,", "start":0, "end":500, "confidence":0.97}],
             "confidence":0.96, "provider_extra": {"keep": true}
         })
@@ -365,9 +369,14 @@ mod tests {
         let request: serde_json::Value = serde_json::from_slice(&requests[1].1).unwrap();
         assert_eq!(
             request["speech_models"],
-            serde_json::json!(["universal-3-pro", "universal-2"])
+            serde_json::json!(["assemblyai-stt-3-7", "universal-2"])
         );
         assert_eq!(request["language_detection"], true);
+        assert_eq!(
+            request["language_detection_options"]["code_switching"],
+            true
+        );
+        assert_eq!(request["disfluencies"], false);
         assert_eq!(request["audio_url"], "https://fixture.invalid/audio");
         assert_eq!(result.text, "Привет, fixture!");
         assert_eq!(result.id, "fixture-id");
