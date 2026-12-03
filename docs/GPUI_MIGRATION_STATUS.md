@@ -1,5 +1,30 @@
 # GPUI migration — handoff / live status
 
+## Published GPUI 0.4.16 Apple Silicon (2026-12-04)
+
+- [Type 0.4.16](https://github.com/oogxdd/type/releases/tag/gpui-v0.4.16) ships
+  Settings and transcription work plus stale-route recovery and sync
+  diagnostics. The release tag points to `55b38a5` on `main`. Independent
+  Swift UI, widget, and OTA work stayed in the local feature branch.
+- Local arm64 packaging passed 124 GPUI, 127 core, and 19 release-script
+  tests. A transient upload failure occurred before Apple assigned an ID.
+  Retrying the same signed app succeeded. Apple accepted app submission
+  `13ff7872-52c1-4751-8090-72517773fc5b` and DMG submission
+  `bd88b01a-0954-4457-b967-4b719e98a612`. The candidate workflow was
+  restored immediately after the tag and draft upload.
+- The downloaded DMG passed the manifest and SHA-256 checks, Sparkle feed
+  and archive signature verification, Developer ID, both notarization
+  staples, Gatekeeper, and the arm64 executable check. SHA-256
+  `14622c7d5701f0ff9d68d59cd31391d6cbf5ba329dd438a1803d592e0218eef9`.
+  The signed app launched, quit, and reopened with a synthetic Unicode
+  fixture. This session lacked keyboard event access for interactive
+  typing in the downloaded app. Native tests exercised editing and save.
+- [Promotion](https://github.com/oogxdd/type/actions/runs/47223072905)
+  succeeded with rollout interval `0`. The signed public feed matches the
+  GitHub asset and lists 0.4.16 first with the arm64 requirement. Intel
+  retains the compatible 0.4.14 item. The public DMG responds to a range
+  request, and legacy GitHub Latest remains `desktop-v0.8.1`.
+
 ## Settings and processing queues (2026-12-03)
 
 - Settings uses grouped navigation, a consistent content width and inline
