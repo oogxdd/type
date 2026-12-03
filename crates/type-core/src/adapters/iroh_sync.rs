@@ -67,6 +67,7 @@ pub const IROH_CLIENT_PROXY_PORT: u16 = 19_418;
 const IROH_DIAL_TIMEOUT: Duration = Duration::from_secs(20);
 const IROH_DISCOVERY_DELAY: Duration = Duration::from_secs(2);
 const IROH_LOOKUP_TIMEOUT: Duration = Duration::from_secs(10);
+const IROH_DIAL_FAILURES_BEFORE_RESTART: u8 = 2;
 /// How long the phone waits for a relay before publishing a blob ticket. Missing
 /// the deadline is not fatal — the desktop can still find the phone by id.
 const IROH_BLOB_PUBLISH_TIMEOUT: Duration = Duration::from_secs(20);
@@ -702,6 +703,7 @@ struct ClientDiagnostics {
     pair_error: Option<String>,
     connection: Option<&'static str>,
     last_error: Option<String>,
+    failed_dials: u8,
 }
 
 /// Everything a tunnelled connection needs, cheap to clone into a task.
@@ -829,7 +831,10 @@ impl IrohDialer {
         match result {
             Ok(connection) => {
                 self.record_path(&connection);
-                self.update(|state| state.last_error = None);
+                self.update(|state| {
+                    state.last_error = None;
+                    state.failed_dials = 0;
+                });
                 self.journal.record_endpoint(
                     "phone Iroh connected",
                     connection_path(&connection),
@@ -927,7 +932,11 @@ impl IrohDialer {
             "Could not reach the computer over Iroh ({}). Open Type on the computer and make sure its sync server is running.",
             failures.join("; ")
         );
-        self.record_error(&message);
+        self.update(|state| {
+            state.last_error = Some(message.clone());
+            state.connection = None;
+            state.failed_dials = state.failed_dials.saturating_add(1);
+        });
         message
     }
 }
@@ -979,8 +988,17 @@ impl PhoneProxy {
         if self.task.is_finished() {
             // The finished task has dropped its listener. Rebind only this
             // socket; keep the endpoint, blob store and pairing identity alive.
-            *self = Self::bind(self.port, dialer).await?;
+            self.rebind(dialer).await?;
         }
+        Ok(())
+    }
+
+    async fn rebind(&mut self, dialer: IrohDialer) -> Result<(), String> {
+        if !self.task.is_finished() {
+            self.task.abort();
+            let _ = (&mut self.task).await;
+        }
+        *self = Self::bind(self.port, dialer).await?;
         Ok(())
     }
 }
@@ -1079,9 +1097,18 @@ impl IrohClientHandle {
 
     fn stop(self) {
         let Self {
-            runtime, router, ..
+            runtime,
+            router,
+            mut proxy,
+            ..
         } = self;
-        let _ = runtime.block_on(router.shutdown());
+        runtime.block_on(async {
+            if !proxy.task.is_finished() {
+                proxy.task.abort();
+                let _ = (&mut proxy.task).await;
+            }
+            let _ = router.shutdown().await;
+        });
         if let Ok(runtime) = Arc::try_unwrap(runtime) {
             runtime.shutdown_background();
         }
@@ -1107,9 +1134,7 @@ pub fn start_iroh_sync_client(
     let mut guard = CLIENT
         .lock()
         .map_err(|_| "Iroh client state is poisoned.".to_string())?;
-    if guard.is_none() {
-        *guard = Some(create_iroh_client(app, target.clone())?);
-    }
+    refresh_phone_client(&mut guard, app, &target, Endpoint::builder(presets::N0))?;
     let client = guard
         .as_mut()
         .ok_or_else(|| "The Iroh sync client is unavailable.".to_string())?;
@@ -1124,6 +1149,88 @@ pub fn start_iroh_sync_client(
         status.local_port, status.endpoint_id, status.paired
     );
     Ok(status)
+}
+
+fn refresh_phone_client(
+    slot: &mut Option<IrohClientHandle>,
+    app: &AppEnv,
+    target: &RemoteTarget,
+    builder: iroh::endpoint::Builder,
+) -> Result<(), String> {
+    let restart = slot.as_ref().is_some_and(|client| {
+        // Audio and capture clone the runtime under CLIENT before transferring.
+        // While CLIENT is locked, a sole owner can shut it down safely.
+        Arc::strong_count(&client.runtime) == 1
+            && (client.dialer.endpoint.is_closed()
+                || (client
+                    .dialer
+                    .target()
+                    .is_ok_and(|current| current.id == target.id)
+                    && client.dialer.diagnostics().failed_dials
+                        >= IROH_DIAL_FAILURES_BEFORE_RESTART))
+    });
+    if restart {
+        if let Some(client) = slot.take() {
+            client.dialer.journal.record_endpoint(
+                "phone Iroh recovery",
+                "restarting endpoint",
+                target.id,
+                None,
+            );
+            client.stop();
+        }
+    }
+    if slot.is_none() {
+        let result = create_iroh_client(app, target.clone(), builder);
+        if restart {
+            SyncJournal::new(app).record_endpoint(
+                "phone Iroh recovery",
+                if result.is_ok() {
+                    "endpoint restarted"
+                } else {
+                    "restart failed"
+                },
+                target.id,
+                None,
+            );
+        }
+        *slot = Some(result?);
+    }
+    Ok(())
+}
+
+/// Repair only the process's own proxy for the saved pairing. If the port
+/// changed, the caller must update Git's remote before probing it again.
+pub(crate) fn repair_phone_proxy(remote_url: &str, ticket: &str) -> Result<Option<String>, String> {
+    let Ok(ticket) = EndpointTicket::from_str(ticket.trim()) else {
+        return Ok(None);
+    };
+    let mut guard = CLIENT
+        .lock()
+        .map_err(|_| "Iroh client state is poisoned.".to_string())?;
+    let Some(client) = guard.as_mut() else {
+        return Ok(None);
+    };
+    if client.dialer.target()?.id != ticket.endpoint_addr().id
+        || rewrite_ssh_remote_to_loopback(remote_url, client.proxy.port).as_deref()
+            != Ok(remote_url)
+    {
+        return Ok(None);
+    }
+    let result = client
+        .runtime
+        .block_on(client.proxy.rebind(client.dialer.clone()));
+    client.dialer.journal.record(
+        "phone proxy recovery",
+        if result.is_ok() {
+            "listener rebound"
+        } else {
+            "rebind failed"
+        },
+        None,
+    );
+    result?;
+    rewrite_ssh_remote_to_loopback(remote_url, client.proxy.port).map(Some)
 }
 
 /// What the phone knows about its direct connection right now. Drives the Sync
@@ -1154,12 +1261,16 @@ fn remote_target_from_args(args: &StartIrohClientArgs) -> Result<RemoteTarget, S
     Ok(RemoteTarget { addr, id })
 }
 
-fn create_iroh_client(app: &AppEnv, target: RemoteTarget) -> Result<IrohClientHandle, String> {
+fn create_iroh_client(
+    app: &AppEnv,
+    target: RemoteTarget,
+    builder: iroh::endpoint::Builder,
+) -> Result<IrohClientHandle, String> {
     let secret = load_or_create_secret(app, "client.key")?;
     let blobs_path = blob_store_path(app, "client-blobs-v103")?;
     let runtime = runtime("Iroh sync client")?;
     let (router, blobs) = runtime.block_on(async {
-        let endpoint = Endpoint::builder(presets::N0)
+        let endpoint = builder
             .secret_key(secret)
             .bind()
             .await
@@ -1996,7 +2107,9 @@ mod tests {
         let dialer = test_dialer(desktop.addr.clone()).await;
         let mut proxy = PhoneProxy::bind(0, dialer.clone()).await.unwrap();
         let original_port = proxy.port;
-        let second_app = PhoneProxy::bind(original_port, dialer.clone()).await.unwrap();
+        let second_app = PhoneProxy::bind(original_port, dialer.clone())
+            .await
+            .unwrap();
         assert_ne!(second_app.port, original_port);
         second_app.task.abort();
         let endpoint_id = dialer.endpoint.id();
@@ -2022,6 +2135,89 @@ mod tests {
         let _ = (&mut proxy.task).await;
         let _ = desktop.router.shutdown().await;
         fs::remove_dir_all(folder).ok();
+    }
+
+    #[test]
+    fn text_sync_recovers_a_failed_proxy_and_restarts_an_unreachable_endpoint() {
+        let folder = tempfile::tempdir().unwrap();
+        let app = AppEnv::new(folder.path().join("phone"));
+        let desktop_runtime = runtime("test desktop").unwrap();
+        let desktop = desktop_runtime.block_on(async {
+            let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+                .await
+                .unwrap();
+            let port = listener.local_addr().unwrap().port();
+            tokio::spawn(async move {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                socket.write_all(b"hello").await.unwrap();
+            });
+            spawn_test_desktop(folder.path(), test_auth(folder.path(), "deadbeef"), port).await
+        });
+        let target = RemoteTarget {
+            id: desktop.addr.id,
+            addr: desktop.addr.clone(),
+        };
+        let builder = || {
+            Endpoint::builder(presets::Minimal)
+                .clear_ip_transports()
+                .bind_addr((std::net::Ipv4Addr::LOCALHOST, 0))
+                .unwrap()
+        };
+        let mut slot = None;
+        refresh_phone_client(&mut slot, &app, &target, builder()).unwrap();
+        let first = slot.as_mut().unwrap();
+        let endpoint = first.dialer.endpoint.clone();
+        let original_port = first.proxy.port;
+        first.runtime.block_on(async {
+            first.proxy.task.abort();
+            let _ = (&mut first.proxy.task).await;
+        });
+        // Another local process can claim the old port before we rebind.
+        let occupied = std::net::TcpListener::bind(("127.0.0.1", original_port)).unwrap();
+        *CLIENT.lock().unwrap() = slot.take();
+        let ticket = EndpointTicket::new(target.addr.clone()).to_string();
+        let url = format!("ssh://git@127.0.0.1:{original_port}/notes");
+        let repaired = repair_phone_proxy(&url, &ticket);
+        slot = CLIENT.lock().unwrap().take();
+        let first = slot.as_ref().unwrap();
+        let repaired_url = repaired.unwrap().unwrap();
+        assert_ne!(repaired_url, url);
+        assert_eq!(
+            first.status_for_remote(&url).unwrap().local_remote_url,
+            repaired_url
+        );
+        drop(occupied);
+
+        first.dialer.unreachable(vec!["simulated timeout".into()]);
+        refresh_phone_client(&mut slot, &app, &target, builder()).unwrap();
+        assert!(!endpoint.is_closed());
+        slot.as_ref()
+            .unwrap()
+            .dialer
+            .unreachable(vec!["simulated timeout".into()]);
+        let active_transfer = slot.as_ref().unwrap().runtime.clone();
+        refresh_phone_client(&mut slot, &app, &target, builder()).unwrap();
+        assert!(!endpoint.is_closed());
+        drop(active_transfer);
+        refresh_phone_client(&mut slot, &app, &target, builder()).unwrap();
+        assert!(endpoint.is_closed());
+
+        let current = slot.take().unwrap();
+        assert_eq!(current.dialer.endpoint.id(), endpoint.id());
+        assert_eq!(current.dialer.diagnostics().failed_dials, 0);
+        current.runtime.block_on(async {
+            let mut socket = tokio::net::TcpStream::connect(("127.0.0.1", current.proxy.port))
+                .await
+                .unwrap();
+            let mut greeting = [0; 5];
+            tokio::time::timeout(Duration::from_secs(5), socket.read_exact(&mut greeting))
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(&greeting, b"hello");
+        });
+        current.stop();
+        desktop_runtime.block_on(desktop.router.shutdown()).unwrap();
     }
 
     /// A phone that is not paired must be told so, rather than left waiting on

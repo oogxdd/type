@@ -15,7 +15,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crate::adapters::iroh_sync::SyncJournal;
+use crate::adapters::iroh_sync::{repair_phone_proxy, SyncJournal};
 use crate::ports::git_sync::GitSyncGateway;
 use crate::{is_system_folder_rel_path, ORDER_FILE, PROTECTED_SYSTEM_FOLDERS, SYSTEM_FOLDER};
 
@@ -222,9 +222,23 @@ impl GitSyncAdapter {
             ensure_origin_remote(&repo, remote_url)?;
         }
         if let Some(url) = git_remote_url(&repo) {
-            if let Err(error) = probe_remote_url(&url) {
-                journal.record("phone Git connection", "remote probe failed", None);
-                return Err(error);
+            if let Err((error, outcome)) = probe_remote_url_with_outcome(&url) {
+                journal.record("phone Git connection", outcome, None);
+                if settings.git_iroh_ticket.is_empty() {
+                    return Err(error);
+                }
+                let Some(repaired_url) = repair_phone_proxy(&url, &settings.git_iroh_ticket)?
+                else {
+                    return Err(error);
+                };
+                if repaired_url != url {
+                    ensure_origin_remote(&repo, &repaired_url)?;
+                }
+                if let Err((error, outcome)) = probe_remote_url_with_outcome(&repaired_url) {
+                    journal.record("phone Git retry", outcome, None);
+                    return Err(error);
+                }
+                journal.record("phone Git retry", "proxy reachable", None);
             }
         }
         let username = args
@@ -1637,6 +1651,10 @@ fn normalize_host_for_compare(value: &str) -> String {
 }
 
 fn probe_remote_url(remote_url: &str) -> Result<(), String> {
+    probe_remote_url_with_outcome(remote_url).map_err(|(error, _)| error)
+}
+
+fn probe_remote_url_with_outcome(remote_url: &str) -> Result<(), (String, &'static str)> {
     let Some(target) = tcp_target_from_remote(remote_url) else {
         return Ok(());
     };
@@ -1644,12 +1662,15 @@ fn probe_remote_url(remote_url: &str) -> Result<(), String> {
     // the port now answers SSH, so the git protocol would fail confusingly.
     if remote_url.trim().to_ascii_lowercase().starts_with("git://") && is_lan_host(&target.host) {
         return Err(
-            "This connection uses the old git:// local sync. The desktop now shares notes over SSH — scan the new QR code in desktop Settings → Sync.".to_string(),
+            ("This connection uses the old git:// local sync. The desktop now shares notes over SSH — scan the new QR code in desktop Settings → Sync.".to_string(), "legacy Git remote"),
         );
     }
-    let addrs = target
-        .to_socket_addrs()
-        .map_err(|error| network_probe_error(&target.host, target.port, Some(error)))?;
+    let addrs = target.to_socket_addrs().map_err(|error| {
+        (
+            network_probe_error(&target.host, target.port, Some(error)),
+            "address lookup failed",
+        )
+    })?;
     let timeout = Duration::from_secs(4);
     let mut last_error = None;
     for addr in addrs {
@@ -1661,12 +1682,17 @@ fn probe_remote_url(remote_url: &str) -> Result<(), String> {
             Err(error) => last_error = Some(error),
         }
     }
+    let outcome = match last_error.as_ref().map(std::io::Error::kind) {
+        Some(std::io::ErrorKind::ConnectionRefused) => "TCP connection refused",
+        Some(std::io::ErrorKind::TimedOut) => "TCP connection timed out",
+        _ => "TCP connection failed",
+    };
     let message = network_probe_error(&target.host, target.port, last_error);
     eprintln!(
         "[git] probe {}:{} failed: {message}",
         target.host, target.port
     );
-    Err(message)
+    Err((message, outcome))
 }
 
 struct TcpTarget {
