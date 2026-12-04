@@ -14,7 +14,7 @@ import UIKit
 
     static func add(_ message: String) {
         logger.notice("\(message, privacy: .public)")
-        let stamp = Date().formatted(.dateTime.day().month(.twoDigits).hour().minute().second())
+        let stamp = Date().formatted(.dateTime.day().month(.twoDigits).hour().minute().second().secondFraction(.fractional(3)))
         var lines = read()
         lines.append("\(stamp)  \(message)")
         try? FileManager.default.createDirectory(at: Library.root, withIntermediateDirectories: true)

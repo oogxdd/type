@@ -48,7 +48,8 @@ Shortcuts), or add the round **Record** widget under the clock. Either one
 runs `RecordAudioNoteIntent` (`AudioRecordingIntent` + `LiveActivityIntent`,
 `authenticationPolicy = .alwaysAllowed`), which never opens Type: iOS
 starts Type in the background, the take records, and the recording Live
-Activity shows the timer and Stop. Stop files the take into Stream as its own
+Activity shows the timer and Stop. Pressing the same control (or widget)
+again stops it too, also without unlocking. Stop files the take into Stream as its own
 recording note (transcription follows the folder's setting) and syncs within
 the background time. Such a take is not tied to the open page: if Type is
 opened meanwhile, the page's button shows it as Stop, and moving between pages

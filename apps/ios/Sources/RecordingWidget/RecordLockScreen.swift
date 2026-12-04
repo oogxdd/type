@@ -16,7 +16,7 @@ struct RecordControl: ControlWidget {
             }
         }
         .displayName("Record audio note")
-        .description("Records into Type Swift without unlocking.")
+        .description("Records into Type Swift without unlocking; press again to stop.")
     }
 }
 
@@ -35,7 +35,7 @@ struct RecordLockScreenWidget: Widget {
             .containerBackground(for: .widget) { AccessoryWidgetBackground() }
         }
         .configurationDisplayName("Record")
-        .description("Records into Type Swift without unlocking.")
+        .description("Records into Type Swift without unlocking; press again to stop.")
         .supportedFamilies([.accessoryCircular])
     }
 

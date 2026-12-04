@@ -37,6 +37,18 @@ import UIKit
         }
     }
 
+    /// The Lock Screen control: record, or stop what is recording.
+    static func toggle() async throws {
+        if isActive { return stop() }
+        if Library.microphone.recording {
+            // A take started on the page: the page files it, as on Stop.
+            QuickRecordingLog.add("Stop pressed for the page's take")
+            NotificationCenter.default.post(name: StopRecordingIntent.stopRequested, object: nil)
+            return
+        }
+        try await start()
+    }
+
     static func start() async throws {
         QuickRecordingLog.add("Record pressed (Type \(QuickRecordingLog.appState))")
         let microphone = Library.microphone
@@ -93,6 +105,7 @@ import UIKit
     static func stop() {
         guard take != nil else {
             if !Library.microphone.recording {
+                QuickRecordingLog.add("Stop with nothing recording")
                 RecordingLiveActivity.end()
                 fileLeftovers()
             }
