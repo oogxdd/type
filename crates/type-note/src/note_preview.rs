@@ -239,7 +239,7 @@ mod tests {
     #[test]
     fn shared_typescript_contract() {
         let fixtures: serde_json::Value = serde_json::from_str(include_str!(
-            "../../../../packages/shared/test-fixtures/note-previews.json"
+            "../../../packages/shared/test-fixtures/note-previews.json"
         ))
         .unwrap();
         for fixture in fixtures.as_array().unwrap() {

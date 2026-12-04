@@ -12,6 +12,7 @@ import sys
 # Higher number = higher layer. A crate may depend only on crates in a lower
 # layer, and shells (SHELL) only on the facade.
 LAYERS = {
+    "type-note": 10,
     "type-core": 50,
     "type-ffi": 90,
     "type-gpui": 90,

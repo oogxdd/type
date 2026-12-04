@@ -9,6 +9,7 @@ resolver = "2"
 members = [
     "apps/gpui",
     "crates/type-core",
+    "crates/type-note",
     "crates/type-ffi",
 ]
 # apps/desktop is the retired Tauri shell: kept for reference, not built.

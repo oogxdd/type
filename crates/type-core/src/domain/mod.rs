@@ -1,4 +1,4 @@
-pub mod note_preview;
-pub mod notes;
+//! Note data types now live in the `type-note` crate; these re-exports keep
+//! the `type_core::domain::…` paths.
 
-pub mod tag_registry;
+pub use type_note::{note_preview, notes, tag_registry};

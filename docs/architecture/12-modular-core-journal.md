@@ -52,3 +52,25 @@ Commit `a352b94`.
   at all. Check whether iOS should.
 - Tests: core 128, GPUI 124, FFI green; `check-layers` ok. FFI exports are
   unchanged, so Swift bindings need no regeneration.
+
+Commit `1a434f8`.
+
+## 2026-12-04 — Step 2: `type-note`
+
+- New bottom-layer crate `crates/type-note` (layer 10, deps: serde,
+  serde_json, regex; no I/O, no other Type crate). Modules, moved with
+  `git mv`:
+  - `notes`, `note_preview`, `tag_registry`, from `type-core/src/domain`;
+  - `properties`, from `adapters/notes`;
+  - `front_matter`: only `parse_note_front_matter` and
+    `render_note_with_front_matter` with their tests. The writes
+    (`write_note_with_front_matter`, `write_note_metadata`) stay in core's
+    `adapters/notes/front_matter.rs`, which re-exports the two functions.
+- `type_core::domain::{notes, note_preview, tag_registry}` remain as
+  re-exports, so no shell or FFI code changed.
+- Deferred to step 3: `naming`. Its id and slug functions are pure, but
+  filename allocation probes the folder (`Path::exists`). The plan is to
+  split it into a pure candidate generator (`type-note`) and the probing
+  loop (store).
+- Tests: type-note 8 + core 120 = 128 as before; GPUI 124; FFI green;
+  `check-layers`: 4 crates ok.
