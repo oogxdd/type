@@ -1,5 +1,6 @@
 use super::*;
 use commands::Choice;
+use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use std::sync::{Arc, Mutex};
 use type_core::{

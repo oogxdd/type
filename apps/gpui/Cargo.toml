@@ -6,6 +6,7 @@ rust-version.workspace = true
 publish = false
 
 [dependencies]
+base64 = "0.22"
 gpui-kit = { version = "=0.7.0", features = ["tree-sitter-markdown", "tree-sitter-markdown-inline"] }
 type-core = { path = "../../crates/type-core" }
 serde = { version = "1", features = ["derive"] }

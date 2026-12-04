@@ -1,6 +1,6 @@
 use crate::{from_json, run_blocking, to_json, unlocked_env, CoreError};
 use type_core::{
-    adapters::tag_registry::FilesystemTagRegistry, application::tag_registry::TagRegistryService,
+    application::tag_registry::TagRegistryService, FilesystemTagRegistry,
     notes_root,
 };
 #[uniffi::export(async_runtime = "tokio")]

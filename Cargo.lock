@@ -10744,6 +10744,7 @@ name = "type-gpui"
 version = "0.4.16"
 dependencies = [
  "anyhow",
+ "base64",
  "cc",
  "chrono",
  "cpal",
