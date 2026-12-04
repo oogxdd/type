@@ -74,3 +74,36 @@ Commit `1a434f8`.
   loop (store).
 - Tests: type-note 8 + core 120 = 128 as before; GPUI 124; FFI green;
   `check-layers`: 4 crates ok.
+
+Commit `78b7d32`.
+
+## 2026-12-04 — Step 3: analysis, paused for an interface decision
+
+Moving `security.rs` wholesale into `type-crypto` is not possible. It forms
+a cycle with the store:
+
+- store → crypto: every note write and read calls
+  `encrypt_note_body_for_write` / `decrypt_note_body_for_read`, which read a
+  process-global runtime key (`SECURITY_RUNTIME`);
+- crypto → store: `enable_security_impl` re-encrypts every note
+  (`collect_markdown_note_files`, front matter), and the panic path of
+  `unlock_security_impl` wipes profiles and notes (`ensure_profiles_state`,
+  `write_profiles_state`, `ensure_system_folders`, …).
+
+Proposed cut (needs maintainer approval, because this is a security
+interface):
+
+- `type-crypto` (low): `SecurityConfigFile` read/write in app data,
+  password hashing, key derivation, `encrypt/decrypt_note_body_*`,
+  `is_encrypted_note_body`, the runtime key with `lock`,
+  `try_unlock(password) -> Unlocked | Panic | Wrong`, `set_preferences`,
+  `state`, `ensure_unlocked`, and `begin_enable(passwords) -> key`,
+  `commit_enable`. Nothing here knows about notes or profiles.
+- The security service (above the store, in core): enable = `begin_enable`
+  → re-encrypt notes through the store → `commit_enable`; unlock = on
+  `Panic`, run the panic reset through the store and profiles.
+- `AppEnv` and `app_data_dir` move to a tiny `type-env` crate below both.
+
+Also noticed: `ports/security.rs` defines two traits for the same thing.
+`SecurityService` with its own `SecurityState`/`UnlockResult` looks unused
+next to `SecurityGateway`. To verify and remove in this step.
