@@ -107,15 +107,48 @@ started by the system (Back Tap) also run locked: Back Tap starts and stops
 a take on the locked XR, which is the best way found. The round widget
 was not tested; expect the same as the card.
 
-## Not tried yet
+## Not tried yet (ideas, 2026-12-04)
 
+Discussed after Back Tap worked; the owner parked them for now. Each one
+starts `RecordAudioNoteIntent` through the system, which does not ask to
+unlock (like Back Tap), unless marked otherwise.
+
+No code needed (set up on the phone, untested):
+
+- **Back Tap triple tap:** a second action next to double tap, e.g. open the
+  last note or start a text note (a separate destination folder needs the
+  intent parameter below).
+- **Control Center:** the same control, reached by swiping down on the Lock
+  Screen, is a single tap there rather than a hold. Should run locked if
+  Settings → Face ID & Passcode → Allow Access When Locked → Control Center
+  is on.
+- **NFC tag automation** (Shortcuts → Automation → NFC): touch a sticker on
+  the desk, bed or car to start, again to stop. The XR reads tags in the
+  background; whether the automation runs with the phone locked is
+  unverified.
+- **Other automations:** connecting to the car's or headphones' Bluetooth,
+  arriving home, a time, a Focus turning on. Some ask for confirmation unless
+  "Ask Before Running" can be turned off.
+
+Small amounts of code:
+
+- **Siri / App Shortcuts phrase** ("Record in Type", "Stop recording in
+  Type"): an `AppShortcutsProvider`; Siri runs `.alwaysAllowed` intents on a
+  locked phone and through AirPods. The suggested next step, with the haptics
+  below.
+- **Haptic or sound cue on start and stop**, for a Back Tap in a pocket.
+  iOS mutes haptics and system sounds while recording unless
+  `AVAudioSession.setAllowHapticsAndSystemSoundsDuringRecording(true)`.
+- **Intent parameters:** a destination folder or "append to today's note",
+  so double and triple tap can record into different places.
 - **Auto-stop on silence:** stop and file after N seconds below a level
   (5–8 s). No touch to stop; a long pause mid-thought ends the note.
-- **Siri / App Shortcuts phrase** ("Stop recording in Type"): an
-  `AppShortcutsProvider`; Siri runs `.alwaysAllowed` intents locked.
-- **Now Playing controls:** media play/pause on the Lock Screen and headphone
-  clicks work locked, but a mixable session (needed to start in the
-  background) cannot be the Now Playing app. Fragile; not worth it so far.
+
+Not worth it or not available:
+
+- **Now Playing controls / AirPods presses:** media play/pause on the Lock
+  Screen and headphone clicks work locked, but a mixable session (needed to
+  start in the background) cannot be the Now Playing app. Fragile.
 - **Control icon that turns into Stop while recording:** see
   [IOS_LOCK_SCREEN_CONTROL_STATE.md](IOS_LOCK_SCREEN_CONTROL_STATE.md). It
   shows state only; stopping would still be a hold.
