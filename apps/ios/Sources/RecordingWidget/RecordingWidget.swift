@@ -20,23 +20,31 @@ struct RecordingLiveActivityWidget: Widget {
 
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: RecordingActivityAttributes.self) { context in
-            HStack(spacing: 14) {
-                Image(systemName: "waveform")
-                    .font(.title2.weight(.semibold))
-                    .foregroundStyle(tint)
-                    .symbolEffect(.variableColor.iterative, options: .repeating)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Recording").font(.headline)
-                    Text(context.attributes.title).font(.caption).foregroundStyle(.secondary)
+            // The whole card is Stop: a tap anywhere on it ends the take on
+            // a locked phone. A tap beside a button would open the app, and
+            // opening an app asks to unlock.
+            Button(intent: StopRecordingIntent()) {
+                HStack(spacing: 14) {
+                    Image(systemName: "waveform")
+                        .font(.title2.weight(.semibold))
+                        .foregroundStyle(tint)
+                        .symbolEffect(.variableColor.iterative, options: .repeating)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Recording").font(.headline)
+                        Text("Tap to stop").font(.caption).foregroundStyle(.secondary)
+                    }
+                    Spacer(minLength: 8)
+                    timer(context.state.started)
+                        .font(.title2.monospacedDigit().weight(.medium))
+                        .frame(maxWidth: 96, alignment: .trailing)
+                    stopMark(size: 52)
                 }
-                Spacer(minLength: 8)
-                timer(context.state.started)
-                    .font(.title2.monospacedDigit().weight(.medium))
-                    .frame(maxWidth: 96, alignment: .trailing)
-                stop(size: 44)
+                .padding(.horizontal, 18)
+                .padding(.vertical, 14)
+                .contentShape(Rectangle())
             }
-            .padding(.horizontal, 18)
-            .padding(.vertical, 14)
+            .buttonStyle(.plain)
+            .accessibilityLabel("Stop recording")
             .activitySystemActionForegroundColor(tint)
         } dynamicIsland: { context in
             DynamicIsland {
@@ -79,14 +87,16 @@ struct RecordingLiveActivityWidget: Widget {
     }
 
     private func stop(size: CGFloat) -> some View {
-        Button(intent: StopRecordingIntent()) {
-            RoundedRectangle(cornerRadius: 4)
-                .fill(tint)
-                .frame(width: size * 0.36, height: size * 0.36)
-                .frame(width: size, height: size)
-                .background(Circle().fill(.quaternary))
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("Stop recording")
+        Button(intent: StopRecordingIntent()) { stopMark(size: size) }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Stop recording")
+    }
+
+    private func stopMark(size: CGFloat) -> some View {
+        RoundedRectangle(cornerRadius: 4)
+            .fill(tint)
+            .frame(width: size * 0.36, height: size * 0.36)
+            .frame(width: size, height: size)
+            .background(Circle().fill(.quaternary))
     }
 }
