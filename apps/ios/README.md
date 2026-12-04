@@ -47,9 +47,11 @@ Lock Screen and put **Record audio note** in place of the flashlight or camera
 Shortcuts), or add the round **Record** widget under the clock. Either one
 runs `RecordAudioNoteIntent` (`AudioRecordingIntent` + `LiveActivityIntent`,
 `authenticationPolicy = .alwaysAllowed`), which never opens Type: iOS
-starts Type in the background, the take records, and the recording Live
-Activity shows the timer and Stop. Pressing the same control (or widget)
-again stops it too, also without unlocking. Stop files the take into Stream as its own
+starts Type in the background, the take records (a mixable session: other
+audio keeps playing), and the recording Live Activity shows the timer. Hold
+the same control again to stop without unlocking (Lock Screen controls
+always need a hold). Tapping the card also stops it, but iOS asks to unlock
+first: Lock Screen card and widget buttons do not run locked. Stop files the take into Stream as its own
 recording note (transcription follows the folder's setting) and syncs within
 the background time. Such a take is not tied to the open page: if Type is
 opened meanwhile, the page's button shows it as Stop, and moving between pages
@@ -58,6 +60,8 @@ Application Support/TypeSwift/Quick recordings until it is filed; one cut off
 by a crash is filed with the next take or when Type opens. Microphone access
 must have been granted once in the app: iOS cannot ask for it on a locked
 phone. The Home Screen widget still opens Type (and so still unlocks).
+Settings → Lock Screen recording shows a step-by-step log of these takes.
+What was tried and why: [docs/IOS_LOCK_SCREEN_RECORDING.md](../../docs/IOS_LOCK_SCREEN_RECORDING.md).
 Stop files the page and a blank page replaces it at once, without the page
 transition. Recording keeps going in the background and with the screen locked
 (the `audio` background mode); a phone call or another app taking the audio
