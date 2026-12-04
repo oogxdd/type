@@ -14,7 +14,7 @@ Written 2026-12-04 after builds 9–14 on the OTA page.
 | Stop by holding the same control again | **Yes** | Same control; it toggles (build 12). |
 | Stop by tapping the recording card (Live Activity) | **No**: iOS asks to unlock, then stops | Builds 13–14 tried to fix it; see below. |
 | Round Lock Screen widget under the clock | Not tested by the owner | Same intent as the control; expected to ask to unlock like the card. |
-| Back Tap (double tap the back of the phone) | **Pending**: owner is trying it | A Shortcut with the **Record audio note** action, assigned in Accessibility → Touch → Back Tap. No code. |
+| Back Tap (double tap the back of the phone) | **Yes**, start and stop (owner, 2026-12-04) | A Shortcut with the **Record audio note** action, assigned in Accessibility → Touch → Back Tap. No code. The most convenient way so far. |
 
 The take is filed into Stream as its own recording note when it stops
 (transcription follows the folder's setting, then a sync within the background
@@ -102,14 +102,13 @@ Activities on the Lock Screen
 ([766780](https://developer.apple.com/forums/thread/766780): the intent "does
 not run until unlock"; [738252](https://developer.apple.com/forums/thread/738252):
 `.alwaysAllowed` set, still asks). The difference that matters is the
-surface: controls run locked, card and widget buttons do not. The round widget
+surface: controls run locked, card and widget buttons do not. Shortcuts
+started by the system (Back Tap) also run locked: Back Tap starts and stops
+a take on the locked XR, which is the best way found. The round widget
 was not tested; expect the same as the card.
 
 ## Not tried yet
 
-- **Back Tap** (owner is trying it, no code): double tap the back of the
-  phone to start, again to stop. Unverified whether it fires with the phone
-  locked; expected with the screen on.
 - **Auto-stop on silence:** stop and file after N seconds below a level
   (5–8 s). No touch to stop; a long pause mid-thought ends the note.
 - **Siri / App Shortcuts phrase** ("Stop recording in Type"): an
