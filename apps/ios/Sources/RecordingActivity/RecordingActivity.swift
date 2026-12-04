@@ -16,8 +16,10 @@ struct RecordingActivityAttributes: ActivityAttributes {
 }
 
 /// The card's Stop button. It runs in the app, which still holds the take
-/// (the `audio` background mode keeps it alive while recording).
-struct StopRecordingIntent: LiveActivityIntent {
+/// (the `audio` background mode keeps it alive while recording). Also an
+/// audio recording intent: on a locked phone iOS asks to unlock before other
+/// Lock Screen buttons run, even with `.alwaysAllowed`.
+struct StopRecordingIntent: LiveActivityIntent, AudioRecordingIntent {
     static let title: LocalizedStringResource = "Stop recording"
     static let stopRequested = Notification.Name("TypeStopRecordingRequested")
 
