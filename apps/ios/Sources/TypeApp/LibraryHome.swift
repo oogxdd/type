@@ -20,7 +20,8 @@ struct LibraryHome: View {
     @State private var pageID = UUID()
     @State private var busy = false
     @State private var loaded = false
-    @State private var microphone = CaptureMicrophone()
+    /// Shared with a take started from the Lock Screen (`QuickRecording`).
+    private var microphone: CaptureMicrophone { Library.microphone }
     @State private var startingRecording = false
     @State private var hasAudio = false
     @State private var savedAudio: (source: RecordingSource, url: URL?, error: String?)?
@@ -120,7 +121,9 @@ struct LibraryHome: View {
             if model.draft == nil { startPage() }
             // A take cut off by a crash, force quit or dead battery is
             // encoded now and imported with the next Stop, page change or sync.
-            RecordingLiveActivity.end()
+            // Unless a take started from the Lock Screen is still recording.
+            if !microphone.recording { RecordingLiveActivity.end() }
+            QuickRecording.fileLeftovers()
             await RecordingJournal.recover(at: recordingURL)
             hasAudio = FileManager.default.fileExists(atPath: recordingURL.path)
             loaded = true
@@ -142,7 +145,8 @@ struct LibraryHome: View {
         // Recording goes on in the background and on the Lock Screen (the
         // `audio` background mode); a call or another app's audio stops it.
         .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification)) { notification in
-            if CaptureMicrophone.interruptionBegan(notification) { microphone.stop() }
+            // QuickRecording stops its own take.
+            if CaptureMicrophone.interruptionBegan(notification), !QuickRecording.isActive { microphone.stop() }
         }
         .onChange(of: microphone.recording) { _, recording in RecordingLiveActivity.show(recording, title: "Type") }
         .onChange(of: StartRecordingIntent.request.requested && loaded && !busy && !model.isBusy && phase == .active,
@@ -160,7 +164,7 @@ struct LibraryHome: View {
         }
         // Stop on the Lock Screen card files the page like the button does.
         .onReceive(NotificationCenter.default.publisher(for: StopRecordingIntent.stopRequested)) { _ in
-            if microphone.recording { microphoneTapped() }
+            if microphone.recording, !QuickRecording.isActive { microphoneTapped() }
         }
         .onChange(of: model.error) { _, error in if error != nil { menu = true } }
         .alert("Type", isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })) {
@@ -325,6 +329,8 @@ struct LibraryHome: View {
     }
 
     private func microphoneTapped() {
+        // A take from the Lock Screen is filed on its own; the page stays.
+        if QuickRecording.isActive { return QuickRecording.stop() }
         if microphone.recording {
             // The page is about to be filed: no player while the take closes.
             hasAudio = false
@@ -372,7 +378,8 @@ struct LibraryHome: View {
     /// Repeated Record, navigation and sync all await the same pending import.
     private func finishAudio(scheduleSync: Bool = true) -> Task<Void, Error> {
         if let importing { return importing }
-        let closed = microphone.stop()
+        // Leaving the page does not stop a take from the Lock Screen.
+        let closed = QuickRecording.isActive ? nil : microphone.stop()
         let url = recordingURL
         let folder = model.draft?.folder ?? "_system/stream"
         let task = Task {

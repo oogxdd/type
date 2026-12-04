@@ -40,6 +40,23 @@ Recording works like Voice Memos: the red button turns into Stop, with a live
 level meter and timer. Tapping Record again after stopping starts a new take.
 Add Type Swift's small **Record** widget to your Home Screen to open the app
 and start recording in one tap.
+
+**Recording from a locked phone (no Face ID or passcode).** Customize the
+Lock Screen and put **Record audio note** in place of the flashlight or camera
+(iOS 18 controls; also in Control Center, on the Action Button and in
+Shortcuts), or add the round **Record** widget under the clock. Either one
+runs `RecordAudioNoteIntent` (`AudioRecordingIntent` + `LiveActivityIntent`,
+`authenticationPolicy = .alwaysAllowed`), which never opens Type: iOS
+starts Type in the background, the take records, and the recording Live
+Activity shows the timer and Stop. Stop files the take into Stream as its own
+recording note (transcription follows the folder's setting) and syncs within
+the background time. Such a take is not tied to the open page: if Type is
+opened meanwhile, the page's button shows it as Stop, and moving between pages
+leaves it running (`QuickRecording`). Each take is its own file in
+Application Support/TypeSwift/Quick recordings until it is filed; one cut off
+by a crash is filed with the next take or when Type opens. Microphone access
+must have been granted once in the app: iOS cannot ask for it on a locked
+phone. The Home Screen widget still opens Type (and so still unlocks).
 Stop files the page and a blank page replaces it at once, without the page
 transition. Recording keeps going in the background and with the screen locked
 (the `audio` background mode); a phone call or another app taking the audio

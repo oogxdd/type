@@ -125,8 +125,9 @@ targets:
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
         MARKETING_VERSION: "0.1.0"
         CURRENT_PROJECT_VERSION: "1"
-  # The recording Live Activity in both apps, plus the Home Screen widget
-  # in Type. Each extension's bundle identifier extends its app's.
+  # The recording Live Activity in both apps, plus Type's Home Screen widget
+  # and its Lock Screen widget and control (RecordLockScreen.swift). Each
+  # extension's bundle identifier extends its app's.
   TypeRecordingWidget:
     type: app-extension
     platform: iOS
@@ -134,9 +135,11 @@ targets:
       - Sources/RecordingWidget
       - Sources/RecordingActivity
       - Sources/TypeApp/StartRecordingIntent.swift
+      # Performed in the app; the extension only names it.
+      - Sources/TypeApp/RecordAudioNoteIntent.swift
     settings:
       base:
-        SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) TYPE_HOME_SCREEN_WIDGET"
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) TYPE_HOME_SCREEN_WIDGET TYPE_WIDGET_EXTENSION"
         PRODUCT_BUNDLE_IDENTIFIER: com.digital.type.swift.dev.recording
         INFOPLIST_FILE: RecordingWidgetInfo.plist
         GENERATE_INFOPLIST_FILE: YES
@@ -148,7 +151,7 @@ targets:
     platform: iOS
     sources:
       - path: Sources/RecordingWidget
-        excludes: [RecordHomeWidget.swift]
+        excludes: [RecordHomeWidget.swift, RecordLockScreen.swift]
       - Sources/RecordingActivity
     settings:
       base:

@@ -1,0 +1,144 @@
+import ActivityKit
+import AVFoundation
+import MobileWorkspace
+import TypeCoreBindings
+import UIKit
+
+/// A take started by `RecordAudioNoteIntent` (Lock Screen, Control Center),
+/// with Type in the background and maybe no window at all. It is not tied to
+/// a page: it records on the app's one microphone (so an opened Type shows
+/// it as Stop on the page), page changes leave it running, and Stop (the
+/// Live Activity card, the page's button, or an interruption) files it into
+/// Stream as its own recording note, then syncs within the background time.
+///
+/// Each take has its own file in Application Support/TypeSwift/Quick
+/// recordings. One that could not be filed, or a journal cut off by a crash,
+/// is filed with the next take or when Type next opens.
+@MainActor enum QuickRecording {
+    private static var folder: URL { Library.root.appendingPathComponent("Quick recordings") }
+    /// The take while it records and until its file is closed.
+    private static var take: URL?
+    private static var stopping = false
+    private static var filing: Task<Void, Never>?
+
+    static var isActive: Bool { take != nil }
+
+    /// At launch: Stop on the card and interruptions reach a take that runs
+    /// with no window open.
+    static func listen() {
+        let center = NotificationCenter.default
+        center.addObserver(forName: StopRecordingIntent.stopRequested, object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated { stop() }
+        }
+        center.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { note in
+            let began = CaptureMicrophone.interruptionBegan(note)
+            MainActor.assumeIsolated { if began, isActive { stop() } }
+        }
+    }
+
+    static func start() async throws {
+        let microphone = Library.microphone
+        guard take == nil, !microphone.recording else { return }
+        // In the background iOS cannot ask for the microphone.
+        guard AVAudioApplication.shared.recordPermission == .granted else {
+            throw CaptureFailure.message("Open Type Swift once and allow the microphone.")
+        }
+        let url = folder.appendingPathComponent("\(Int(Date().timeIntervalSince1970 * 1000)).m4a")
+        take = url // Before any wait: a second tap meanwhile does nothing.
+        do {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            // A card left by a run that ended without Stop would keep its old timer.
+            for stale in Activity<RecordingActivityAttributes>.activities {
+                await stale.end(nil, dismissalPolicy: .immediate)
+            }
+            try await microphone.start(inBackground: true) { url }
+        } catch {
+            if take == url { take = nil }
+            throw error
+        }
+        // Stopped while starting (an interruption): `stop` cleared the take.
+        guard take == url, microphone.recording else {
+            if take == url { take = nil } else if microphone.recording { microphone.stop() }
+            return
+        }
+        // Required by the audio recording intent: without it iOS stops the take.
+        RecordingLiveActivity.show(true, title: "Type")
+        fileLeftovers()
+    }
+
+    /// With no take, a Stop came from a card left by a run that ended
+    /// without one: it goes, and what that run recorded is filed.
+    static func stop() {
+        guard take != nil else {
+            if !Library.microphone.recording {
+                RecordingLiveActivity.end()
+                fileLeftovers()
+            }
+            return
+        }
+        guard !stopping else { return }
+        stopping = true
+        let grace = BackgroundGrace("File quick recording")
+        let closed = Library.microphone.stop()
+        RecordingLiveActivity.end()
+        Task {
+            defer { grace.end() }
+            await closed?.value
+            take = nil
+            stopping = false
+            await fileLeftovers().value
+        }
+    }
+
+    /// Queued after any pass still running, so a take closed meanwhile is seen.
+    @discardableResult static func fileLeftovers() -> Task<Void, Never> {
+        let previous = filing
+        let pass = Task {
+            await previous?.value
+            await fileAll()
+        }
+        filing = pass
+        return pass
+    }
+
+    private static func fileAll() async {
+        let files = FileManager.default
+        let active = take?.path
+        func listed(_ suffix: String) -> [URL] {
+            ((try? files.contentsOfDirectory(atPath: folder.path)) ?? []).filter { $0.hasSuffix(suffix) }.sorted()
+                .map { folder.appendingPathComponent($0) }.filter { $0.path != active }
+        }
+        // Journals of takes that never closed (crash, force quit, dead battery).
+        for journal in listed(".m4a.caf") {
+            let destination = journal.deletingPathExtension()
+            if destination.path != active { await RecordingJournal.recover(at: destination) }
+        }
+        let takes = listed(".m4a")
+        guard !takes.isEmpty, let library = try? Library.open() else { return }
+        let options = #"{"mime_type":"audio/mp4","folder_path":"_system/stream"}"#
+        struct Saved: Decodable { let note_path: String }
+        var filed = false
+        for url in takes {
+            guard let saved = try? await saveAudioRecordingFromFile(sourcePath: url.path, argsJson: options),
+                  let note = try? JSONDecoder().decode(Saved.self, from: Data(saved.utf8)) else { continue }
+            try? files.removeItem(at: url)
+            library.model.noteChanged(note.note_path)
+            library.transcription.recordingSaved(note.note_path)
+            filed = true
+        }
+        if filed { await sync(library.sync) }
+    }
+
+    /// The new note goes to the desktop now if Type is in the background, as
+    /// when it leaves the foreground: timers do not run while it is suspended.
+    private static func sync(_ sync: LibrarySync) async {
+        if sync.pairing == nil { await sync.load() }
+        sync.auto.schedule(.action)
+        guard UIApplication.shared.applicationState == .background else { return }
+        sync.auto.suspend() // Resumed when Type comes to the foreground.
+        SyncWake.update(sync)
+        let work = Task { await sync.auto.syncBeforeSuspend() }
+        await BackgroundSave.wait(for: work, within: BackgroundSave.budget)
+        SyncWake.update(sync)
+    }
+}

@@ -1,3 +1,4 @@
+import MobileWorkspace
 import SwiftUI
 import TypeDomain
 import TypeCoreAdapter
@@ -65,6 +66,9 @@ import TypeCoreAdapter
     static let root = URL.applicationSupportDirectory.appendingPathComponent("TypeSwift")
     typealias Opened = (model: NotesModel, sync: LibrarySync, transcription: LibraryTranscription)
     private static var opened: Opened?
+    /// The page's Record and a take started from the Lock Screen
+    /// (`QuickRecording`) share it: there is one microphone.
+    static let microphone = CaptureMicrophone()
 
     static func open() throws -> Opened {
         if let opened { return opened }
@@ -87,6 +91,7 @@ final class TypeAppDelegate: NSObject, UIApplicationDelegate {
                      didFinishLaunchingWithOptions options: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
         // BackgroundTasks wants its handlers before launch ends.
         SyncWake.register()
+        QuickRecording.listen()
         return true
     }
 }

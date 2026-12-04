@@ -79,12 +79,15 @@ private actor RecordingDevice {
     @ObservationIgnored private var finishing: Task<Void, Never>?
     @ObservationIgnored private var request: UUID?
 
-    public static func interruptionBegan(_ notification: Notification) -> Bool {
+    nonisolated public static func interruptionBegan(_ notification: Notification) -> Bool {
         (notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? NSNumber)?.uintValue
             == AVAudioSession.InterruptionType.began.rawValue
     }
 
-    public func start(destination: () throws -> URL) async throws {
+    /// `inBackground` is for an `AudioRecordingIntent` (Lock Screen, Control
+    /// Center): iOS lets only such an intent start the microphone while the
+    /// app is in the background. Elsewhere a start that lands there is dropped.
+    public func start(inBackground: Bool = false, destination: () throws -> URL) async throws {
         guard request == nil else { return }
         let token = UUID()
         request = token
@@ -94,7 +97,7 @@ private actor RecordingDevice {
         guard await AVAudioApplication.requestRecordPermission() else {
             throw CaptureFailure.message("Allow microphone access in iOS Settings to record.")
         }
-        guard request == token, UIApplication.shared.applicationState != .background else { return }
+        guard request == token, inBackground || UIApplication.shared.applicationState != .background else { return }
         let url = try destination()
         try await device.start(at: url, quality: RecordingQuality.current)
         guard request == token else { return } // stop() already queued the close.

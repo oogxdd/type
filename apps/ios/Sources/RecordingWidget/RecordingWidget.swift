@@ -8,6 +8,8 @@ import WidgetKit
         RecordingLiveActivityWidget()
         #if TYPE_HOME_SCREEN_WIDGET
         RecordHomeWidget()
+        RecordLockScreenWidget()
+        RecordControl()
         #endif
     }
 }
