@@ -7,7 +7,7 @@ private actor RecordingDevice {
     private var recorder: AVAudioRecorder?
     private var destination: URL?
 
-    func start(at url: URL, quality: RecordingQuality) throws {
+    func start(at url: URL, quality: RecordingQuality, inBackground: Bool) throws {
         let journal = RecordingJournal.url(for: url)
         let files = FileManager.default
         guard recorder == nil, !files.fileExists(atPath: url.path), !files.fileExists(atPath: journal.path) else {
@@ -16,7 +16,14 @@ private actor RecordingDevice {
         let session = AVAudioSession.sharedInstance()
         // With the `audio` background mode, an active record session keeps
         // the take going in the background and on the Lock Screen.
-        try session.setCategory(.record, mode: .default)
+        if inBackground {
+            // From the background iOS refuses a session that would interrupt
+            // other audio ('!int'); a mixable one may start. Other audio
+            // keeps playing, so the microphone may pick it up.
+            try session.setCategory(.playAndRecord, mode: .default, options: [.mixWithOthers])
+        } else {
+            try session.setCategory(.record, mode: .default)
+        }
         try session.setActive(true)
         do {
             let device = try AVAudioRecorder(url: journal, settings: RecordingJournal.pcm(quality))
@@ -99,7 +106,8 @@ private actor RecordingDevice {
         }
         guard request == token, inBackground || UIApplication.shared.applicationState != .background else { return }
         let url = try destination()
-        try await device.start(at: url, quality: RecordingQuality.current)
+        let background = UIApplication.shared.applicationState == .background
+        try await device.start(at: url, quality: RecordingQuality.current, inBackground: background)
         guard request == token else { return } // stop() already queued the close.
         elapsed = 0
         levels = []
