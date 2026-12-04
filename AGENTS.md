@@ -23,9 +23,24 @@ remaining work. The user will test UI/feel; agents should verify functionality.
 - `apps/notes-mcp`: standalone Node/stdio filtered notes server.
 - `packages/shared`, `packages/note-document`: platform-free domain/Markdown/tag
   contracts. Keep core and TS constants aligned.
-- `apps/desktop`: retained previous shell. Default desktop scripts use GPUI.
+- `apps/desktop`: retired Tauri shell, outside the Cargo workspace and no
+  longer built or maintained. Default desktop scripts use GPUI.
 
 One root Cargo workspace/lock/target; npm workspaces for TypeScript packages.
+
+## Module rules (in progress)
+
+The core is being split into small crates, following
+`docs/architecture/12-modular-core.md`. Progress and decisions are logged in
+`docs/architecture/12-modular-core-journal.md`; append to it.
+
+- A crate's `lib.rs` is its interface: module declarations, an explicit
+  re-export list and docs. No glob re-exports at a crate root.
+- Do not widen or change a crate's public interface without the maintainer's
+  approval. Changing the implementation behind it is fine.
+- Imports point to lower layers only; shells (`type-gpui`, `type-ffi`) import
+  only `type-core`. `python3 scripts/check-layers.py` checks this. Register
+  every new crate there.
 
 ## Desktop invariants
 

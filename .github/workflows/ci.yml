@@ -2,7 +2,7 @@ name: CI
 
 # Fast feedback on every PR and on pushes to the default branch: typecheck +
 # unit tests for every npm workspace (desktop app, shared packages, mobile app)
-# and the Rust cargo workspace (core crates + Tauri backend). Release/build
+# and the Rust cargo workspace (core crates + GPUI shell). Release/build
 # workflows live in release.yml.
 #
 # paths-ignore skips documentation-only changes. It is deliberately declarative
@@ -64,6 +64,8 @@ jobs:
             libayatana-appindicator3-dev \
             librsvg2-dev \
             patchelf
+      - name: Crate layering
+        run: python3 scripts/check-layers.py
       - name: Rust unit tests
         run: cargo test --workspace --exclude type-gpui --lib
 
