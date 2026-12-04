@@ -26,6 +26,7 @@ import UIKit
     /// At launch: Stop on the card and interruptions reach a take that runs
     /// with no window open.
     static func listen() {
+        QuickRecordingLog.add("Type launched (\(QuickRecordingLog.appState))")
         let center = NotificationCenter.default
         center.addObserver(forName: StopRecordingIntent.stopRequested, object: nil, queue: .main) { _ in
             MainActor.assumeIsolated { stop() }
@@ -37,10 +38,15 @@ import UIKit
     }
 
     static func start() async throws {
+        QuickRecordingLog.add("Record pressed (Type \(QuickRecordingLog.appState))")
         let microphone = Library.microphone
-        guard take == nil, !microphone.recording else { return }
+        guard take == nil, !microphone.recording else {
+            QuickRecordingLog.add("Already recording")
+            return
+        }
         // In the background iOS cannot ask for the microphone.
         guard AVAudioApplication.shared.recordPermission == .granted else {
+            QuickRecordingLog.add("No microphone permission")
             throw CaptureFailure.message("Open Type Swift once and allow the microphone.")
         }
         let url = folder.appendingPathComponent("\(Int(Date().timeIntervalSince1970 * 1000)).m4a")
@@ -51,19 +57,35 @@ import UIKit
             for stale in Activity<RecordingActivityAttributes>.activities {
                 await stale.end(nil, dismissalPolicy: .immediate)
             }
+            // The card comes first: iOS lets an audio recording intent start
+            // the microphone in the background only while its card is up.
+            try startCard()
+            QuickRecordingLog.add("Live Activity started")
             try await microphone.start(inBackground: true) { url }
         } catch {
+            QuickRecordingLog.add("Could not start: \(QuickRecordingLog.describe(error))")
+            RecordingLiveActivity.end()
             if take == url { take = nil }
             throw error
         }
         // Stopped while starting (an interruption): `stop` cleared the take.
         guard take == url, microphone.recording else {
+            QuickRecordingLog.add("Stopped while starting")
             if take == url { take = nil } else if microphone.recording { microphone.stop() }
+            RecordingLiveActivity.end()
             return
         }
-        // Required by the audio recording intent: without it iOS stops the take.
-        RecordingLiveActivity.show(true, title: "Type")
+        QuickRecordingLog.add("Recording")
         fileLeftovers()
+    }
+
+    /// The recording card, with the reason when iOS refuses it.
+    private static func startCard() throws {
+        guard ActivityAuthorizationInfo().areActivitiesEnabled else {
+            throw CaptureFailure.message("Live Activities are off for Type Swift in iOS Settings.")
+        }
+        let content = ActivityContent(state: RecordingActivityAttributes.ContentState(started: .now), staleDate: nil)
+        _ = try Activity.request(attributes: RecordingActivityAttributes(title: "Type"), content: content, pushType: nil)
     }
 
     /// With no take, a Stop came from a card left by a run that ended
@@ -78,6 +100,7 @@ import UIKit
         }
         guard !stopping else { return }
         stopping = true
+        QuickRecordingLog.add("Stop")
         let grace = BackgroundGrace("File quick recording")
         let closed = Library.microphone.stop()
         RecordingLiveActivity.end()
@@ -119,8 +142,13 @@ import UIKit
         struct Saved: Decodable { let note_path: String }
         var filed = false
         for url in takes {
-            guard let saved = try? await saveAudioRecordingFromFile(sourcePath: url.path, argsJson: options),
-                  let note = try? JSONDecoder().decode(Saved.self, from: Data(saved.utf8)) else { continue }
+            let saved: String
+            do { saved = try await saveAudioRecordingFromFile(sourcePath: url.path, argsJson: options) } catch {
+                QuickRecordingLog.add("Could not file a take: \(QuickRecordingLog.describe(error))")
+                continue
+            }
+            guard let note = try? JSONDecoder().decode(Saved.self, from: Data(saved.utf8)) else { continue }
+            QuickRecordingLog.add("Filed into Stream")
             try? files.removeItem(at: url)
             library.model.noteChanged(note.note_path)
             library.transcription.recordingSaved(note.note_path)

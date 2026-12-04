@@ -95,6 +95,7 @@ struct LibraryHome: View {
         .environment(\.settingsSections, AnyView(Group {
             AppIconSettingsSection()
             TranscriptionSettingsSection(transcription: transcription)
+            QuickRecordingSettingsSection()
         }))
         .environment(\.libraryLoading, model.tree == nil && model.error == nil)
         .task(id: source) {
