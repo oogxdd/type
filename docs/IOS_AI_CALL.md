@@ -10,7 +10,8 @@ monthly reviews, the stream). Speech-to-speech models only, not
 speech-to-text → LLM → text-to-speech. Open-weights alternatives were
 researched separately: [IOS_AI_CALL_OPEN_MODELS.md](IOS_AI_CALL_OPEN_MODELS.md)
 (in Russian; short version: no hosted open model has Russian + tools + native
-speech today; Ultravox is the closest).
+speech today; Ultravox is the closest). Open models split like GPT-Live, the
+ChatGPT subscription and pi: [Other routes](#other-routes-researched-2026-12-05-not-implemented).
 
 ## Setup on the phone
 
@@ -120,9 +121,77 @@ and /api/live.
 - **Privacy on a locked phone:** anyone holding the phone can triple-tap and
   ask about the notes, and answers play on the speaker. Accepted for now; an
   option is to drop the note tools when the phone is locked.
-- Notes and the profile are sent to the chosen vendor during a call.
+- Notes and the profile are sent to the chosen vendor during a call, but
+  only what the context and the tools return: the notes stay on the phone,
+  there is no copy on a server. The model runs in the cloud; each function
+  call comes back over the call's WebSocket, the app runs it on the phone's
+  files and sends back the result (a list of fragments, one note's text).
 - Cost: GPT-Live $0.05/min + backend; Grok $0.05–0.08/min; Gemini by tokens
   (third-party estimates ~$0.02/min). The call ends after 30 minutes.
+
+## Other routes (researched 2026-12-05, not implemented)
+
+### Open models built like GPT-Live
+
+GPT-Live is a small full-duplex voice model that hands real work to a
+separate text model (the "brain"). Open models with the same split, as of
+2026-12-05; **none speaks Russian, none is hosted** (own GPU needed, nothing
+runs on the XR itself):
+
+| Model | Split | Weights / code | Languages |
+|---|---|---|---|
+| Kyutai **MoshiRAG** (2026-04, ICML 2026) | Moshi 7B full duplex; asynchronous text-in/text-out backend at any OpenAI-compatible URL (`LLM_BASE_URL`, `LLM_MODEL_NAME`; README examples: local Gemma 3 27B, Groq gpt-oss-20b). Retrieval slower than 3 s hurts. | Yes: weights CC-BY 4.0 (`kyutai/moshika-rag-*`), code MIT/Apache. 24 GB GPU for the front, more for a local LLM. | English |
+| NVIDIA **frontend-backend** (arXiv 2609.19334) | Exactly GPT-Live's design: a duplex speech-to-text front (Parakeet 600M + Nemotron-Nano-9B) emits a delegation token, a LangGraph backend (Qwen2.5-7B … Qwen3-235B) calls tools, results are prefilled back and spoken by streaming TTS. Turn latency 2.8–3.1 s (not optimized). | No release (demo only) | English |
+| **Duopra** (arXiv 2611.25773) | 9B full-duplex model; the backend is a `query(task)` tool (Qwen3-8B or DeepSeek, swap barely matters). | Links to GitHub and Hugging Face; licence not checked | Chinese, English |
+| **Gander** (arXiv 2609.08977) | MiniCPM-o 4.5 "Cerebellum" (streaming thinker-talker) + "Brain" through tool calls. | Claims models, code and data released; not verified | Not stated |
+
+Closest runnable today: MoshiRAG. For Russian, the same behaviour needs a
+modular stack (streaming Russian STT such as GigaAM, a small fast LLM that
+talks and delegates to a big one, streaming TTS): a cascade. The broader
+open-weights survey is in [IOS_AI_CALL_OPEN_MODELS.md](IOS_AI_CALL_OPEN_MODELS.md).
+
+### pi SDK on the phone
+
+Not embeddable: pi (`@earendil-works/pi-ai`, formerly `badlogic/pi-mono`) is
+TypeScript, and its subscription login flows are Node-only; a Swift app has
+no Node. Nothing in it is needed here: the agent loop with tools is
+`AICallTools`, and pi itself moved from the unofficial Codex login
+(`openai-codex`, now "legacy") to OpenAI's official Sign in with ChatGPT.
+
+### Paying with the ChatGPT subscription (Sign in with ChatGPT)
+
+Announced at DevDay 2026-09-29: an app can use a Plus/Pro subscriber's plan
+allowance, capped per app per week in ChatGPT settings. For open-source and
+locally hosted apps it is self-serve (dynamic client registration, PKCE,
+`ext_agent_host_id` per host); paid or hosted apps must apply. Docs:
+developers.openai.com/siwc (`token-sharing-open-source`, `preview-limitations`,
+`sign-in`, `self-hosted-vms`).
+
+- **Only the Responses API** (`POST https://api.openai.com/v1/responses`,
+  `stream: true`, `store: false`, history sent each time, function tools grouped
+  in namespaces; no hosted file search, MCP or audio input). So **GPT-Live
+  cannot run on the subscription**: it is `/v1/live`, and audio is excluded.
+  Grok and Gemini keep their own keys.
+- **What could:** the brain. GPT-Live has a second mode, client delegation
+  (`delegation: {type: "client"}`): instead of OpenAI running the backend model
+  (`gpt-6-luna`, billed to the API key), GPT-Live tells the app "task needed"
+  (`session.delegation.created`, metadata only); the app reads the transcript,
+  calls the Responses API with the subscription token and the note tools,
+  and gives the answer back to GPT-Live to say (`session.commentary.append`,
+  ≤ 500 tokens per append; `session.thinking.append` for silent context).
+  Voice minutes stay on the API key ($0.05/min); the brain's tokens come from
+  the plan.
+- **Signing in on the phone:** the open-source flow redirects to an HTTP
+  loopback (`http://127.0.0.1:<port>/auth/callback`). Either the app listens
+  on 127.0.0.1 while `ASWebAuthenticationSession` shows the sign-in
+  (plausible, not described by OpenAI for phones), or sign in on the Mac and
+  transfer the credentials to the phone's Keychain as another host, the way
+  the docs describe for self-hosted VMs. Neither tried.
+
+### Cascade (speech-to-text → LLM → text-to-speech)
+
+Being researched (Pipecat, LiveKit Agents, managed voice agents, an all-on-
+phone pipeline, Russian components): see the next update of this document.
 
 ## Debugging
 
