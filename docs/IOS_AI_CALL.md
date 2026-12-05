@@ -13,6 +13,7 @@ researched separately: [IOS_AI_CALL_OPEN_MODELS.md](IOS_AI_CALL_OPEN_MODELS.md)
 speech today; Ultravox is the closest). Open models split like GPT-Live, the
 ChatGPT subscription and pi, the cascade (speech-to-text → LLM →
 text-to-speech) and ElevenLabs: [Other routes](#other-routes-researched-2026-12-05).
+A talking face (avatar) for the call: [IOS_AI_CALL_AVATAR.md](IOS_AI_CALL_AVATAR.md).
 GPT-Live's thinking can run on the owner's ChatGPT plan instead of the API
 key: [GPT-Live brain on the ChatGPT plan](#gpt-live-brain-on-the-chatgpt-plan).
 
