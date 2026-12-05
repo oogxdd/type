@@ -79,6 +79,16 @@ recordings). TypeCapture files the take and text as one page. In Type the take
 becomes its own recording note (core's transcription replaces a recording
 note's body, so the typed text stays a separate note); an empty page is dropped.
 
+**AI call from a locked phone.** The **Talk to AI** Shortcuts action
+(`TalkToAIIntent`, the same kind of intent) starts a voice call with a
+speech-to-speech model: GPT-Live 1.1, Grok Voice, Gemini 3.8 Live or
+Gemini 4 Live, chosen in Settings → AI call with each vendor's key (stored in
+this phone's Keychain). The model reads the notes on the phone through
+functions (search, recent notes, reviews, the agent's profile); run the action
+again or say goodbye to hang up, and the conversation is filed into Stream.
+Put the action on Back Tap → Triple Tap. Details, protocols and what is still
+unverified: [docs/IOS_AI_CALL.md](../../docs/IOS_AI_CALL.md).
+
 **Settings → Transcription** (Type only) chooses where the working folder's
 recordings are transcribed: *On the desktop after sync* (they stay pending),
 *On this phone (AssemblyAI)* or *Off*. The choice is the folder's
