@@ -288,8 +288,38 @@ developers.openai.com/siwc (`token-sharing-open-source`, `preview-limitations`,
 
 ### Cascade (speech-to-text → LLM → text-to-speech)
 
-Being researched (Pipecat, LiveKit Agents, managed voice agents, an all-on-
-phone pipeline, Russian components): see the next update of this document.
+Researched 2026-12-05, not implemented; full report in Russian:
+[IOS_AI_CALL_CASCADE.md](IOS_AI_CALL_CASCADE.md). Latencies for cascades there
+are estimates, not measurements.
+
+- **Best fit: a cascade run from the phone, no server.** Streaming STT over
+  WebSocket straight from the phone (Deepgram Flux Multilingual, Russian, end
+  of turn built in, ~$0.008/min; or Soniox) → the existing `ChatGPTBrain` on
+  the ChatGPT plan with the note tools on the phone → streaming TTS
+  (ElevenLabs Flash v2.5 / v4 Turbo, Russian; or Cartesia, Yandex). About
+  $0.01–0.03/min on API keys plus plan usage. The only stack where the plan
+  can pay: the token stays on the phone.
+- **New code it needs:** STT and TTS clients, a turn/barge-in state machine
+  (local Silero VAD, cancel the LLM and TTS streams when the caller talks),
+  and text streaming in the brain (it now waits for the whole answer, which
+  would add the full generation time to every turn). No ready Swift
+  orchestrator runs on iOS 18 / A12.
+- **Pipecat and LiveKit** can run tools on the phone (RTVI
+  `llm-function-call-result` / `registerFunctionCallHandler`; LiveKit RPC
+  `registerRpcMethod`, 15 KiB and 10 s default limits), but need a deployed
+  Python agent, token server and a WebRTC SDK that wants the audio session,
+  and plan usage is not meant for a hosted agent.
+- **Managed agents with client tools and Russian:** ElevenLabs Agents (Swift
+  SDK, ~$0.08/min + LLM), Deepgram Voice Agent (raw WebSocket, $0.056/min +
+  a Russian TTS), Yandex Realtime API. Hume EVI shut down 2026-11-13.
+- **Against the GPT-Live hybrid:** one model per turn instead of voice +
+  brain, no paraphrase, cheaper on the API key; but every turn, even "ага",
+  spends plan quota (Plus has the shared five-hour limit), and small talk is
+  slower. Vendor benchmarks (Coval, EVA-Bench, Sep–Nov 2026): plain turns
+  ~1.0–1.3 s speech-to-speech vs 2.2–4.3 s cascades; turns with a tool call
+  about even (2.31 s best cascade vs 2.40 s GPT-Realtime-1.5).
+- Suggested: keep both, the hybrid for conversation and a cascade mode for
+  work on the notes.
 
 ## Debugging
 
