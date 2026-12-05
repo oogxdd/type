@@ -74,6 +74,12 @@ targets:
       - Sources/RecordingActivity
       - path: Resources/TypeAssets.xcassets
         buildPhase: resources
+      # The AI call's face (scripts/prepare-avatar.sh; not in git): the head
+      # and the Core ML lip model, copied as the folder Avatar.
+      - path: Resources/Avatar
+        type: folder
+        buildPhase: resources
+        optional: true
     dependencies:
       - target: TypeRecordingWidget
       - target: MobileWorkspace

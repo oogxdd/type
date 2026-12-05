@@ -1,8 +1,11 @@
 # A talking face for the AI call (Type Swift)
 
-Researched 2026-12-05. Goal: besides the voice, an avatar whose face moves
-with what the model says: the face first, maybe a body later (driven by the
-face only). Phone: iPhone XR (A12, 3 GB RAM), iOS 18.
+Researched 2026-12-05; **implemented 2026-12-06 on `feat/ios-ai-call`,
+checked in the Simulator (Test the Face), not yet on a phone or in a real
+call.** Goal: besides the voice, an avatar whose face moves with what the
+model says: the face first, maybe a body later (driven by the face only).
+Phone: iPhone XR (A12, 3 GB RAM), iOS 18. How it is built:
+[Implementation](#implementation).
 
 ## The idea: audio → blendshapes → a rigged face
 
@@ -99,6 +102,80 @@ detail; a 30-minute call warms the phone.
   hear itself), a wired iPhone XR for speed, heat, echo cancellation and
   the Lock Screen. A "Test the face" button speaks a Russian phrase with the
   system voice through the same path, with no call and no API cost.
+
+## Implementation
+
+Settings → AI call → **Show the Face** opens `AICallScreen`: the head,
+Call / Hang Up, **Test the Face**, and a menu to use a USDZ face of one's own
+(copied to `Application Support/TypeSwift/avatar.usdz`) or the built-in one.
+
+| File | Role |
+|---|---|
+| `AvatarFace.swift` | `FaceShapes` (ARKit's 52 names in wav2arkit's order; a mesh's `browInnerUpLeft` is driven by ARKit's `browInnerUp`). `AvatarFace`: places the model's speech on the speaker's timeline, resamples it to 16 kHz, runs the lip model, answers `now()` with 52 weights. |
+| `AvatarView.swift` | `AvatarStage`: RealityKit `ARView` (`.nonAR`), loads the head, a camera framing head and shoulders, three lights; each frame: weights from `AvatarFace`, blinks (2–5.5 s), glances, smoothing, a slow head drift and a slight lean while talking; writes `BlendShapeWeightsComponent`. |
+| `AICallScreen.swift` | The screen; `AvatarRehearsal` (Test the Face: `AVSpeechSynthesizer` Russian voice → its own player → the same `AvatarFace`); `AVAudioPlayerNode.currentSample`. |
+| `AICallAudio.swift` | `attach(_ face:)`; each chunk of the model's speech goes to the face with the player's position before it is queued; barge-in flushes the face; the face's clock is the player's position minus output latency. |
+| `AICall.swift` | `AICall.face`: the screen's face, attached to the call in progress and to calls that start while it is open. |
+
+**Timeline.** A chunk starts at `max(player position, end of queued
+speech)`. Speech after a pause over 0.3 s starts a new run (fresh context);
+a shorter gap is filled with silence. The player restarts at zero on
+barge-in, and so does the face.
+
+**Lip model.** Windows of 1 s at 16 kHz: 0.5 s already read (context) and
+0.5 s new → 15 new frames at 30 fps, interpolated per screen frame. The
+first window of a run has silence as context. When no audio has come for
+0.15 s, the tail (under 0.5 s) is read padded with silence, and read again
+if more comes. Until a frame exists the mouth follows loudness
+(`jawOpen`, `mouthLowerDown*`, `mouthUpperUp*`). Core ML with
+`computeUnits = .all`, on a serial queue; loaded when the screen opens.
+
+**Only on screen.** When the app leaves the foreground the screen detaches
+the face (no Core ML, no drawing in the background); the call goes on.
+
+**Assets (not in git):** `apps/ios/scripts/prepare-avatar.sh` builds
+`apps/ios/Resources/Avatar/` (copied into the app as the folder `Avatar`):
+
+- `Wav2ARKit.mlmodelc` (96 MB): `scripts/avatar/convert_wav2arkit.py`, the
+  ONNX file pinned by revision and SHA-256 → fixed input `[1, 16000]` →
+  ONNX Runtime (Python, for folding shape arithmetic only) → Reshape
+  `allowzero` off → onnx2torch → TorchScript → Core ML (iOS 18, fp16
+  compute) → int8 weights → `coremlcompiler`. Checked against the original
+  on a Russian phrase from macOS `say`: mean |diff| 0.0015 (fp16 alone
+  0.0012).
+- `AvatarHead.usdz` (10 MB): `scripts/avatar/build_head.py`, ICT-FaceKit at
+  a pinned commit → one mesh, 24k vertices, 57 UsdSkel blend shapes (sparse
+  offsets and normal offsets), one-joint skeleton, UsdPreviewSurface colours.
+  Unreal's helper eye meshes and the eyelash strips are dropped; the sclera
+  loses the cap over the iris, and the iris sphere's middle and back are the
+  pupil.
+
+Without the folder the app still builds: the screen says there is no face.
+Run `prepare-avatar.sh` (uv, ~540 MB download, ~10 min), then `xcodegen`.
+
+**Measured (Simulator, iPhone 16, iOS 18.6, M1):** the head loads in
+~1.6 s; the lip model in 8–9 s (every launch in the Simulator); a 1 s window
+takes ~140 ms (the Simulator has no Neural Engine). On the M1 itself Core ML
+takes 16–22 ms per window. Test the Face: the mouth opens and closes with
+the syllables, teeth show, blinks and glances run. The app grows to 177 MB
+(debug), ~106 MB of it the face.
+
+**Simulator shortcut (debug builds):** launch arguments `-AICallFace` (opens
+the screen) and `-AICallFaceTest` (also runs Test the Face after 3 s), e.g.
+`xcrun simctl launch booted com.digital.type.swift.dev -AICallFaceTest`.
+
+**Not verified yet:**
+
+- speed on the XR (Neural Engine or GPU for Core ML; real time needs under
+  500 ms per window) and heat over a 30-minute call;
+- lips against GPT-Live's real stream (timing of its bursts, barge-in,
+  AirPods latency);
+- the playback clock: `AVAudioPlayerNode`'s position is assumed to keep
+  running while the queue is empty (either way the start is
+  `max(position, end)`);
+- whether ICT-FaceKit's `_L`/`_R` mean the same side as ARKit's
+  `Left`/`Right` (blinks and gaze are symmetric, so it only shows in
+  one-sided shapes).
 
 Sources: [NeuroSync model](https://huggingface.co/convaitech/NEUROSYNC),
 [NeuroSync Local API](https://github.com/marnec/NeuroSync_Local_API),

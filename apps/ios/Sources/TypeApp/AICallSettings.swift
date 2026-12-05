@@ -72,6 +72,7 @@ private struct AICallSettingsView: View {
     @State private var keys: [AICallVendor: String] = [:]
     @State private var saved: Set<AICallVendor> = []
     @State private var problem: String?
+    @State private var showingFace = false
     private let status = AICallStatus.shared
 
     var body: some View {
@@ -145,6 +146,13 @@ private struct AICallSettingsView: View {
             }
 
             Section {
+                Button("Show the Face") { showingFace = true }
+            } footer: {
+                Text("A face that moves its lips with the model's voice while this screen is open; the lip model "
+                     + "runs on this phone. Test the Face tries it without a call.")
+            }
+
+            Section {
                 NavigationLink("Log") {
                     DeviceLogView(title: "AI call", empty: "Nothing yet. Make a call, then come back.",
                                   read: AICallLog.read)
@@ -153,6 +161,7 @@ private struct AICallSettingsView: View {
         }
         .navigationTitle("AI call")
         .navigationBarTitleDisplayMode(.inline)
+        .fullScreenCover(isPresented: $showingFace) { AICallScreen() }
         .onAppear { saved = Set(AICallVendor.allCases.filter { AICallKeys.read($0) != nil }) }
         .task(id: account?.client_id) { await loadCatalog() }
     }

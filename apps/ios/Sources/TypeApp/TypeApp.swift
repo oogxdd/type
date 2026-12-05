@@ -13,6 +13,7 @@ import TypeCoreAdapter
     @State private var wasInBackground = false
     @State private var startupError: String?
     @State private var backgroundSave = BackgroundSave()
+    @State private var showingFace = AICallScreen.openedAtLaunch
 
     var body: some Scene {
         WindowGroup {
@@ -28,6 +29,7 @@ import TypeCoreAdapter
                 }
             }
             .onOpenURL { url in if url.scheme == "type2" && url.host == "sync" { invitation = url } }
+            .fullScreenCover(isPresented: $showingFace) { AICallScreen() }
             .tint(.primary)
             .onChange(of: scenePhase) { _, phase in
                 guard let model else { return }

@@ -25,6 +25,10 @@ final class AICallAudio: @unchecked Sendable {
         /// Buffers scheduled on the player and not played yet.
         var queued = 0
         var lastSpeech = Date.distantPast
+        /// The face reading the model's speech, while its screen is open.
+        var face: AvatarFace?
+        /// From the player's position to what is heard: output latency, in samples.
+        var latency: Int64 = 0
     }
 
     /// Microphone audio for the model, on the tap's thread.
@@ -61,7 +65,11 @@ final class AICallAudio: @unchecked Sendable {
         engine.prepare()
         try engine.start()
         player.play()
-        state.withLock { $0.running = true }
+        let latency = Int64((session.outputLatency + session.ioBufferDuration) * played.sampleRate)
+        state.withLock {
+            $0.running = true
+            $0.latency = latency
+        }
         // A route change (AirPods, a car) stops the engine and may change
         // the microphone's format.
         configurationChanges = NotificationCenter.default.addObserver(
@@ -93,6 +101,9 @@ final class AICallAudio: @unchecked Sendable {
             try tapMicrophone()
             try engine.start()
             player.play()
+            let session = AVAudioSession.sharedInstance()
+            let latency = Int64((session.outputLatency + session.ioBufferDuration) * played.sampleRate)
+            state.withLock { $0.latency = latency }
         } catch {
             log("Could not restart audio: \(QuickRecordingLog.describe(error))")
         }
@@ -133,10 +144,12 @@ final class AICallAudio: @unchecked Sendable {
                     / 32768
             }
         }
-        state.withLock {
-            $0.queued += 1
-            $0.lastSpeech = .now
+        let face = state.withLock { state -> AvatarFace? in
+            state.queued += 1
+            state.lastSpeech = .now
+            return state.face
         }
+        face?.speak(pcm, now: player.currentSample)
         player.scheduleBuffer(buffer) { [weak self] in
             self?.state.withLock { $0.queued = max(0, $0.queued - 1) }
         }
@@ -147,7 +160,26 @@ final class AICallAudio: @unchecked Sendable {
         guard state.withLock({ $0.running }) else { return }
         player.stop()
         player.play()
-        state.withLock { $0.queued = 0 }
+        state.withLock { state -> AvatarFace? in
+            state.queued = 0
+            return state.face
+        }?.flush()
+    }
+
+    /// The face to move with the model's speech, or nil to stop.
+    func attach(_ face: AvatarFace?) {
+        let old = state.withLock { state -> AvatarFace? in
+            defer { state.face = face }
+            return state.face
+        }
+        if let old, old !== face { old.detach() }
+        face?.attach(rate: played.sampleRate) { [weak self] in self?.audibleSample() }
+    }
+
+    /// The sample of the model's speech now coming out of the speaker.
+    private func audibleSample() -> Int64? {
+        guard let sample = player.currentSample else { return nil }
+        return sample - state.withLock { $0.latency }
     }
 
     /// Until the model's queued speech has played (a goodbye), at most `limit`.
@@ -167,6 +199,10 @@ final class AICallAudio: @unchecked Sendable {
             return state.running
         }
         guard wasRunning else { return }
+        state.withLock { state -> AvatarFace? in
+            defer { state.face = nil }
+            return state.face
+        }?.detach()
         if let configurationChanges { NotificationCenter.default.removeObserver(configurationChanges) }
         engine.inputNode.removeTap(onBus: 0)
         player.stop()

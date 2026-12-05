@@ -31,6 +31,9 @@ key: [GPT-Live brain on the ChatGPT plan](#gpt-live-brain-on-the-chatgpt-plan).
    Accessibility → Touch → Back Tap → Triple Tap → that shortcut.
 5. Triple tap again (or say goodbye) to hang up. Tapping the card also hangs
    up, but iOS asks to unlock first, as for recordings.
+6. Optional: **Show the Face** there opens a head that talks with the
+   model's voice while the app is open ([IOS_AI_CALL_AVATAR.md](IOS_AI_CALL_AVATAR.md));
+   **Test the Face** tries it without a call.
 
 The conversation is filed into `_system/stream` as a note ("Разговор с ИИ
 (model), date, N мин", then `Я:` / `ИИ:` turns) and synced.
@@ -53,6 +56,7 @@ to AI"), then the audio, then connects in a task and returns.
 | `AICallSettings.swift` | Keychain keys, the log (`ai-call.log`), Settings screen (model, who thinks, ChatGPT account). |
 | `AICallBrain.swift` | `GPTLiveBackend` (API key or ChatGPT plan) and `ChatGPTBrain`: Responses API on the plan, tool loop on the phone. |
 | `ChatGPTAccount.swift` | Sign in with ChatGPT: loopback callback, PKCE, ID-token check, Keychain, token refresh, model catalog, sign-out. |
+| `AvatarFace.swift`, `AvatarView.swift`, `AICallScreen.swift` | The talking face: [IOS_AI_CALL_AVATAR.md](IOS_AI_CALL_AVATAR.md). |
 
 Context sent at the start: current time and time zone,
 `_system/me/summaries/short.md`, the newest `_system/reviews/weekly/*`.
@@ -394,5 +398,7 @@ ChatGPT plan` in the start line, `Asked the brain (<model>)`, `Brain tool
 <name> <args>`, `Brain answered in N s, N characters`, `Brain failed: …`,
 `Brain HTTP <status> (<request id>): <code> <message> <param>`, `Brain:
 retrying without <field>`; in Settings `Signed in with ChatGPT` or `ChatGPT
-sign-in failed: …`. Also `os.Logger` subsystem `com.digital.type.swift`,
+sign-in failed: …`. The face: `Face: <file>, N blend shapes, N of 52 ARKit`,
+`Face: lip model loaded in N s`, `Face: a 1 s window takes N ms`, `Face: no
+lip model in this build…`. Also `os.Logger` subsystem `com.digital.type.swift`,
 category `AICall`.

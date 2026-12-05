@@ -88,8 +88,11 @@ functions (search, recent notes, reviews, the agent's profile); run the action
 again or say goodbye to hang up, and the conversation is filed into Stream.
 Put the action on Back Tap → Triple Tap. With GPT-Live, the model that reads
 the notes can run on the owner's ChatGPT plan (Sign in with ChatGPT in the same
-screen) while the voice stays on the API key. Details, protocols and what is still
-unverified: [docs/IOS_AI_CALL.md](../../docs/IOS_AI_CALL.md).
+screen) while the voice stays on the API key. **Show the Face** there opens a head
+that talks with the model's voice while the app is open (lip model on the phone,
+Core ML; RealityKit). Details, protocols and what is still unverified:
+[docs/IOS_AI_CALL.md](../../docs/IOS_AI_CALL.md),
+[docs/IOS_AI_CALL_AVATAR.md](../../docs/IOS_AI_CALL_AVATAR.md).
 
 **Settings → Transcription** (Type only) chooses where the working folder's
 recordings are transcribed: *On the desktop after sync* (they stay pending),
@@ -237,6 +240,8 @@ Select **TypeCapture** for the write-only app or **Type** for the library, and a
 your signing team on the app and framework targets. Generated bindings, XCFramework and Xcode
 project are ignored. `project.yml` is the source of truth. Run `prepare.sh`
 again after changing Rust exports, or run XcodeGen after a project-only change.
+`apps/ios/scripts/prepare-avatar.sh` (needs uv) builds the AI call's face into
+`Resources/Avatar` (ignored, ~106 MB); without it the app builds with no face.
 The default preparation uses debug Rust builds. Use the optimized device build
 below when publishing.
 

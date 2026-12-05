@@ -19,6 +19,11 @@ import UIKit
 @MainActor enum AICall {
     private static var call: Running?
     static var isActive: Bool { call != nil }
+    /// The face on screen (`AICallScreen`), which reads the model's speech
+    /// while the app is open.
+    static var face: AvatarFace? {
+        didSet { call?.audio.attach(face) }
+    }
     /// A call that runs away from its owner still ends.
     private static let limit: Duration = .seconds(30 * 60)
 
@@ -90,6 +95,7 @@ import UIKit
         let audio = AICallAudio(inputRate: provider.inputRate, outputRate: provider.outputRate) { message in
             Task { @MainActor in AICallLog.add(message) }
         }
+        audio.attach(face)
         let running = Running(model: model, provider: provider, audio: audio)
         call = running // Before any wait: a second press meanwhile hangs up.
         AICallStatus.shared.active = true
