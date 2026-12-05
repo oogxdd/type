@@ -20,6 +20,7 @@ struct RecordingLiveActivityWidget: Widget {
 
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: RecordingActivityAttributes.self) { context in
+            let call = context.attributes.call == true
             // The whole card is Stop: a tap anywhere on it ends the take on
             // a locked phone. A tap beside a button would open the app, and
             // opening an app asks to unlock.
@@ -30,8 +31,8 @@ struct RecordingLiveActivityWidget: Widget {
                         .foregroundStyle(tint)
                         .symbolEffect(.variableColor.iterative, options: .repeating)
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("Recording").font(.headline)
-                        Text("Tap to stop").font(.caption).foregroundStyle(.secondary)
+                        Text(call ? "Talking to AI" : "Recording").font(.headline)
+                        Text(call ? "Tap to hang up" : "Tap to stop").font(.caption).foregroundStyle(.secondary)
                     }
                     Spacer(minLength: 8)
                     timer(context.state.started)
@@ -44,12 +45,12 @@ struct RecordingLiveActivityWidget: Widget {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("Stop recording")
+            .accessibilityLabel(call ? "Hang up" : "Stop recording")
             .activitySystemActionForegroundColor(tint)
         } dynamicIsland: { context in
             DynamicIsland {
                 DynamicIslandExpandedRegion(.leading) {
-                    Label("Recording", systemImage: "waveform")
+                    Label(context.attributes.call == true ? "AI call" : "Recording", systemImage: "waveform")
                         .font(.headline)
                         .foregroundStyle(tint)
                         .padding(.leading, 6)

@@ -37,7 +37,7 @@ import UIKit
     }
 
     /// Domain and code too: an audio session refusal is only a number.
-    static func describe(_ error: Error) -> String {
+    nonisolated static func describe(_ error: Error) -> String {
         if let failure = error as? CaptureFailure { return failure.localizedDescription }
         let ns = error as NSError
         return "\(ns.localizedDescription) [\(ns.domain) \(ns.code)]"
@@ -48,7 +48,9 @@ struct QuickRecordingSettingsSection: View {
     var body: some View {
         Section {
             NavigationLink {
-                QuickRecordingLogView()
+                DeviceLogView(title: "Lock Screen recording",
+                              empty: "Nothing yet. Press Record audio note on the Lock Screen, then come back.",
+                              read: QuickRecordingLog.read)
             } label: {
                 SettingsRow("Lock Screen recording", icon: "lock", tint: .red, value: nil)
             }
@@ -56,15 +58,18 @@ struct QuickRecordingSettingsSection: View {
     }
 }
 
-private struct QuickRecordingLogView: View {
+/// A device-local step log (`QuickRecordingLog`, `AICallLog`), newest first, with Copy.
+struct DeviceLogView: View {
+    let title: String
+    let empty: String
+    let read: @MainActor () -> [String]
     @State private var lines: [String] = []
 
     var body: some View {
         List {
             Section {
                 if lines.isEmpty {
-                    Text("Nothing yet. Press Record audio note on the Lock Screen, then come back.")
-                        .foregroundStyle(.secondary)
+                    Text(empty).foregroundStyle(.secondary)
                 }
                 ForEach(Array(lines.enumerated().reversed()), id: \.offset) { _, line in
                     Text(line).font(.footnote.monospaced()).textSelection(.enabled)
@@ -73,11 +78,11 @@ private struct QuickRecordingLogView: View {
                 Text("Newest first. Kept on this phone only.")
             }
         }
-        .navigationTitle("Lock Screen recording")
+        .navigationTitle(title)
         .toolbar {
             Button("Copy") { UIPasteboard.general.string = lines.joined(separator: "\n") }
                 .disabled(lines.isEmpty)
         }
-        .onAppear { lines = QuickRecordingLog.read() }
+        .onAppear { lines = read() }
     }
 }

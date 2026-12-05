@@ -92,6 +92,7 @@ final class TypeAppDelegate: NSObject, UIApplicationDelegate {
         // BackgroundTasks wants its handlers before launch ends.
         SyncWake.register()
         QuickRecording.listen()
+        AICall.listen()
         return true
     }
 }

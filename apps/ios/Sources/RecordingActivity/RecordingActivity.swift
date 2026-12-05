@@ -13,6 +13,8 @@ struct RecordingActivityAttributes: ActivityAttributes {
     }
     /// The app's name, under "Recording".
     var title: String
+    /// A call with the AI (`AICall`) rather than a take: the card says so.
+    var call: Bool? = nil
 }
 
 /// The card's Stop button. It runs in the app, which still holds the take

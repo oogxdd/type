@@ -29,7 +29,8 @@ import UIKit
         QuickRecordingLog.add("Type launched (\(QuickRecordingLog.appState))")
         let center = NotificationCenter.default
         center.addObserver(forName: StopRecordingIntent.stopRequested, object: nil, queue: .main) { _ in
-            MainActor.assumeIsolated { stop() }
+            // The card of an AI call is `AICall`'s.
+            MainActor.assumeIsolated { if !AICall.isActive { stop() } }
         }
         center.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { note in
             let began = CaptureMicrophone.interruptionBegan(note)
@@ -40,6 +41,7 @@ import UIKit
     /// The Lock Screen control: record, or stop what is recording.
     static func toggle() async throws {
         if isActive { return stop() }
+        if AICall.isActive { return QuickRecordingLog.add("Not recording during an AI call") }
         if Library.microphone.recording {
             // A take started on the page: the page files it, as on Stop.
             QuickRecordingLog.add("Stop pressed for the page's take")
@@ -170,9 +172,9 @@ import UIKit
         if filed { await sync(library.sync) }
     }
 
-    /// The new note goes to the desktop now if Type is in the background, as
+    /// A new note (a take, an AI call's transcript) goes to the desktop now if Type is in the background, as
     /// when it leaves the foreground: timers do not run while it is suspended.
-    private static func sync(_ sync: LibrarySync) async {
+    static func sync(_ sync: LibrarySync) async {
         if sync.pairing == nil { await sync.load() }
         sync.auto.schedule(.action)
         guard UIApplication.shared.applicationState == .background else { return }

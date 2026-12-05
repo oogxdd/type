@@ -96,6 +96,7 @@ struct LibraryHome: View {
             AppIconSettingsSection()
             TranscriptionSettingsSection(transcription: transcription)
             QuickRecordingSettingsSection()
+            AICallSettingsSection()
         }))
         .environment(\.libraryLoading, model.tree == nil && model.error == nil)
         .task(id: source) {
@@ -123,7 +124,7 @@ struct LibraryHome: View {
             // A take cut off by a crash, force quit or dead battery is
             // encoded now and imported with the next Stop, page change or sync.
             // Unless a take started from the Lock Screen is still recording.
-            if !microphone.recording { RecordingLiveActivity.end() }
+            if !microphone.recording, !AICall.isActive { RecordingLiveActivity.end() }
             QuickRecording.fileLeftovers()
             await RecordingJournal.recover(at: recordingURL)
             hasAudio = FileManager.default.fileExists(atPath: recordingURL.path)
@@ -332,6 +333,11 @@ struct LibraryHome: View {
     private func microphoneTapped() {
         // A take from the Lock Screen is filed on its own; the page stays.
         if QuickRecording.isActive { return QuickRecording.stop() }
+        // One microphone: the call has it.
+        if AICall.isActive, !microphone.recording {
+            message = "Hang up the AI call first."
+            return
+        }
         if microphone.recording {
             // The page is about to be filed: no player while the take closes.
             hasAudio = false
