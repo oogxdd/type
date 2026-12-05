@@ -73,6 +73,18 @@ import UIKit
             AICallLog.add("No \(model.vendor.name) key")
             throw CaptureFailure.message("Add a \(model.vendor.name) key in Type Swift → Settings → AI call.")
         }
+        var brain = ""
+        if model == .gptLive, GPTLiveBackend.current == .chatGPT {
+            guard ChatGPTAccount.saved?.canUsePlan == true else {
+                AICallLog.add("Not signed in with ChatGPT")
+                throw CaptureFailure.message("Sign in with ChatGPT in Type Swift → Settings → AI call.")
+            }
+            guard let slug = GPTLiveBackend.chatGPTModel else {
+                AICallLog.add("No ChatGPT model chosen")
+                throw CaptureFailure.message("Choose the ChatGPT model in Type Swift → Settings → AI call.")
+            }
+            brain = ", brain \(slug) on the ChatGPT plan"
+        }
         _ = try Library.open() // The core reads the notes and files the transcript.
         let provider = model.provider(key: key)
         let audio = AICallAudio(inputRate: provider.inputRate, outputRate: provider.outputRate) { message in
@@ -88,7 +100,7 @@ import UIKit
             // The card comes first: iOS lets an audio recording intent start
             // the microphone in the background only while its card is up.
             try startCard()
-            AICallLog.add("Live Activity started, calling \(model.title)")
+            AICallLog.add("Live Activity started, calling \(model.title)\(brain)")
             audio.onCapture = { [provider] pcm in provider.send(audio: pcm) }
             try audio.start(inBackground: UIApplication.shared.applicationState == .background)
         } catch {
@@ -232,5 +244,18 @@ final class AICallTranscript: @unchecked Sendable {
             let text = turn.text.trimmingCharacters(in: .whitespacesAndNewlines)
             return text.isEmpty ? nil : Turn(speaker: turn.speaker, text: text)
         }
+    }
+
+    /// The last turns as "Я:/ИИ:" lines, at most `limit` characters.
+    func text(limit: Int) -> String {
+        var lines: [String] = []
+        var count = 0
+        for turn in turns.reversed() {
+            let line = "\(turn.speaker == .caller ? "Я" : "ИИ"): \(turn.text)"
+            count += line.count + 1
+            if count > limit, !lines.isEmpty { break }
+            lines.append(line)
+        }
+        return lines.reversed().joined(separator: "\n")
     }
 }

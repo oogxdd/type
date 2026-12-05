@@ -86,7 +86,9 @@ Gemini 4 Live, chosen in Settings → AI call with each vendor's key (stored in
 this phone's Keychain). The model reads the notes on the phone through
 functions (search, recent notes, reviews, the agent's profile); run the action
 again or say goodbye to hang up, and the conversation is filed into Stream.
-Put the action on Back Tap → Triple Tap. Details, protocols and what is still
+Put the action on Back Tap → Triple Tap. With GPT-Live, the model that reads
+the notes can run on the owner's ChatGPT plan (Sign in with ChatGPT in the same
+screen) while the voice stays on the API key. Details, protocols and what is still
 unverified: [docs/IOS_AI_CALL.md](../../docs/IOS_AI_CALL.md).
 
 **Settings → Transcription** (Type only) chooses where the working folder's

@@ -443,18 +443,37 @@ enum AICallPrompt {
         """
     }
 
-    /// GPT-Live's backend: the tools and what to give back.
-    static func backend(_ context: AICallContext) -> String {
+    /// GPT-Live's backend: the tools and what to give back. `client`: the
+    /// app's own brain, which reads the transcript instead of being handed
+    /// the conversation.
+    static func backend(_ context: AICallContext, client: Bool = false) -> String {
         """
         Ты — бэкенд голосового звонка владельца заметок с ИИ. Голосовая модель передаёт тебе задачи из \
         разговора; ты ищешь и читаешь его заметки инструментами и отвечаешь коротко, по существу, на русском, \
         так, чтобы это можно было пересказать вслух в двух-трёх фразах (с датами, если они важны). \
         Не выдумывай: если в заметках нет — так и скажи. Когда он прощается или просит закончить — вызови end_call.
-
+        \(client ? "\n" + voice : "")
         \(folders)
 
         \(known(context))
         """
+    }
+
+    private static let voice = """
+        Задачу тебе не пересказывают: ты получаешь расшифровку звонка и сам понимаешь из последних реплик, \
+        что ему нужно. В расшифровке бывают ошибки распознавания, оборванные фразы и поправки (верь последней). \
+        Если без какой-то детали не обойтись — так и ответь, что нужно уточнить, не гадай. Твой ответ голосовая \
+        модель перескажет своими словами: дай факты, без разметки и без обращений к ней. Если он прощается — \
+        вызови end_call и ответь «Попрощайся».
+        """
+
+    /// One client delegation: what the brain gets as its task.
+    static func clientTask(conversation: String, found: [String]) -> String {
+        var text = "Расшифровка звонка (последние реплики внизу):\n\(conversation.isEmpty ? "(пусто)" : conversation)"
+        if !found.isEmpty {
+            text += "\n\nЧто ты уже находил в этом звонке:\n" + found.map { "- \($0)" }.joined(separator: "\n")
+        }
+        return text + "\n\nГолосовая модель только что передала тебе задачу из последних реплик. Выполни её."
     }
 
     /// Grok and Gemini: one model talks and calls the tools.

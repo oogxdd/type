@@ -11,30 +11,18 @@ enum AICallKeys {
     private static let service = "com.digital.type.swift.ai-call"
 
     static func read(_ vendor: AICallVendor) -> String? {
-        var query = base(vendor)
-        query[kSecReturnData as String] = true
-        query[kSecMatchLimit as String] = kSecMatchLimitOne
-        var item: CFTypeRef?
-        guard SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess, let data = item as? Data else {
-            return nil
-        }
+        guard let data = KeychainItem.read(service: service, account: vendor.rawValue) else { return nil }
         let key = String(decoding: data, as: UTF8.self)
         return key.isEmpty ? nil : key
     }
 
     static func save(_ key: String, for vendor: AICallVendor) -> Bool {
-        SecItemDelete(base(vendor) as CFDictionary)
         let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return true }
-        var item = base(vendor)
-        item[kSecValueData as String] = Data(trimmed.utf8)
-        item[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-        return SecItemAdd(item as CFDictionary, nil) == errSecSuccess
-    }
-
-    private static func base(_ vendor: AICallVendor) -> [String: Any] {
-        [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service,
-         kSecAttrAccount as String: vendor.rawValue]
+        guard !trimmed.isEmpty else {
+            KeychainItem.delete(service: service, account: vendor.rawValue)
+            return true
+        }
+        return KeychainItem.save(Data(trimmed.utf8), service: service, account: vendor.rawValue)
     }
 }
 
@@ -76,6 +64,11 @@ struct AICallSettingsSection: View {
 
 private struct AICallSettingsView: View {
     @State private var model = AICallModel.current
+    @State private var backend = GPTLiveBackend.current
+    @State private var account = ChatGPTAccount.saved
+    @State private var chatGPTModel = GPTLiveBackend.chatGPTModel
+    @State private var catalog: [ChatGPTAccount.Model] = []
+    @State private var signingIn = false
     @State private var keys: [AICallVendor: String] = [:]
     @State private var saved: Set<AICallVendor> = []
     @State private var problem: String?
@@ -104,6 +97,11 @@ private struct AICallSettingsView: View {
             } footer: {
                 Text("All three hear and speak themselves (speech to speech). They read the notes on this phone: "
                      + "search, recent notes, reviews, the profile.")
+            }
+
+            if model == .gptLive {
+                brainSection
+                if backend == .chatGPT { accountSection }
             }
 
             ForEach(AICallVendor.allCases) { vendor in
@@ -156,11 +154,113 @@ private struct AICallSettingsView: View {
         .navigationTitle("AI call")
         .navigationBarTitleDisplayMode(.inline)
         .onAppear { saved = Set(AICallVendor.allCases.filter { AICallKeys.read($0) != nil }) }
+        .task(id: account?.client_id) { await loadCatalog() }
+    }
+
+    private var brainSection: some View {
+        Section {
+            ForEach(GPTLiveBackend.allCases) { choice in
+                Button {
+                    backend = choice
+                    GPTLiveBackend.current = choice
+                } label: {
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(choice.title).foregroundStyle(.primary)
+                            Text(choice == .api ? "OpenAI runs \(GPTLiveCall.backend), billed to the API key."
+                                 : "Type Swift runs a ChatGPT model on your Plus or Pro plan.")
+                                .font(.footnote).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        if backend == choice { Image(systemName: "checkmark").foregroundStyle(.tint) }
+                    }
+                }
+            }
+        } header: {
+            Text("Who thinks")
+        } footer: {
+            Text("GPT-Live talks and hands searches in the notes to a second model. The voice is always billed to "
+                 + "the OpenAI API key ($0.05 a minute); ChatGPT plans do not cover it.")
+        }
+    }
+
+    private var accountSection: some View {
+        Section {
+            if let account {
+                LabeledContent("Account", value: account.email ?? "Signed in")
+                if !account.canUsePlan {
+                    Text("Using the ChatGPT plan was not allowed. Sign in again and allow it.")
+                        .font(.footnote).foregroundStyle(.red)
+                }
+                Picker("Model", selection: Binding(get: { chatGPTModel ?? "" }, set: { choose($0) })) {
+                    if chatGPTModel == nil { Text("Choose").tag("") }
+                    if let chatGPTModel, !catalog.contains(where: { $0.slug == chatGPTModel }) {
+                        Text(chatGPTModel).tag(chatGPTModel)
+                    }
+                    ForEach(catalog) { Text($0.display_name ?? $0.slug).tag($0.slug) }
+                }
+                Link("Usage and limits", destination: URL(string: "https://chatgpt.com/settings/usage")!)
+                Button("Sign Out", role: .destructive) { signOut() }
+            } else {
+                Button(signingIn ? "Signing in…" : "Continue with ChatGPT") { signIn() }
+                    .disabled(signingIn)
+            }
+        } header: {
+            Text("ChatGPT")
+        } footer: {
+            Text("Sign in with ChatGPT lets Type Swift use your plan's allowance for the thinking only. Set its "
+                 + "weekly share in ChatGPT → Settings → Usage. Sign-in is kept in this phone's Keychain.")
+        }
+    }
+
+    private func signIn() {
+        signingIn = true
+        problem = nil
+        Task {
+            defer { signingIn = false }
+            do {
+                account = try await ChatGPTAccount.signIn()
+                AICallLog.add("Signed in with ChatGPT")
+            } catch {
+                problem = error.localizedDescription
+                AICallLog.add("ChatGPT sign-in failed: \(error.localizedDescription)")
+            }
+        }
+    }
+
+    private func signOut() {
+        Task {
+            let revoked = await ChatGPTAccount.signOut()
+            account = nil
+            catalog = []
+            problem = revoked ? nil : "Signed out on this phone; OpenAI did not confirm. You can disconnect "
+                + "Type Swift in ChatGPT → Settings."
+        }
+    }
+
+    private func choose(_ slug: String) {
+        guard !slug.isEmpty else { return }
+        chatGPTModel = slug
+        GPTLiveBackend.chatGPTModel = slug
+    }
+
+    /// The account's models; the first time, a default: OpenAI's suggested
+    /// backend if the plan has it, otherwise the first listed.
+    private func loadCatalog() async {
+        guard account?.canUsePlan == true else { return }
+        do {
+            catalog = try await ChatGPTAccount.models()
+            if chatGPTModel == nil, let first = catalog.first(where: { $0.slug == GPTLiveCall.backend }) ?? catalog.first {
+                choose(first.slug)
+            }
+        } catch {
+            problem = error.localizedDescription
+        }
     }
 
     private func detail(_ model: AICallModel) -> String {
         switch model {
-        case .gptLive: "OpenAI. Listens while it speaks; a backend model reads the notes."
+        case .gptLive: "OpenAI. Listens while it speaks; a second model reads the notes."
         case .grok: "xAI."
         case .gemini38: "Google."
         case .gemini4: "Google, newer."

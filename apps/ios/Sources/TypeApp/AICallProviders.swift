@@ -67,7 +67,8 @@ enum AICallModel: String, CaseIterable, Identifiable, Sendable {
 
     func provider(key: String) -> AICallProvider {
         switch self {
-        case .gptLive: GPTLiveCall(key: key)
+        case .gptLive: GPTLiveCall(key: key, brainModel: GPTLiveBackend.current == .chatGPT
+                                   ? GPTLiveBackend.chatGPTModel : nil)
         case .grok: GrokCall(key: key, model: rawValue)
         case .gemini38, .gemini4: GeminiLiveCall(key: key, model: rawValue)
         }
@@ -161,18 +162,32 @@ private func string(_ value: Any?) -> String? { value as? String }
 
 /// `gpt-live-1.1` over `wss://api.openai.com/v1/live/sessions`. Full duplex:
 /// it listens while it speaks. It does not call tools itself: it delegates
-/// to a backend Responses model, which calls `AICallTools` functions that
-/// run here (`response.event` → function_call → `response.item.create`,
-/// then `response.create`).
+/// to a backend model, which calls `AICallTools` functions that run here.
+///
+/// - `GPTLiveBackend.api`: OpenAI runs the backend on the API key
+///   (`response.event` → function_call → `response.item.create`, then
+///   `response.create`).
+/// - `GPTLiveBackend.chatGPT`: the app runs it (`ChatGPTBrain` on the
+///   ChatGPT plan): `session.delegation.created` → the transcript goes to
+///   the brain → its answer comes back as `session.commentary.append`.
 final class GPTLiveCall: AICallProvider, @unchecked Sendable {
     let inputRate = 24_000.0
     let outputRate = 24_000.0
     /// The backend that reasons and calls the tools (OpenAI's suggested start).
     static let backend = "gpt-6-luna"
+    /// GPT-Live takes at most 500 tokens per append.
+    private static let appendLimit = 1_200
     private let key: String
+    /// The ChatGPT plan's model for client delegation; nil: OpenAI's backend.
+    private let brainModel: String?
     private let link = OSAllocatedUnfairLock(initialState: Link())
+    /// The brain's work in progress, cancelled at hang-up.
+    private let thinking = OSAllocatedUnfairLock(initialState: [Task<Void, Never>]())
 
-    init(key: String) { self.key = key }
+    init(key: String, brainModel: String? = nil) {
+        self.key = key
+        self.brainModel = brainModel
+    }
 
     func run(context: AICallContext, hooks: AICallHooks) async throws {
         var request = URLRequest(url: URL(string: "wss://api.openai.com/v1/live/sessions")!)
@@ -182,9 +197,17 @@ final class GPTLiveCall: AICallProvider, @unchecked Sendable {
             link.socket = socket
             return link.closing
         }) { return socket.close() }
+        defer { thinking.withLock { $0 }.forEach { $0.cancel() } }
         socket.send(["type": "session.start", "event_id": "start", "session": session(context)])
         /// Function calls of each delegation's current backend response.
         var calls: [String: [Task<(String, String), Never>]] = [:]
+        /// The conversation as the brain reads it.
+        let history = AICallTranscript()
+        let brain = brainModel.map {
+            ChatGPTBrain(model: $0, instructions: AICallPrompt.backend(context, client: true), tool: hooks.tool,
+                         log: hooks.log)
+        }
+        let found = BrainFindings()
         while true {
             let event: [String: Any]
             do { event = try await socket.receive() } catch {
@@ -198,11 +221,25 @@ final class GPTLiveCall: AICallProvider, @unchecked Sendable {
             case "session.output_audio.delta":
                 if let audio = string(event["delta"]).flatMap({ Data(base64Encoded: $0) }) { hooks.play(audio) }
             case "session.input_transcript.delta":
-                if let text = string(event["delta"]) { hooks.heard(.caller, text) }
+                if let text = string(event["delta"]) {
+                    hooks.heard(.caller, text)
+                    history.add(.caller, text)
+                }
             case "session.output_transcript.delta":
-                if let text = string(event["delta"]) { hooks.heard(.assistant, text) }
+                if let text = string(event["delta"]) {
+                    hooks.heard(.assistant, text)
+                    history.add(.assistant, text)
+                }
             case "session.delegation.created":
-                hooks.log("Asked the backend")
+                let delegation = event["delegation"] as? [String: Any]
+                guard let brain, string(delegation?["target"]) == "client", let id = string(delegation?["id"]) else {
+                    hooks.log("Asked the backend")
+                    break
+                }
+                hooks.log("Asked the brain (\(brain.model))")
+                think(id, brain: brain, history: history, found: found, socket: socket, log: hooks.log)
+            case "session.commentary.appended", "session.thinking.appended":
+                break
             case "response.event":
                 guard let inner = event["event"] as? [String: Any] else { break }
                 let delegation = string(event["delegation_id"]) ?? ""
@@ -252,6 +289,36 @@ final class GPTLiveCall: AICallProvider, @unchecked Sendable {
         }
     }
 
+    /// A client delegation: the brain works it out from the transcript, and
+    /// GPT-Live says the answer (or what went wrong).
+    private func think(_ id: String, brain: ChatGPTBrain, history: AICallTranscript, found: BrainFindings,
+                       socket: AICallSocket, log: @escaping @Sendable (String) -> Void) {
+        let task = Task {
+            // The last words of the request may still be on their way.
+            try? await Task.sleep(for: .milliseconds(300))
+            let started = ContinuousClock.now
+            let task = AICallPrompt.clientTask(conversation: history.text(limit: 12_000), found: found.recent)
+            let content: String
+            do {
+                let answer = try await brain.answer(task)
+                guard !Task.isCancelled else { return }
+                let seconds = Double((ContinuousClock.now - started).components.seconds)
+                    + Double((ContinuousClock.now - started).components.attoseconds) / 1e18
+                log("Brain answered in \(String(format: "%.1f", seconds)) s, \(answer.count) characters")
+                found.add(answer)
+                content = answer.isEmpty ? "В заметках ничего не нашлось." : String(answer.prefix(Self.appendLimit))
+            } catch {
+                guard !Task.isCancelled else { return }
+                let reason = (error as? ChatGPTBrain.Failure)?.spoken ?? error.localizedDescription
+                log("Brain failed: \(error.localizedDescription)")
+                content = "Заглянуть в заметки не получилось: \(reason)."
+            }
+            socket.send(["type": "session.commentary.append", "event_id": "brain_\(UUID().uuidString.prefix(8))",
+                         "delegation_id": id, "content": content])
+        }
+        thinking.withLock { $0.append(task) }
+    }
+
     private func session(_ context: AICallContext) -> [String: Any] {
         [
             "model": "gpt-live-1.1",
@@ -259,20 +326,23 @@ final class GPTLiveCall: AICallProvider, @unchecked Sendable {
             "input": [["type": "message", "role": "developer",
                        "content": [["type": "input_text", "text": AICallPrompt.greeting]]]],
             "audio": ["format": ["type": "audio/pcm", "rate": 24_000], "output": ["voice": "marin"]],
-            "delegation": [
-                "type": "responses",
-                "responses": [
-                    "model": Self.backend,
-                    "instructions": AICallPrompt.backend(context),
-                    "tools": AICallTools.definitions.map {
-                        ["type": "function", "name": $0.name, "description": $0.description,
-                         "parameters": $0.parameters]
-                    },
-                    "tool_choice": "auto",
-                    "parallel_tool_calls": true,
-                ] as [String: Any],
-            ] as [String: Any],
+            "delegation": delegation(context),
         ]
+    }
+
+    private func delegation(_ context: AICallContext) -> [String: Any] {
+        if brainModel != nil { return ["type": "client"] }
+        let tools: [[String: Any]] = AICallTools.definitions.map {
+            ["type": "function", "name": $0.name, "description": $0.description, "parameters": $0.parameters]
+        }
+        let responses: [String: Any] = [
+            "model": Self.backend,
+            "instructions": AICallPrompt.backend(context),
+            "tools": tools,
+            "tool_choice": "auto",
+            "parallel_tool_calls": true,
+        ]
+        return ["type": "responses", "responses": responses]
     }
 
     func send(audio: Data) {
@@ -295,6 +365,19 @@ final class GPTLiveCall: AICallProvider, @unchecked Sendable {
             socket.close()
         }
     }
+}
+
+/// What the brain already answered in this call, for the next delegation.
+final class BrainFindings: Sendable {
+    private let answers = OSAllocatedUnfairLock(initialState: [String]())
+
+    func add(_ answer: String) {
+        guard !answer.isEmpty else { return }
+        answers.withLock { $0.append(String(answer.prefix(1_500))) }
+    }
+
+    /// The last few answers, oldest first.
+    var recent: [String] { answers.withLock { Array($0.suffix(4)) } }
 }
 
 // MARK: - xAI Grok Voice

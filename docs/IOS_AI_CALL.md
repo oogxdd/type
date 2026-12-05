@@ -11,7 +11,9 @@ speech-to-text → LLM → text-to-speech. Open-weights alternatives were
 researched separately: [IOS_AI_CALL_OPEN_MODELS.md](IOS_AI_CALL_OPEN_MODELS.md)
 (in Russian; short version: no hosted open model has Russian + tools + native
 speech today; Ultravox is the closest). Open models split like GPT-Live, the
-ChatGPT subscription and pi: [Other routes](#other-routes-researched-2026-12-05-not-implemented).
+ChatGPT subscription and pi: [Other routes](#other-routes-researched-2026-12-05).
+GPT-Live's thinking can run on the owner's ChatGPT plan instead of the API
+key: [GPT-Live brain on the ChatGPT plan](#gpt-live-brain-on-the-chatgpt-plan).
 
 ## Setup on the phone
 
@@ -19,10 +21,13 @@ ChatGPT subscription and pi: [Other routes](#other-routes-researched-2026-12-05-
    xAI or Google AI Studio). Keys live in the Keychain
    (`AfterFirstUnlockThisDeviceOnly`: readable on a locked phone once it has
    been unlocked since boot), never synced, never in the IPA.
-2. **Call Now** there checks the setup with the app open.
-3. Shortcuts → new shortcut → **Talk to AI** action. Settings →
+2. Optional, GPT-Live only: **Who thinks → ChatGPT subscription**, then
+   **Continue with ChatGPT** (sign in, allow plan usage), then pick the
+   model. The OpenAI API key is still needed for the voice.
+3. **Call Now** there checks the setup with the app open.
+4. Shortcuts → new shortcut → **Talk to AI** action. Settings →
    Accessibility → Touch → Back Tap → Triple Tap → that shortcut.
-4. Triple tap again (or say goodbye) to hang up. Tapping the card also hangs
+5. Triple tap again (or say goodbye) to hang up. Tapping the card also hangs
    up, but iOS asks to unlock first, as for recordings.
 
 The conversation is filed into `_system/stream` as a note ("Разговор с ИИ
@@ -43,7 +48,9 @@ to AI"), then the audio, then connects in a task and returns.
 | `AICallAudio.swift` | `AVAudioEngine` with voice processing (echo cancellation), `.playAndRecord` + `.voiceChat` + speaker + Bluetooth HFP, `.mixWithOthers` when started in the background. Mic → 16-bit mono at the model's rate; model PCM → player; flush on barge-in. |
 | `AICallProviders.swift` | One WebSocket client per protocol (below). |
 | `AICallNotes.swift` | Context at start, the tools, an in-memory index for search, the prompts (Russian). |
-| `AICallSettings.swift` | Keychain keys, the log (`ai-call.log`), Settings screen. |
+| `AICallSettings.swift` | Keychain keys, the log (`ai-call.log`), Settings screen (model, who thinks, ChatGPT account). |
+| `AICallBrain.swift` | `GPTLiveBackend` (API key or ChatGPT plan) and `ChatGPTBrain`: Responses API on the plan, tool loop on the phone. |
+| `ChatGPTAccount.swift` | Sign in with ChatGPT: loopback callback, PKCE, ID-token check, Keychain, token refresh, model catalog, sign-out. |
 
 Context sent at the start: current time and time zone,
 `_system/me/summaries/short.md`, the newest `_system/reviews/weekly/*`.
@@ -69,7 +76,8 @@ are read from nested `response.output_item.done` (`function_call`); after the
 nested `response.completed`, send `response.item.create` with a
 `function_call_output` per call, then one `response.create`. Hang up with
 `session.close` and wait for `session.closed` (5 s fallback). $0.05/min active
-plus the backend model's tokens. Schemas checked against the OpenAI Python
+plus the backend model's tokens. With the ChatGPT-plan brain the session
+uses `delegation: {type: "client"}` instead (next section). Schemas checked against the OpenAI Python
 SDK 3.65 (`openai/types/live`). Docs: developers.openai.com/api/docs/guides/live,
 live-delegation, live-conversations, voice-websockets.
 
@@ -97,6 +105,80 @@ A connection lasts ~10 minutes: with the last `sessionResumptionUpdate`
 handle, the call reconnects (up to 5 times). Docs: ai.google.dev/gemini-api/docs/live
 and /api/live.
 
+## GPT-Live brain on the ChatGPT plan
+
+Implemented 2026-12-05. GPT-Live is two models: the voice (talks, listens,
+always on the API key, $0.05/min) and the brain it hands work to. With
+**Who thinks → ChatGPT subscription** the app runs the brain itself, and
+the owner's Plus/Pro plan pays for it through OpenAI's
+[Sign in with ChatGPT](https://developers.openai.com/siwc) (plan usage only
+covers the Responses API: the voice cannot move to the plan).
+
+```
+phone ⇄ GPT-Live voice (API key)
+          │ session.delegation.created {delegation.id}   (no task text)
+          ▼
+   app: transcript so far + earlier findings → POST /v1/responses
+        (ChatGPT access token, store:false, stream:true,
+         tools in namespace "notes")
+          ⇄ function_call → AICallTools on the phone → function_call_output
+          ▼ answer
+   session.commentary.append {delegation_id, content ≤ 500 tokens}
+          ▼
+   GPT-Live says it in its own words
+```
+
+- **Session:** `delegation: {type: "client"}`. GPT-Live still says a short
+  acknowledgement while the brain works (no `acknowledgement_delay_ms`).
+- **Task:** the event carries no text, so the brain gets the transcript (the
+  app keeps `session.input/output_transcript.delta`, last ~12,000
+  characters, after a 300 ms wait for the last words) and up to four earlier
+  answers of this call. Prompt: `AICallPrompt.backend(_, client: true)` and
+  `clientTask`.
+- **Responses request** (`ChatGPTBrain`): `model` = the slug chosen in
+  Settings (from `GET /v1/models`, `visibility: "list"`; default `gpt-6-luna`
+  if the plan lists it, else the first), `instructions`, `input` (the whole
+  exchange each time: plan usage has no stored responses), `tools` = one
+  `namespace` named `notes` with the function tools (required on this
+  route), `reasoning.effort: "low"`, `include: ["reasoning.encrypted_content"]`.
+  Returned items go back without `id`; reasoning only if encrypted. Up to 6
+  tool rounds; tools in one round run in parallel. A 400 whose `param` is
+  `reasoning`, `include` or `parallel_tool_calls` drops that field for the
+  rest of the call and retries; a 401 renews the token once and retries.
+- **Failures are spoken:** usage limit, not eligible, signed out, expired →
+  `commentary.append` "Заглянуть в заметки не получилось: …", and the log has
+  the code and `x-request-id`.
+- **Sign in** (`ChatGPTAccount`, OpenAI's open-source/local flow): the app
+  listens on `http://127.0.0.1:1455/auth/callback` (any free port if 1455 is
+  taken; only the port may vary), opens
+  `https://auth.openai.com/api/accounts/authorize` in
+  `ASWebAuthenticationSession` with `client_id=dynamic_agent_client` (first
+  time) or the issued `oaiapp_…` ID, `agent_name_hint=Type Swift`, a stable
+  per-phone `ext_agent_host_id` (`urn:uuid:…`), scopes `openid profile
+  email offline_access resource.invoke chatgpt.tokens.use.direct`,
+  `resource=https://api.openai.com/v1`, PKCE S256, state, nonce. The callback
+  returns `code` and the issued `client_id`; the code is exchanged at
+  `/api/accounts/oauth/token` (no secret). The ID token is checked (RS256
+  against the published JWKS, issuer, audience, expiry, nonce); plan usage
+  needs the granted `chatgpt.tokens.use.direct` scope.
+- **Tokens:** Keychain (`com.digital.type.swift.chatgpt`,
+  `AfterFirstUnlockThisDeviceOnly`), access token 1 hour, refresh token 30
+  days and rotating (each refresh returns a new one), refreshes serialized.
+  An unusable refresh token clears the sign-in (sign in again). Sign Out
+  revokes the refresh token at `/api/accounts/oauth/revoke` and keeps the
+  issued client ID and host ID for the next sign-in.
+- **Limits:** the share of the plan Type Swift may use is set per app in
+  ChatGPT → Settings → Usage. On Plus, the five-hour limit is shared with
+  ChatGPT and every other app; Pro has no five-hour limit.
+- **Checked on the Mac (2026-12-05):** the authorize request is accepted
+  (302 to the log-in page, not an error); OpenAI's four published RSA keys
+  load through the DER code, a locally signed JWT verifies and a tampered one
+  does not; against a mock server the brain drops a refused field and
+  retries, strips IDs, drops unencrypted reasoning, runs two tool calls and
+  returns the text from a chunked SSE stream; the loopback listener answers
+  404 to other paths and returns the callback's query. Not checked: a real
+  sign-in, a real plan request, a real client delegation.
+
 ## Not verified yet (check first on the phone)
 
 - **Audio from the background.** `.voiceChat` + voice processing +
@@ -115,12 +197,26 @@ and /api/live.
   session; unknown events are ignored, errors are logged.
 - Russian quality of each model; voices (`marin`, `eve`, Gemini default)
   are not Russian-specific.
+- **Sign in with ChatGPT on the phone.** OpenAI documents the loopback
+  callback for desktop and self-hosted apps, not for iOS: the sign-in sheet
+  must load `http://127.0.0.1:<port>` from the app's own listener while the
+  sheet is up. If it fails, the fallback is OpenAI's VM path: sign in on the
+  Mac with the same app identity and move the credential record into the
+  phone's Keychain under the phone's own host ID.
+- **Plan route details:** which models the plan lists, whether it accepts
+  `reasoning` and `include` (dropped automatically if refused), namespace
+  tool calls coming back with `namespace: "notes"`.
+- **Client delegation timing:** whether 300 ms is enough for the last words'
+  transcript to arrive before the brain reads it; how long the voice talks
+  over the wait.
 
 ## Risks and decisions
 
 - **Privacy on a locked phone:** anyone holding the phone can triple-tap and
   ask about the notes, and answers play on the speaker. Accepted for now; an
   option is to drop the note tools when the phone is locked.
+- With the ChatGPT-plan brain, the transcript and what the tools return also
+  go to OpenAI under the owner's ChatGPT account (`store: false`).
 - Notes and the profile are sent to the chosen vendor during a call, but
   only what the context and the tools return: the notes stay on the phone,
   there is no copy on a server. The model runs in the cloud; each function
@@ -129,7 +225,7 @@ and /api/live.
 - Cost: GPT-Live $0.05/min + backend; Grok $0.05–0.08/min; Gemini by tokens
   (third-party estimates ~$0.02/min). The call ends after 30 minutes.
 
-## Other routes (researched 2026-12-05, not implemented)
+## Other routes (researched 2026-12-05)
 
 ### Open models built like GPT-Live
 
@@ -172,7 +268,9 @@ developers.openai.com/siwc (`token-sharing-open-source`, `preview-limitations`,
   in namespaces; no hosted file search, MCP or audio input). So **GPT-Live
   cannot run on the subscription**: it is `/v1/live`, and audio is excluded.
   Grok and Gemini keep their own keys.
-- **What could:** the brain. GPT-Live has a second mode, client delegation
+- **What could:** the brain, now implemented (see
+  [GPT-Live brain on the ChatGPT plan](#gpt-live-brain-on-the-chatgpt-plan)).
+  GPT-Live has a second mode, client delegation
   (`delegation: {type: "client"}`): instead of OpenAI running the backend model
   (`gpt-6-luna`, billed to the API key), GPT-Live tells the app "task needed"
   (`session.delegation.created`, metadata only); the app reads the transcript,
@@ -186,7 +284,7 @@ developers.openai.com/siwc (`token-sharing-open-source`, `preview-limitations`,
   on 127.0.0.1 while `ASWebAuthenticationSession` shows the sign-in
   (plausible, not described by OpenAI for phones), or sign in on the Mac and
   transfer the credentials to the phone's Keychain as another host, the way
-  the docs describe for self-hosted VMs. Neither tried.
+  the docs describe for self-hosted VMs. The app does the first.
 
 ### Cascade (speech-to-text → LLM → text-to-speech)
 
@@ -199,5 +297,10 @@ Settings → AI call → Log (Copy). Lines: `Call pressed`, `Live Activity start
 calling …`, `Audio on <route>, mode …`, `Context: …`, `Session started`,
 `Tool <name> <args>`, `Hang up (<why>)`, `Session closed: <reason>, N s`,
 `Transcript filed into Stream`, or `Call failed: … (close <code>: <reason>)
-[HTTP <status>]`. Also `os.Logger` subsystem `com.digital.type.swift`,
+[HTTP <status>]`. With the ChatGPT-plan brain: `… brain <model> on the
+ChatGPT plan` in the start line, `Asked the brain (<model>)`, `Brain tool
+<name> <args>`, `Brain answered in N s, N characters`, `Brain failed: …`,
+`Brain HTTP <status> (<request id>): <code> <message> <param>`, `Brain:
+retrying without <field>`; in Settings `Signed in with ChatGPT` or `ChatGPT
+sign-in failed: …`. Also `os.Logger` subsystem `com.digital.type.swift`,
 category `AICall`.
