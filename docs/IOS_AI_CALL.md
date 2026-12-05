@@ -11,7 +11,8 @@ speech-to-text → LLM → text-to-speech. Open-weights alternatives were
 researched separately: [IOS_AI_CALL_OPEN_MODELS.md](IOS_AI_CALL_OPEN_MODELS.md)
 (in Russian; short version: no hosted open model has Russian + tools + native
 speech today; Ultravox is the closest). Open models split like GPT-Live, the
-ChatGPT subscription and pi: [Other routes](#other-routes-researched-2026-12-05).
+ChatGPT subscription and pi, the cascade (speech-to-text → LLM →
+text-to-speech) and ElevenLabs: [Other routes](#other-routes-researched-2026-12-05).
 GPT-Live's thinking can run on the owner's ChatGPT plan instead of the API
 key: [GPT-Live brain on the ChatGPT plan](#gpt-live-brain-on-the-chatgpt-plan).
 
@@ -309,9 +310,10 @@ are estimates, not measurements.
   `registerRpcMethod`, 15 KiB and 10 s default limits), but need a deployed
   Python agent, token server and a WebRTC SDK that wants the audio session,
   and plan usage is not meant for a hosted agent.
-- **Managed agents with client tools and Russian:** ElevenLabs Agents (Swift
-  SDK, ~$0.08/min + LLM), Deepgram Voice Agent (raw WebSocket, $0.056/min +
-  a Russian TTS), Yandex Realtime API. Hume EVI shut down 2026-11-13.
+- **Managed agents with client tools and Russian:** ElevenLabs Agents
+  (~$0.08/min + LLM; see [ElevenLabs](#elevenlabs) below), Deepgram Voice
+  Agent (raw WebSocket, $0.056/min + a Russian TTS), Yandex Realtime API.
+  Hume EVI shut down 2026-11-13.
 - **Against the GPT-Live hybrid:** one model per turn instead of voice +
   brain, no paraphrase, cheaper on the API key; but every turn, even "ага",
   spends plan quota (Plus has the shared five-hour limit), and small talk is
@@ -320,6 +322,65 @@ are estimates, not measurements.
   about even (2.31 s best cascade vs 2.40 s GPT-Realtime-1.5).
 - Suggested: keep both, the hybrid for conversation and a cascade mode for
   work on the notes.
+
+### ElevenLabs
+
+Researched 2026-12-05, not implemented; full report in Russian:
+[IOS_AI_CALL_ELEVENLABS.md](IOS_AI_CALL_ELEVENLABS.md). From the docs,
+pricing pages and third-party reviews; nothing was run, and nobody has
+independently tested its Russian or the latency of turns with a tool call.
+
+- **ElevenLabs Agents can run the whole call with the note tools on the
+  phone:** client tools (`client_tool_call` → `client_tool_result`), a wait
+  of up to 120 s or unlimited, `pre_tool_speech` and a typing sound while
+  the phone works.
+- **Raw WebSocket, not the Swift SDK.** SDK v4.0.0 (2026-11-18) carries the
+  audio only over LiveKit WebRTC and sets up `AVAudioSession` itself without
+  `.mixWithOthers`, which conflicts with starting on a locked phone and with
+  `AICallAudio`. `wss://api.elevenlabs.io/v1/convai/conversation` fits
+  `AICallProvider` like Grok and GPT-Live (an `ElevenAgentCall`); a private
+  agent's signed URL comes from `GET /v1/convai/conversation/get-signed-url`
+  with the key from the Keychain (use within 15 minutes).
+- **Eleven Realtime v1 (Mini, Max; out 2026-10-20)** speaks the OpenAI
+  Realtime protocol at `wss://api.elevenlabs.io/v1/convai/realtime`, PCM16
+  24 kHz, function tools run by the client; ephemeral key from
+  `POST /v1/convai/realtime/client_secrets`. An `ElevenRealtimeCall` would be
+  close to a copy of `GrokCall` (~150 lines). But it is rolled out gradually
+  ("Realtime models are not available for this workspace"), only a browser
+  connection is documented, Russian is untested, and Mini is weak with tools
+  (60.3% vs Max 87.1% on Artificial Analysis): use Max.
+- **Price at 30 min a day (~900 min a month):**
+
+  | Route | Per minute | Per month |
+  |---|---|---|
+  | GPT-Live hybrid (now) | $0.05 + plan | ~$45 |
+  | ElevenLabs Agent, note tools on the phone | $0.08 + LLM | ~$80–140 |
+  | Eleven Realtime Max (ElevenLabs' estimate) | ≈ $0.10 | ~$90–110 |
+  | ElevenLabs Agent + plan brain via `ask_notes` | ≈ $0.085–0.09 + plan | ~$77–81 |
+  | Cascade: Scribe v3 Live + plan brain + ElevenLabs TTS | ≈ $0.016–0.028 + plan | ~$15–25 |
+
+- **Agent + plan brain via a client tool `ask_notes(question)`** (the phone
+  runs `ChatGPTBrain` and returns its answer) is feasible, but it is the
+  GPT-Live hybrid with another voice, ~70–80% dearer. Its one extra upside:
+  only the brain's short answers leave the phone, not the note text.
+- **As cascade parts:** Scribe v3 Live ($0.22/h, Russian in the "Excellent"
+  tier, `turn_prediction`) instead of Deepgram Flux; TTS Flash v2.5 over
+  `multi-stream-input` (contexts for barge-in) or v4 Turbo over the
+  Text-to-Dialogue WebSocket, $0.04 per 1,000 characters.
+- **Privacy:** whatever the tools return goes to ElevenLabs and on to the LLM
+  vendor (unless ElevenLabs hosts the LLM). Audio and transcripts are kept by
+  default (docs: 2 years; OpenAPI: no limit); zero retention only on
+  Enterprise. Turn off `record_voice`, set `retention_days`, delete the
+  conversation (`DELETE /v1/convai/conversations/{id}`) after the call.
+- **Agent defaults to change:** `conversation.max_duration_seconds` is 600
+  (the call drops at 10 minutes; set 1800); `turn.turn_timeout` is 7 s (the
+  agent starts prompting when the caller pauses; set 15–30 s).
+- **Suggested:** switch only if the voice and Russian are clearly better by
+  ear. First one evening's experiment with one new provider without the SDK:
+  `ElevenRealtimeCall` (Max) if Realtime is open for the account, else
+  `ElevenAgentCall` with the note tools as client tools; compare with
+  GPT-Live and Grok. Build `ask_notes` only if the voice wins. For a cheaper
+  cascade, take Scribe v3 Live and ElevenLabs TTS.
 
 ## Debugging
 
