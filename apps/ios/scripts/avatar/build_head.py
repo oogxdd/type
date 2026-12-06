@@ -25,14 +25,19 @@ from pxr import Gf, Sdf, Usd, UsdGeom, UsdShade, UsdSkel, UsdUtils, Vt
 source, out = sys.argv[1], sys.argv[2]
 
 KEEP = {
-    "M_Face": (0.74, 0.55, 0.45), "M_BackHead": (0.74, 0.55, 0.45),
+    "M_Face": (0.76, 0.58, 0.50), "M_BackHead": (0.76, 0.58, 0.50),
     "M_GumsTongue": (0.72, 0.34, 0.36), "M_Teeth": (0.90, 0.88, 0.82),
     "M_ScleraLeft": (0.93, 0.92, 0.90), "M_ScleraRight": (0.93, 0.92, 0.90),
     "M_IrisLeft": (0.25, 0.16, 0.10), "M_IrisRight": (0.25, 0.16, 0.10),
     "M_Pupil": (0.02, 0.02, 0.02),
 }
-ROUGHNESS = {"M_ScleraLeft": 0.2, "M_ScleraRight": 0.2, "M_IrisLeft": 0.15, "M_IrisRight": 0.15,
-             "M_Pupil": 0.1, "M_Teeth": 0.35, "M_GumsTongue": 0.4}
+ROUGHNESS = {"M_Face": 0.6, "M_BackHead": 0.6, "M_ScleraLeft": 0.2, "M_ScleraRight": 0.2,
+             "M_IrisLeft": 0.15, "M_IrisRight": 0.15, "M_Pupil": 0.1, "M_Teeth": 0.5, "M_GumsTongue": 0.4}
+# A wet layer on top (amount, roughness): the eyes catch the room's light as
+# the cornea would, teeth and gums a little.
+CLEARCOAT = {"M_ScleraLeft": (1.0, 0.03), "M_ScleraRight": (1.0, 0.03), "M_IrisLeft": (1.0, 0.03),
+             "M_IrisRight": (1.0, 0.03), "M_Pupil": (1.0, 0.03), "M_Teeth": (0.1, 0.3),
+             "M_GumsTongue": (0.6, 0.1)}
 CORNEA = 1.0  # sclera cut in front of the iris, in iris radii
 PUPIL = 0.4
 
@@ -191,6 +196,10 @@ with tempfile.TemporaryDirectory() as tmp:
         shader.CreateInput("diffuseColor", Sdf.ValueTypeNames.Color3f).Set(Gf.Vec3f(*colour))
         shader.CreateInput("roughness", Sdf.ValueTypeNames.Float).Set(ROUGHNESS.get(name, 0.55))
         shader.CreateInput("metallic", Sdf.ValueTypeNames.Float).Set(0.0)
+        if name in CLEARCOAT:
+            amount, roughness = CLEARCOAT[name]
+            shader.CreateInput("clearcoat", Sdf.ValueTypeNames.Float).Set(amount)
+            shader.CreateInput("clearcoatRoughness", Sdf.ValueTypeNames.Float).Set(roughness)
         material.CreateSurfaceOutput().ConnectToSource(shader.ConnectableAPI(), "surface")
         subset = UsdShade.MaterialBindingAPI.CreateMaterialBindSubset(
             bindings, name, Vt.IntArray(indices), UsdGeom.Tokens.face)

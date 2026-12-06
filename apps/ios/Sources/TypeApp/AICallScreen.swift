@@ -37,6 +37,14 @@ struct AICallScreen: View {
         ZStack(alignment: .bottom) {
             AvatarView(face: face, head: head) { problem = $0 }
                 .ignoresSafeArea()
+            // A shade at the bottom: the buttons stay readable and the bust's
+            // cut edge fades out.
+            LinearGradient(stops: [.init(color: .clear, location: 0), .init(color: .black.opacity(0.7), location: 0.45),
+                                   .init(color: .black.opacity(0.92), location: 1)],
+                           startPoint: .top, endPoint: .bottom)
+                .frame(height: 330)
+                .ignoresSafeArea()
+                .allowsHitTesting(false)
             VStack(spacing: 14) {
                 if let message = failure ?? problem {
                     Text(message)

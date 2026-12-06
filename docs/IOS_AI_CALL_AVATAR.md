@@ -2,7 +2,9 @@
 
 Researched 2026-12-05; **implemented 2026-12-06 on `feat/ios-ai-call`,
 checked in the Simulator (Test the Face) and on the XR (lip model speed;
-the call itself was silent until the audio fix below).** Goal: besides the voice, an avatar whose face moves with what the
+the call is heard on the XR since the audio fix of the same day). Then the
+room (light, shadow, backdrop) and a textured head (Rocketbox), checked in
+the Simulator.** Goal: besides the voice, an avatar whose face moves with what the
 model says: the face first, maybe a body later (driven by the face only).
 Phone: iPhone XR (A12, 3 GB RAM), iOS 18. How it is built:
 [Implementation](#implementation).
@@ -94,6 +96,8 @@ detail; a 30-minute call warms the phone.
   ships with iOS and can use the GPU / Neural Engine.
 - **RealityKit** with **ICT-FaceKit**'s neutral head as the default face; a
   face of one's own (USDZ with ARKit-named blend shapes) can replace it.
+  Since 2026-12-06 the default is a textured Rocketbox head (MIT), in a lit
+  room: see [Implementation](#implementation).
 - **Fallback:** when no model frame covers the moment (the first fraction
   of a second of an answer, or no model in the build), the mouth follows
   the loudness of the voice.
@@ -112,10 +116,27 @@ Call / Hang Up, **Test the Face**, and a menu to use a USDZ face of one's own
 | File | Role |
 |---|---|
 | `AvatarFace.swift` | `FaceShapes` (ARKit's 52 names in wav2arkit's order; a mesh's `browInnerUpLeft` is driven by ARKit's `browInnerUp`). `AvatarFace`: places the model's speech on the speaker's timeline, resamples it to 16 kHz, runs the lip model, answers `now()` with 52 weights. |
-| `AvatarView.swift` | `AvatarStage`: RealityKit `ARView` (`.nonAR`), loads the head, a camera framing head and shoulders, three lights; each frame: weights from `AvatarFace`, blinks (2–5.5 s), glances, smoothing, a slow head drift and a slight lean while talking; writes `BlendShapeWeightsComponent`. |
+| `AvatarView.swift` | `AvatarStage`: RealityKit `ARView` (`.nonAR`), loads the head, a camera framing head and shoulders; the room (below); each frame: weights from `AvatarFace`, blinks (2–5.5 s), glances, smoothing, a slow head drift and a slight lean while talking; writes `BlendShapeWeightsComponent`. |
 | `AICallScreen.swift` | The screen; `AvatarRehearsal` (Test the Face: `AVSpeechSynthesizer` Russian voice → its own player → the same `AvatarFace`); `AVAudioPlayerNode.currentSample`. |
 | `AICallAudio.swift` | `attach(_ face:)`; each chunk of the model's speech goes to the face with the player's position before it is queued; barge-in flushes the face; the face's clock is the player's position minus output latency. |
 | `AICall.swift` | `AICall.face`: the screen's face, attached to the call in progress and to calls that start while it is open. |
+
+**The room.** Image-based light from `Room.hdr` (Poly Haven's "Photo Studio
+Loft Hall", 1K, exposure −0.6), a warm key light from the upper left that
+casts the only shadow (nose, chin on neck), a weak fill, and a spot rim from
+behind on the window side. Behind the head, `Backdrop.jpg` (the same room,
+blurred) on an unlit plane that follows the camera and covers the screen
+without stretching; a gradient at the bottom hides the bust's cut edge and
+keeps the buttons readable. Camera: 30° field of view, the bust about 65% of
+the screen's height.
+
+**Hair.** Rocketbox's hair, brows and lashes are cards with an opacity mask.
+Two RealityKit 18 quirks: with an `opacityThreshold` (in the USD file or set
+in code) it drops the mask and draws the cards opaque; blended, it keeps
+their highlights where they are clear, and the hair looks like sheets of
+glass. So the file has no threshold, and after loading `dullHair` takes the
+highlights off every blended material with an opacity texture (specular 0,
+roughness 1).
 
 **Timeline.** A chunk starts at `max(player position, end of queued
 speech)`. Speech after a pause over 0.3 s starts a new run (fresh context);
@@ -143,15 +164,29 @@ the face (no Core ML, no drawing in the background); the call goes on.
   compute) → int8 weights → `coremlcompiler`. Checked against the original
   on a Russian phrase from macOS `say`: mean |diff| 0.0015 (fp16 alone
   0.0012).
-- `AvatarHead.usdz` (10 MB): `scripts/avatar/build_head.py`, ICT-FaceKit at
-  a pinned commit → one mesh, 24k vertices, 57 UsdSkel blend shapes (sparse
-  offsets and normal offsets), one-joint skeleton, UsdPreviewSurface colours.
-  Unreal's helper eye meshes and the eyelash strips are dropped; the sclera
-  loses the cap over the iris, and the iris sphere's middle and back are the
-  pupil.
+- `AvatarHead.usdz` (4.4 MB): `scripts/avatar/build_rocketbox.py`,
+  [Microsoft Rocketbox](https://github.com/microsoft/Microsoft-Rocketbox)'s
+  `Female_Adult_07` (MIT) at a pinned commit. Its `_facial.fbx` has ARKit's
+  52 shapes (`AK_25_JawOpen`…, added in 2022) next to visemes and FACS;
+  `scripts/avatar/fbx.py` reads the binary FBX (no FBX SDK, no Blender).
+  Kept: everything above the chest (26 cm under the chin, cut at whole
+  polygons) in the bind pose, 2.7k vertices; the skeleton goes, the 52
+  shapes become UsdSkel blend shapes with ARKit names. Front and chin come
+  from the shapes themselves (the eyelids that blink, the lowest point the
+  jaw moves): a ponytail may stick out further than the nose. Three
+  materials: head (2K colour, normal, roughness made from the specular map),
+  clothes, hair cards (colour spread into the clear areas so no dark fringe,
+  mask as its own grey texture: RealityKit reads opacity from a texture's
+  first channel). `Rocketbox-LICENSE.md` ships next to it.
+  `--ict` builds the earlier head instead: `scripts/avatar/build_head.py`,
+  ICT-FaceKit (MIT) at a pinned commit, one 24k-vertex mesh with 57 blend
+  shapes and flat colours (no textures: it reads as a clay bust).
+- `Room.hdr` (1.6 MB) and `Backdrop.jpg` (48 KB): Poly Haven, CC0, pinned
+  by SHA-256; `scripts/avatar/build_room.py` cuts the backdrop out of the
+  tone-mapped panorama (a perspective view toward the window, blurred).
 
 Without the folder the app still builds: the screen says there is no face.
-Run `prepare-avatar.sh` (uv, ~540 MB download, ~10 min), then `xcodegen`.
+Run `prepare-avatar.sh` (uv, ~640 MB download, ~10 min), then `xcodegen`.
 
 **Measured (Simulator, iPhone 16, iOS 18.6, M1):** the head loads in
 ~1.6 s; the lip model in 8–9 s (every launch in the Simulator); a 1 s window
@@ -178,9 +213,10 @@ loads in about a second. The IPA grows from 28 MB to 123 MB.
 - the playback clock: `AVAudioPlayerNode`'s position is assumed to keep
   running while the queue is empty (either way the start is
   `max(position, end)`);
-- whether ICT-FaceKit's `_L`/`_R` mean the same side as ARKit's
-  `Left`/`Right` (blinks and gaze are symmetric, so it only shows in
-  one-sided shapes).
+- whether Rocketbox's `…Left` shapes are the face's left as in ARKit
+  (blinks and gaze are symmetric, so it only shows in one-sided shapes);
+- the Rocketbox head on the XR (4.4 MB, 2.7k vertices: lighter than ICT's
+  24k).
 
 ## After the first build: research and decisions
 

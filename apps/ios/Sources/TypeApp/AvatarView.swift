@@ -1,4 +1,5 @@
 import Combine
+import ImageIO
 import MobileWorkspace
 import RealityKit
 import SwiftUI
@@ -7,6 +8,11 @@ import UIKit
 /// The face on screen (RealityKit, no AR): a head whose blend shapes carry
 /// ARKit's names, moved each frame by `AvatarFace` (the mouth, from the
 /// voice), plus blinks, glances and a little head motion of its own.
+///
+/// The scene: a room's HDR panorama lights the head (image-based light), a
+/// key light casts the shadows (nose, eye sockets, chin), a spot light from
+/// the room's window behind rims the head, and an out-of-focus photo of the
+/// same room fills the view behind it.
 struct AvatarView: UIViewRepresentable {
     let face: AvatarFace?
     /// Changes when another head file is chosen.
@@ -39,10 +45,25 @@ struct AvatarView: UIViewRepresentable {
 
     /// The head the user chose (Files), else the one in the build.
     static var customHead: URL { Library.root.appendingPathComponent("avatar.usdz") }
-    static var bundledHead: URL? {
-        Bundle.main.resourceURL.map { $0.appendingPathComponent("Avatar/AvatarHead.usdz") }
+    static var bundledHead: URL? { asset("AvatarHead.usdz") }
+
+    /// A file of `apps/ios/scripts/prepare-avatar.sh`'s, if the build has it.
+    static func asset(_ name: String) -> URL? {
+        Bundle.main.resourceURL.map { $0.appendingPathComponent("Avatar/\(name)") }
             .flatMap { FileManager.default.fileExists(atPath: $0.path) ? $0 : nil }
     }
+
+    /// Turns the room so the camera looks where `Backdrop.jpg` was taken
+    /// (0.32 of the panorama's width, `prepare-avatar.sh`).
+    private static let roomYaw: Float = 0
+    /// The room's light, in stops (`ImageBasedLight.intensityExponent`).
+    private static let roomExposure: Float = -0.6
+    private static let fieldOfView: Float = 30
+    #if DEBUG
+    /// `-AICallFaceSky`: the panorama itself behind the head, to line the
+    /// room up with the backdrop.
+    private static let showsSky = ProcessInfo.processInfo.arguments.contains("-AICallFaceSky")
+    #endif
 
     /// The head on screen; nil inside when there is none.
     private var shown: URL??
@@ -61,6 +82,16 @@ struct AvatarView: UIViewRepresentable {
     private var gaze = SIMD2<Float>(0, 0)
     private var gazeTarget = SIMD2<Float>(0, 0)
     private var nextGlance = 2.0
+    private let key = DirectionalLight()
+    /// Only without the room's light.
+    private let fill = DirectionalLight()
+    private let rim = SpotLight()
+    /// The room's photo, on a plane far behind the head, facing the camera.
+    private let backdrop = ModelEntity()
+    private var backdropAspect: Float = 0.5
+    private var backdropDepth: Float = 0
+    /// The view size the backdrop was last fitted to.
+    private var fitted = CGSize.zero
 
     private static let blinks = [FaceShapes.at("eyeBlinkLeft"), FaceShapes.at("eyeBlinkRight")]
 
@@ -68,8 +99,10 @@ struct AvatarView: UIViewRepresentable {
         view.environment.background = .color(UIColor(red: 0.11, green: 0.12, blue: 0.14, alpha: 1))
         view.renderOptions = [.disableMotionBlur, .disableDepthOfField, .disableCameraGrain]
         anchor.addChild(neck)
+        anchor.orientation = simd_quatf(angle: Self.roomYaw, axis: [0, 1, 0])
         view.scene.addAnchor(anchor)
         addLights()
+        loadRoom()
         update = view.scene.subscribe(to: SceneEvents.Update.self) { [weak self] event in
             MainActor.assumeIsolated { self?.tick(event.deltaTime) }
         }
@@ -105,18 +138,43 @@ struct AvatarView: UIViewRepresentable {
             drivers = names.map(FaceShapes.driver(of:))
             let driven = Set(drivers.compactMap { $0 })
             self.model = model
+            Self.dullHair(in: root)
             // Stand the head on the neck pivot, facing the camera (+Z).
             let bounds = root.visualBounds(relativeTo: nil)
             let height = max(bounds.extents.y, 0.01)
             let pivot = SIMD3<Float>(bounds.center.x, bounds.min.y + height * 0.2, bounds.center.z)
             root.position = -pivot
             neck.addChild(root)
-            placeCamera(center: bounds.center - pivot, height: height)
+            frame(center: bounds.center - pivot, height: height)
             problem(driven.contains(FaceShapes.at("jawOpen")) ? nil
                     : "This face has no ARKit mouth shapes (jawOpen…): it will not talk.")
             AICallLog.add("Face: \(url.lastPathComponent), \(names.count) blend shapes, \(driven.count) of 52 ARKit")
         } catch {
             problem("Could not open the face: \(error.localizedDescription)")
+        }
+    }
+
+    /// Hair, brows and lashes are cards with an opacity mask. Blended, they
+    /// keep their highlights where they are clear and look like sheets of
+    /// glass: no highlights on them. (A cut-out would be better, but with an
+    /// `opacityThreshold` RealityKit 18 drops the mask and draws the cards
+    /// opaque, from a USD file as from code.)
+    private static func dullHair(in root: Entity) {
+        var stack = [root]
+        while let entity = stack.popLast() {
+            stack.append(contentsOf: entity.children)
+            guard let model = entity as? ModelEntity, var component = model.model else { continue }
+            var changed = false
+            component.materials = component.materials.map { material in
+                guard var surface = material as? PhysicallyBasedMaterial,
+                      case .transparent(let opacity) = surface.blending, opacity.texture != nil else { return material }
+                surface.specular = .init(floatLiteral: 0)
+                surface.clearcoat = .init(floatLiteral: 0)
+                surface.roughness = .init(floatLiteral: 1)
+                changed = true
+                return surface
+            }
+            if changed { model.model = component }
         }
     }
 
@@ -139,32 +197,103 @@ struct AvatarView: UIViewRepresentable {
         return nil
     }
 
-    private func placeCamera(center: SIMD3<Float>, height: Float) {
+    /// Camera, backdrop and lights around a head `height` tall at `center`
+    /// (the anchor's space).
+    private func frame(center: SIMD3<Float>, height: Float) {
         anchor.children.filter { $0 is PerspectiveCamera }.forEach { $0.removeFromParent() }
         let camera = PerspectiveCamera()
-        camera.camera.fieldOfViewInDegrees = 30
-        // Head and shoulders fill about 60% of the height, a little above the
-        // middle, clear of the buttons.
-        let distance = (height / 0.6) / 2 / tan(15 * .pi / 180)
-        let target = center - SIMD3<Float>(0, height * 0.12, 0)
-        camera.look(at: target, from: target + SIMD3<Float>(0, height * 0.04, distance), relativeTo: nil)
+        camera.camera.fieldOfViewInDegrees = Self.fieldOfView
+        // A phone screen is narrow: the bust fills about 65% of the height so
+        // the head fits the width; the bust's cut edge falls in the screen's
+        // shade at the bottom (AICallScreen).
+        let distance = (height * 1.55) / 2 / tan(Self.fieldOfView / 2 * .pi / 180)
+        let target = center + SIMD3<Float>(0, height * 0.02, 0)
         anchor.addChild(camera)
+        camera.look(at: target, from: target + SIMD3<Float>(0, height * 0.03, distance), relativeTo: anchor)
+        // The room a few metres behind, as through a portrait lens.
+        backdropDepth = distance * 4
+        camera.camera.far = backdropDepth * 2
+        camera.addChild(backdrop)
+        backdrop.position = [0, 0, -backdropDepth]
+        fitted = .zero
+
+        // Key: high on the camera's left, the only light with a shadow.
+        key.look(at: center, from: center + SIMD3<Float>(-0.8, 0.9, 1.1), relativeTo: anchor)
+        key.shadow = DirectionalLightComponent.Shadow(
+            shadowProjection: .automatic(maximumDistance: distance + height * 2), depthBias: 0.6)
+        // Rim: the window behind on the right.
+        rim.look(at: center, from: center + SIMD3<Float>(0.9, 0.8, -1.3) * height * 2.2, relativeTo: anchor)
+        rim.light.attenuationRadius = height * 10
+        fill.look(at: center, from: center + SIMD3<Float>(0.8, 0.1, 0.6), relativeTo: anchor)
     }
 
     private func addLights() {
-        let key = DirectionalLight()
-        key.light.intensity = 1300
-        key.look(at: .zero, from: SIMD3<Float>(-0.6, 0.7, 1), relativeTo: nil)
-        let fill = DirectionalLight()
+        key.light.intensity = 1500
+        key.light.color = UIColor(red: 1, green: 0.96, blue: 0.9, alpha: 1)
         fill.light.intensity = 450
-        fill.look(at: .zero, from: SIMD3<Float>(0.8, 0.1, 0.6), relativeTo: nil)
-        let rim = DirectionalLight()
-        rim.light.intensity = 900
-        rim.look(at: .zero, from: SIMD3<Float>(0, 0.6, -1), relativeTo: nil)
-        for light in [key, fill, rim] { anchor.addChild(light) }
+        rim.light.intensity = 20000
+        rim.light.color = UIColor(red: 1, green: 0.93, blue: 0.82, alpha: 1)
+        rim.light.innerAngleInDegrees = 25
+        rim.light.outerAngleInDegrees = 45
+        for light in [key, fill, rim] as [Entity] { anchor.addChild(light) }
+    }
+
+    /// The room's HDR as light, its photo behind the head. Without them
+    /// (an older build of the assets): a fill light and a plain colour.
+    private func loadRoom() {
+        Task { @MainActor in
+            if let url = Self.asset("Room.hdr"), let image = Self.floatImage(at: url) {
+                do {
+                    let room = try await EnvironmentResource(equirectangular: image, withName: "Room")
+                    view.environment.lighting.resource = room
+                    view.environment.lighting.intensityExponent = Self.roomExposure
+                    fill.light.intensity = 0
+                    #if DEBUG
+                    if Self.showsSky {
+                        view.environment.background = .skybox(room)
+                        backdrop.isEnabled = false
+                    }
+                    #endif
+                } catch {
+                    AICallLog.add("Face: no room light: \(error.localizedDescription)")
+                }
+            }
+            if let url = Self.asset("Backdrop.jpg") {
+                do {
+                    let texture = try await TextureResource(contentsOf: url, options: .init(semantic: .color))
+                    // As photographed: no lighting, no tone mapping.
+                    var material = UnlitMaterial(applyPostProcessToneMap: false)
+                    material.color = .init(tint: .white, texture: .init(texture))
+                    backdrop.model = ModelComponent(mesh: .generatePlane(width: 1, height: 1), materials: [material])
+                    backdropAspect = Float(texture.width) / Float(max(texture.height, 1))
+                    fitted = .zero
+                } catch {
+                    AICallLog.add("Face: no backdrop: \(error.localizedDescription)")
+                }
+            }
+        }
+    }
+
+    /// An HDR image as floats (above 1 where the windows are).
+    private static func floatImage(at url: URL) -> CGImage? {
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
+        return CGImageSourceCreateImageAtIndex(source, 0, [kCGImageSourceShouldAllowFloat: true] as CFDictionary)
+    }
+
+    /// Fills the view with the backdrop (cropping it, never stretching).
+    private func fitBackdrop() {
+        let size = view.bounds.size
+        guard backdropDepth > 0, size.width > 0, size.height > 0, size != fitted else { return }
+        fitted = size
+        let tall = 2 * backdropDepth * tan(Self.fieldOfView / 2 * .pi / 180) * 1.04
+        let screen = Float(size.width / size.height)
+        var scale = SIMD2<Float>(tall * backdropAspect, tall)
+        if scale.x < tall * screen * 1.04 { scale *= tall * screen * 1.04 / scale.x }
+        backdrop.scale = [scale.x, scale.y, 1]
     }
 
     private func tick(_ delta: TimeInterval) {
+        fitBackdrop()
         guard let model else { return }
         let dt = Float(min(delta, 0.1))
         time += delta
