@@ -1,8 +1,8 @@
 # A talking face for the AI call (Type Swift)
 
 Researched 2026-12-05; **implemented 2026-12-06 on `feat/ios-ai-call`,
-checked in the Simulator (Test the Face), not yet on a phone or in a real
-call.** Goal: besides the voice, an avatar whose face moves with what the
+checked in the Simulator (Test the Face) and on the XR (lip model speed;
+the call itself was silent until the audio fix below).** Goal: besides the voice, an avatar whose face moves with what the
 model says: the face first, maybe a body later (driven by the face only).
 Phone: iPhone XR (A12, 3 GB RAM), iOS 18. How it is built:
 [Implementation](#implementation).
@@ -164,10 +164,15 @@ the syllables, teeth show, blinks and glances run. The app grows to 177 MB
 the screen) and `-AICallFaceTest` (also runs Test the Face after 3 s), e.g.
 `xcrun simctl launch booted com.digital.type.swift.dev -AICallFaceTest`.
 
+**Measured on the XR (build 15 over the cable, iOS 18.7):** first launch
+after installing: the lip model loads in 24 s (Core ML compiles it for the
+device) and the first windows average 1.3 s. From the next launch: load
+1.9 s, **285 ms per 1 s window** (real time needs under 500 ms). The head
+loads in about a second. The IPA grows from 28 MB to 123 MB.
+
 **Not verified yet:**
 
-- speed on the XR (Neural Engine or GPU for Core ML; real time needs under
-  500 ms per window) and heat over a 30-minute call;
+- heat over a 30-minute call;
 - lips against GPT-Live's real stream (timing of its bursts, barge-in,
   AirPods latency);
 - the playback clock: `AVAudioPlayerNode`'s position is assumed to keep
@@ -176,6 +181,55 @@ the screen) and `-AICallFaceTest` (also runs Test the Face after 3 s), e.g.
 - whether ICT-FaceKit's `_L`/`_R` mean the same side as ARKit's
   `Left`/`Right` (blinks and gaze are symmetric, so it only shows in
   one-sided shapes).
+
+## After the first build: research and decisions
+
+The head works but looks like a mannequin and only the lips move. Three
+research reports (subagents, web sources, 2026-12-06):
+
+- [IOS_AI_CALL_AVATAR_SCENE.md](IOS_AI_CALL_AVATAR_SCENE.md): a real 3D
+  scene without JavaScript: engines (RealityKit, Filament, Unity as a
+  Library, Godot, Unreal, SceneKit, Metal) and where to get a textured head
+  with ARKit's 52 shapes.
+- [IOS_AI_CALL_AVATAR_EXPRESSION.md](IOS_AI_CALL_AVATAR_EXPRESSION.md):
+  emotions and expressiveness: models, a behaviour layer, emotion from the
+  transcript, recording one's own face with TrueDepth.
+- [IOS_AI_CALL_AVATAR_2D.md](IOS_AI_CALL_AVATAR_2D.md): a 2D face instead:
+  portrait models, streaming-avatar services, Rive / Live2D, pre-generated
+  clips.
+
+Conclusions:
+
+- **The XR stays on iOS 18** (iOS 26 dropped the A12), so RealityKit's
+  2025–26 additions (soft shadows, `RealityView` post effects, splats) are
+  out of reach. On iOS 18 RealityKit still has image-based lighting,
+  shadow maps for directional and spot lights, PBR with clearcoat and sheen,
+  Metal surface shaders, and post-processing through `ARView`'s render
+  callback. Most of the mannequin look comes from flat colours, flat light,
+  no shadow and an empty background, not from the engine.
+- **Engines:** stay on RealityKit. If skin still looks like plastic after
+  lighting and textures, the next step is Filament (Apache-2.0, native, a
+  few MB, a subsurface skin model, post effects). Unity as a Library adds a
+  second runtime and size; Personal is free under $200k a year in revenue
+  and funding but only for games and entertainment, otherwise Pro at $2,310
+  a year per seat (Unity's pricing pages, 2026; whether this app counts as
+  entertainment is Unity's call). Unreal cannot be embedded in an existing
+  app; SceneKit is soft-deprecated.
+- **Expressiveness:** no open model gives ARKit's 52 with emotion and head
+  pose on an A12; NVIDIA Audio2Face-3D does with an NVIDIA GPU server.
+  Emotion goes on as layers over the lips: listening / thinking / speaking
+  states, blinks at pauses, brows and nods on pitch accents, emotion from
+  the transcript. ARTalk (pose, blinks, expression from audio; FLAME) is
+  worth one benchmark on the phone before any server.
+- **2D:** no portrait-from-audio model runs in real time on an A12;
+  streaming services add 150–500 ms to each answer. A drawn character in
+  Rive or Live2D runs at 60 fps on the XR and can take the same weights
+  (the way Duolingo's Lily talks), but its quality is the artist's: a
+  community sample looks plain, a commissioned rig costs real money, and it
+  is a cartoon, not a person.
+
+**The owner's choice (2026-12-06):** first, in RealityKit, lighting with a
+shadow and a background; then a head with textures.
 
 Sources: [NeuroSync model](https://huggingface.co/convaitech/NEUROSYNC),
 [NeuroSync Local API](https://github.com/marnec/NeuroSync_Local_API),
