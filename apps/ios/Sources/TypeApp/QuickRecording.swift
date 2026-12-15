@@ -48,6 +48,15 @@ import UIKit
             NotificationCenter.default.post(name: StopRecordingIntent.stopRequested, object: nil)
             return
         }
+        if hasOrphanedCard {
+            // The process that recorded under this card ended (a crash, or iOS
+            // stopped Type) and the card kept counting. Whoever presses now
+            // means Stop: starting a take here would put every later press
+            // out of step, Record for Stop. `stop` clears the card and files
+            // what the journal kept.
+            QuickRecordingLog.add("Stop pressed for a take that ended with Type")
+            return stop()
+        }
         try await start()
     }
 
@@ -91,6 +100,13 @@ import UIKit
         }
         QuickRecordingLog.add("Recording")
         fileLeftovers()
+    }
+
+    /// A recording card (not a call's) up while this process records nothing.
+    private static var hasOrphanedCard: Bool {
+        take == nil && !Library.microphone.recording && Activity<RecordingActivityAttributes>.activities.contains {
+            $0.attributes.call != true && ($0.activityState == .active || $0.activityState == .stale)
+        }
     }
 
     /// The recording card, with the reason when iOS refuses it.
@@ -149,7 +165,10 @@ import UIKit
         // Journals of takes that never closed (crash, force quit, dead battery).
         for journal in listed(".m4a.caf") {
             let destination = journal.deletingPathExtension()
-            if destination.path != active { await RecordingJournal.recover(at: destination) }
+            guard destination.path != active else { continue }
+            QuickRecordingLog.add(await RecordingJournal.recover(at: destination)
+                ? "Recovered a take that ended with Type"
+                : "A take that ended with Type held no audio")
         }
         let takes = listed(".m4a")
         guard !takes.isEmpty, let library = try? Library.open() else { return }
