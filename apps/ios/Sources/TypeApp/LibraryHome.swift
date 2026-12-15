@@ -123,8 +123,11 @@ struct LibraryHome: View {
             if model.draft == nil { startPage() }
             // A take cut off by a crash, force quit or dead battery is
             // encoded now and imported with the next Stop, page change or sync.
-            // Unless a take started from the Lock Screen is still recording.
-            if !microphone.recording, !AICall.isActive { RecordingLiveActivity.end() }
+            // Unless a take started from the Lock Screen is still recording,
+            // or is starting: a background launch for the intent can mount
+            // this view while the microphone opens under the new card, and
+            // iOS needs that card up while an audio recording intent records.
+            if !microphone.recording, !AICall.isActive, !QuickRecording.isActive { RecordingLiveActivity.end() }
             QuickRecording.fileLeftovers()
             await RecordingJournal.recover(at: recordingURL)
             hasAudio = FileManager.default.fileExists(atPath: recordingURL.path)
