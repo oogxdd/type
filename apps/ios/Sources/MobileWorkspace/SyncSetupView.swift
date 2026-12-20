@@ -59,6 +59,8 @@ struct SyncSetupView: View {
                             Text("Scan a desktop QR code for P2P. Paste a relay device code for Relay.")
                         } else if !info.relayConfigured {
                             Text("Paste a relay device code to sync while your Mac is offline.")
+                        } else if info.relayTrusted {
+                            Text("Choose the same mode on your Mac. Both connections stay saved. This is a trusted relay: the server keeps the library's key, can read your notes and recordings, and can transcribe them.")
                         } else {
                             Text("Choose the same mode on your Mac. Both connections stay saved.")
                         }

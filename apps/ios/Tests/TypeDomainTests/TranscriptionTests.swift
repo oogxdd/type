@@ -7,7 +7,7 @@ import Testing
     #expect(!TranscriptionSetup(settingsMode: "assemblyai", hasKey: false).transcribesHere)
     #expect(TranscriptionSetup(settingsMode: "assemblyai", hasKey: false).needsKey)
     // Not chosen (core's legacy fallback would say AssemblyAI), native, desktop, off.
-    for mode in [nil, "native", "desktop", "off", "unknown"] {
+    for mode in [nil, "native", "desktop", "off", "server", "unknown"] {
         let setup = TranscriptionSetup(settingsMode: mode, hasKey: true)
         #expect(!setup.transcribesHere)
         #expect(!setup.needsKey)
@@ -29,6 +29,11 @@ import Testing
         == "Needs an AssemblyAI key")
     #expect(TranscriptionSetup(mode: .desktop, hasKey: true).statusLine(status: "pending", error: nil)
         == "Waiting for the desktop")
+    // The relay transcribes; a key on this phone changes nothing.
+    #expect(TranscriptionSetup(settingsMode: "server", hasKey: true).statusLine(status: "pending", error: nil)
+        == "Waiting for the server")
+    #expect(TranscriptionSetup(mode: .server, hasKey: false).statusLine(status: "failed", error: "Relay: refused")
+        == "Transcription failed")
     #expect(TranscriptionSetup(mode: .off, hasKey: false).statusLine(status: "pending", error: nil) == "Not transcribed")
     #expect(TranscriptionSetup(mode: .native, hasKey: false).statusLine(status: "pending", error: nil)
         == "Not transcribed yet")

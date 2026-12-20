@@ -346,7 +346,8 @@ export type VisibleNavigationItem =
 // folder's own .type/settings.json, so it syncs across devices. Absent means
 // "not chosen yet": the effective mode falls back to the legacy
 // mobile_auto_transcription_enabled flag (true → assemblyai, false → desktop).
-export type TranscriptionMode = "off" | "desktop" | "assemblyai" | "native";
+/** `server`: a trusted relay transcribes after sync (core `TranscriptionMode::Server`). */
+export type TranscriptionMode = "off" | "desktop" | "assemblyai" | "native" | "server";
 
 export type ProfileSettings = {
   git_remote_url: string;

@@ -251,14 +251,20 @@ impl TypeApp {
                     let status = service.execute(action)?;
                     if activate {
                         let server = LocalSyncUseCases::new(LocalSyncAdapter::new(b.env)).stop()?;
-                        let mut result =
-                            ResultData::message("Relay enabled. Sync will start automatically.");
+                        let mut result = ResultData::message(if status.trusted {
+                            "Trusted relay enabled. The server can read this library. Sync will start automatically."
+                        } else {
+                            "Relay enabled. Sync will start automatically."
+                        });
                         result.server = Some(server);
                         return Ok(result);
                     }
                     if let Some(code) = status.pairing_secret {
-                        let mut result =
-                            ResultData::processing("Secret relay code copied. Keep it private.");
+                        let mut result = ResultData::processing(if status.trusted {
+                            "Trusted relay device code copied. Keep it private."
+                        } else {
+                            "Secret relay code copied. Keep it private."
+                        });
                         result.clipboard = Some(code);
                         return Ok(result);
                     }

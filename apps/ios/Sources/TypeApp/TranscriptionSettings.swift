@@ -23,6 +23,7 @@ struct TranscriptionSettingsSection: View {
         switch transcription.setup.mode {
         case .desktop: "Desktop"
         case .assemblyai: "This phone"
+        case .server: "Trusted server"
         case .off: "Off"
         case .native, nil: "Not chosen"
         }
@@ -48,6 +49,8 @@ struct TranscriptionSettingsView: View {
                detail: "Recordings wait on this phone; the desktop transcribes them after sync."),
         Choice(mode: .assemblyai, title: "On this phone (AssemblyAI)",
                detail: "Sent to AssemblyAI as soon as you stop recording, even if you close the app. Needs a key."),
+        Choice(mode: .server, title: "On the trusted relay server",
+               detail: "Recordings wait on this phone until sync; the relay transcribes them with its own AssemblyAI key, even if the Mac is off. Only for a relay connected with a trusted code: that server can read this library."),
         Choice(mode: .off, title: "Off", detail: "Never transcribe automatically."),
     ]
 

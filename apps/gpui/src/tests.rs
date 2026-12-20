@@ -446,7 +446,7 @@ fn automatic_transcription_obeys_routing_and_completes_synthetic_work() {
     let settings = f.0.root.join(".type/settings.json");
     std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
     let recording = synthetic_recording(&f);
-    for mode in ["off", "native", "assemblyai"] {
+    for mode in ["off", "native", "assemblyai", "server"] {
         std::fs::write(&settings, format!(r#"{{"transcription_mode":"{mode}"}}"#)).unwrap();
         assert!(!super::jobs::desktop_transcription_enabled(&f.0));
         super::jobs::processing_snapshot(&f.0, true);
@@ -4580,4 +4580,43 @@ fn folder_tab_click_keeps_sidebar_and_ctrl_d_jumps_to_folders(cx: &mut TestAppCo
         assert_eq!(tab.vim.mode, vim::Mode::Insert);
         assert_eq!(editor.read(cx).cursor(), offset);
     });
+}
+
+#[gpui_kit::test]
+fn server_transcription_mode_is_a_synced_choice_the_mac_never_runs(cx: &mut TestAppContext) {
+    let f = Fixture::new();
+    let settings = f.0.root.join(".type/settings.json");
+    std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
+    std::fs::write(&settings, r#"{"transcription_mode":"server"}"#).unwrap();
+    assert!(!super::jobs::desktop_transcription_enabled(&f.0));
+    let (window, app) = launch(&f, cx);
+    press(cx, window, "cmd-,");
+    press(cx, window, "ctrl-w");
+    let click = |cx: &mut TestAppContext, id: &'static str| {
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window.click(id, cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+    };
+    click(cx, "settings-Transcription");
+    cx.update_window(window, |_, _, cx| {
+        assert_eq!(app.read(cx).setting_value("transcription_mode"), "server");
+    })
+    .unwrap();
+    click(cx, "server-transcription");
+    cx.update_window(window, |_, _, cx| {
+        assert_eq!(app.read(cx).setting_value("transcription_mode"), "off");
+    })
+    .unwrap();
+    // Without a trusted relay on this Mac the option is offered only while chosen.
+    click(cx, "desktop-auto-transcription");
+    cx.update_window(window, |_, _, cx| {
+        let app = app.read(cx);
+        assert_eq!(app.setting_value("transcription_mode"), "desktop");
+        assert!(app.error.is_none(), "{:?}", app.error);
+    })
+    .unwrap();
+    assert!(super::jobs::desktop_transcription_enabled(&f.0));
 }

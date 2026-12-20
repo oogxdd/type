@@ -11,6 +11,7 @@ members = [
     "apps/gpui",
     "crates/type-core",
     "crates/type-ffi",
+    "crates/type-relay-worker",
     "crates/type-sync-peer",
 ]
 exclude = ["vendor"]

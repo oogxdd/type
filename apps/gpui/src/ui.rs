@@ -702,7 +702,7 @@ impl TypeApp {
                                     .accessibility_label(if self.phone_sync_running() {
                                         "Stop phone sync server"
                                     } else if relay_active {
-                                        "Sync encrypted relay now"
+                                        "Sync relay now"
                                     } else {
                                         "Start phone sync server"
                                     })

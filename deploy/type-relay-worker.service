@@ -1,0 +1,29 @@
+[Unit]
+Description=Type trusted relay transcription worker
+Wants=network-online.target type-sync-peer.service
+After=network-online.target type-sync-peer.service
+
+[Service]
+Type=simple
+# Same user as the peer: it reads the trusted vault from peer.json.
+User=type-sync
+Group=type-sync
+StateDirectory=type-relay-worker
+StateDirectoryMode=0700
+# Root-owned 0600 file outside any notes folder. systemd hands it over.
+LoadCredential=assemblyai:/etc/type-relay-worker/assemblyai.key
+ExecStart=/usr/local/bin/type-relay-worker /var/lib/type-sync-peer /var/lib/type-relay-worker
+Restart=on-failure
+RestartSec=10
+# A round can wait minutes for AssemblyAI; it stops after the round.
+TimeoutStopSec=10min
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadOnlyPaths=/var/lib/type-sync-peer
+LimitNOFILE=4096
+
+[Install]
+WantedBy=multi-user.target

@@ -535,11 +535,11 @@ impl TypeApp {
             ("Remove profile from Type", Choice::RemoveProfile),
             ("Connect Git remote…", Choice::Remote),
             (
-                "Connect encrypted relay from clipboard",
+                "Connect relay from clipboard (encrypted or trusted)",
                 Choice::RelayConnect,
             ),
             ("Copy secret relay device code", Choice::RelayPair),
-            ("Sync encrypted relay now", Choice::RelaySync),
+            ("Sync relay now", Choice::RelaySync),
             ("Pull from Git", Choice::Pull),
             ("Commit and push to Git", Choice::Push),
             ("Create local Git checkpoint", Choice::Commit),
@@ -1169,7 +1169,12 @@ impl TypeApp {
                                 type_core::ports::profiles::TranscriptionMode::AssemblyAi
                             }
                             "native" => type_core::ports::profiles::TranscriptionMode::Native,
-                            _ => return Err("Choose off, desktop, assemblyai or native.".into()),
+                            "server" => type_core::ports::profiles::TranscriptionMode::Server,
+                            _ => {
+                                return Err(
+                                    "Choose off, desktop, assemblyai, native or server.".into()
+                                )
+                            }
                         });
                     }
                 }

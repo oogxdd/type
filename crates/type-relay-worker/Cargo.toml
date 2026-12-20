@@ -1,0 +1,12 @@
+[package]
+name = "type-relay-worker"
+version = "0.1.0"
+description = "Server transcription for a trusted Type relay: keeps a checkout of the library, sends recordings of folders in server mode to AssemblyAI and publishes the transcripts."
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+type-core = { path = "../type-core" }
+type-sync-peer = { path = "../type-sync-peer" }
+iroh = { version = "1.0.3", default-features = false, features = ["tls-ring"] }
+tokio = { version = "1.52.3", features = ["rt-multi-thread", "time", "macros", "signal"] }

@@ -34,6 +34,7 @@ sees the same choice). Core and React Native have no per-subfolder override.
 | --- | --- | --- |
 | On the desktop after sync | `desktop` | recordings stay `pending` |
 | On this phone (AssemblyAI) | `assemblyai` | sent at Stop (needs a key) |
+| On the trusted relay server | `server` | recordings stay `pending`; the relay transcribes ([setup](ENCRYPTED_SYNC_PEER.md#trusted-relay-with-server-transcription)) |
 | Off | `off` | nothing |
 | (hidden) | `native` | like `desktop`: stays `pending` |
 | not chosen | absent | like `desktop`: stays `pending` |

@@ -12536,6 +12536,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "type-relay-worker"
+version = "0.1.0"
+dependencies = [
+ "iroh",
+ "tokio",
+ "type-core",
+ "type-sync-peer",
+]
+
+[[package]]
 name = "type-sync-peer"
 version = "0.1.0"
 dependencies = [

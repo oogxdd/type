@@ -94,6 +94,14 @@ pub fn enabled(app: &AppEnv, root: &Path) -> bool {
     })
 }
 
+/// The relay of this folder is trusted (it holds the vault key). A marker
+/// beside the config keeps this a metadata lookup for settings screens.
+pub fn trusted(app: &AppEnv, root: &Path) -> bool {
+    config_path(app, root).is_ok_and(|path| {
+        path.is_file() && matches!(path.with_extension("trusted").try_exists(), Ok(true))
+    })
+}
+
 fn clear_p2p(path: &Path) -> Result<()> {
     match fs::remove_file(path) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -178,6 +186,7 @@ impl MailboxGateway for MailboxAdapter {
                 if config.is_some() {
                     fs::remove_file(&config_path).map_err(err)?;
                 }
+                clear_p2p(&config_path.with_extension("trusted"))?;
                 Ok(status(None))
             }
             MailboxAction::Pairing => {
@@ -232,6 +241,12 @@ impl MailboxGateway for MailboxAdapter {
                     verified_audio: BTreeMap::new(),
                 };
                 clear_p2p(&marker)?;
+                let trusted_marker = config_path.with_extension("trusted");
+                if config.pairing.trusted {
+                    atomic_write(&trusted_marker, b"trusted")?;
+                } else {
+                    clear_p2p(&trusted_marker)?;
+                }
                 save_config(&config_path, &config)?;
                 Ok(status(Some(&config)))
             }

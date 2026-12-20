@@ -66,6 +66,7 @@ const MODE_SAVED_DETAIL: Record<TranscriptionMode, string> = {
   assemblyai: "Saved — transcribing via AssemblyAI",
   native: "Saved — transcribing on this device",
   desktop: "Saved — your desktop will transcribe it",
+  server: "Saved — the trusted relay will transcribe it",
   off: "Saved",
 };
 

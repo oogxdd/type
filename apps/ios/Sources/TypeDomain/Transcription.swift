@@ -14,6 +14,9 @@ public enum TranscriptionMode: String, Sendable, CaseIterable {
     /// here yet: on this phone it behaves like `desktop` (recordings stay
     /// pending), and Settings does not offer it.
     case native
+    /// A trusted relay transcribes after sync, with the server's AssemblyAI
+    /// key, even while the desktop is off. Recordings wait on this phone.
+    case server
 }
 
 /// This phone's transcription policy: the folder's mode and the device key.
@@ -55,6 +58,7 @@ public struct TranscriptionSetup: Equatable, Sendable {
             switch mode {
             case .assemblyai: return hasKey ? "Waiting to transcribe" : "Needs an AssemblyAI key"
             case .desktop: return "Waiting for the desktop"
+            case .server: return "Waiting for the server"
             case .off: return "Not transcribed"
             case .native, nil: return "Not transcribed yet"
             }

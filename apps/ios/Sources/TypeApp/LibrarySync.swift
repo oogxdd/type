@@ -22,7 +22,10 @@ import TypeDomain
     private(set) var relay = false
     private(set) var relayStatusKnown = false
     private var relayConfigured = false
+    /// The relay keeps this library's key: it can read it and transcribes.
+    private var relayTrusted = false
     var connected: Bool { relay || pairing != nil }
+    private var relayName: String { relayTrusted ? "Trusted relay" : "Encrypted relay" }
 
     struct RelayStatus: Decodable {
         let configured: Bool
@@ -30,6 +33,7 @@ import TypeDomain
         let revision: UInt64
         let applied_changes: Bool
         let delivered_recordings: [String]?
+        let trusted: Bool?
     }
 
     private func mailbox(_ action: String, code: String? = nil) async throws -> RelayStatus {
@@ -89,6 +93,7 @@ import TypeDomain
             let status = try await mailbox("status")
             relayConfigured = status.configured
             relay = status.enabled
+            relayTrusted = status.trusted ?? false
         } catch {
             // Never silently send to the old desktop on a relay config error.
             relayStatusKnown = false
@@ -99,7 +104,7 @@ import TypeDomain
             return
         }
         pairing = try? await Self.readPairing()
-        desktop = relay ? "Encrypted relay" : UserDefaults.standard.string(forKey: Self.desktopKey)
+        desktop = relay ? relayName : UserDefaults.standard.string(forKey: Self.desktopKey)
         if relay { return }
         if let legacy = connection.legacyPairing() {
             if desktop == nil, let name = legacy.name { setDesktop(name) }
@@ -117,7 +122,7 @@ import TypeDomain
         }
         let pairingSteps = isPairing
             ? steps ?? SyncInfo.Steps(titles: [SyncStage.connecting.label], current: 0, fraction: nil) : nil
-        return SyncInfo(paired: connected, relay: relay, relayConfigured: relayConfigured,
+        return SyncInfo(paired: connected, relay: relay, relayConfigured: relayConfigured, relayTrusted: relayTrusted,
                         desktopConfigured: pairing != nil, desktop: desktop, route: route,
                         state: relay && auto.state == .waiting ? "Waiting for relay" : auto.state?.label,
                         steps: isPairing ? nil : steps, pairing: pairingSteps,
@@ -154,7 +159,7 @@ import TypeDomain
     private func activate(_ useRelay: Bool) async throws {
         let status = try await mailbox(useRelay ? "use_relay" : "use_p2p")
         relay = status.enabled
-        desktop = relay ? "Encrypted relay" : UserDefaults.standard.string(forKey: Self.desktopKey)
+        desktop = relay ? relayName : UserDefaults.standard.string(forKey: Self.desktopKey)
         didChangeRoute()
     }
 
@@ -174,10 +179,14 @@ import TypeDomain
         pairFailure = nil
         defer { isPairing = false }
         let code = link.trimmingCharacters(in: .whitespacesAndNewlines)
-        if code.hasPrefix("type-peer-v1:") {
-            relay = try await mailbox("configure", code: code).enabled
+        // A trusted relay's code carries the server's own key; core checks
+        // that the server really runs in that mode.
+        if code.hasPrefix("type-peer-v1:") || code.hasPrefix("type-peer-trusted-v1:") {
+            let status = try await mailbox("configure", code: code)
+            relay = status.enabled
             relayConfigured = true
-            desktop = "Encrypted relay"
+            relayTrusted = status.trusted ?? false
+            desktop = relayName
             didChangeRoute()
             return
         }
@@ -251,7 +260,7 @@ import TypeDomain
                 auto.cycleBegins()
                 do {
                     let status = try await deliverRecordings(background: background)
-                    route = "Encrypted relay · revision \(status.revision)"
+                    route = "\(relayName) · revision \(status.revision)"
                     if !status.applied_changes { return SyncChanges() }
                 } catch {
                     // A local merge may already have landed before an upload failed.

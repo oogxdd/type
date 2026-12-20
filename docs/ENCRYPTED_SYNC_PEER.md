@@ -133,7 +133,8 @@ V1 retains encrypted history and orphaned uploads; it has no server garbage
 collector. Quota exhaustion fails without publishing a partial manifest. Audio
 is append-only and missing local audio is downloaded again. A peer receipt does
 not count as the existing desktop audio-durability receipt, so it never authorizes
-phone audio eviction. OCR/transcription still runs on a device with the key.
+phone audio eviction. With an end-to-end peer, OCR/transcription runs on a device;
+a trusted relay can transcribe on the server (see below).
 
 Future snapshot compaction and garbage collection are outlined in the
 [retention implementation plan](ENCRYPTED_SYNC_PEER_RETENTION_PLAN.md).
@@ -148,12 +149,103 @@ objects may still be required. Server backups contain ciphertext and server
 credentials, but no client vault key. Losing all device keys and the recovery
 code makes the peer copy unreadable.
 
+## Trusted relay with server transcription
+
+A second, opt-in mode for your own VPS. The server keeps the vault key, so it
+**can read and change the whole library** (notes, Git history, recordings).
+In exchange it transcribes recordings with AssemblyAI while the Mac is off,
+and both clients receive the transcript in the original note at their next
+sync. End-to-end encryption stays the default; nothing converts an existing
+encrypted peer or copies a device's key to the server.
+
+### Server setup
+
+Use a separate data directory: an end-to-end peer refuses `init --trusted`.
+Create the `type-sync` user as in [Linux VPS setup](#linux-vps-setup) first.
+The worker builds the notes core (libgit2 is vendored), so it needs the same
+toolchain plus a C compiler.
+
+```sh
+cargo build --release --locked -p type-sync-peer -p type-relay-worker
+sudo install -m 0755 target/release/type-sync-peer target/release/type-relay-worker /usr/local/bin/
+sudo install -d -m 0700 -o type-sync -g type-sync /var/lib/type-sync-peer
+sudo -u type-sync /usr/local/bin/type-sync-peer init --trusted /var/lib/type-sync-peer
+sudo install -d -m 0700 /etc/type-relay-worker
+sudo install -m 0600 /dev/null /etc/type-relay-worker/assemblyai.key
+sudoedit /etc/type-relay-worker/assemblyai.key      # paste the AssemblyAI key
+sudo install -m 0644 deploy/type-sync-peer.service deploy/type-relay-worker.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now type-sync-peer type-relay-worker
+sudo journalctl -u type-relay-worker -n 20 --no-pager
+```
+
+`init --trusted` prints a `type-peer-trusted-v1:` code. It contains the
+endpoint, access token and the server-generated vault key, and it pairs
+**every** device (there is no separate device code). Keep it private.
+Repeating `init` prints the same code. The key file is root-owned and handed
+to the worker by systemd `LoadCredential`; `ASSEMBLYAI_API_KEY` also works.
+Neither is ever written into a notes folder or synced settings.
+
+### Devices
+
+1. GPUI **Settings → Sync → Connect from clipboard**, or Swift Type **Sync
+   settings → Paste desktop link or relay code**, with the trusted code.
+   The relay card reads **Trusted relay · not end-to-end encrypted**; the
+   iPhone shows **Trusted relay**. Clients ask the server for its mode and
+   refuse a trusted code on an end-to-end peer and the reverse. Older app
+   builds reject the trusted prefix instead of treating it as encrypted.
+2. Choose **Transcribe on the trusted relay server** (GPUI Settings →
+   Transcription) or **On the trusted relay server** (iPhone Settings →
+   Transcription). This saves `transcription_mode: server` in the folder's
+   synced `.type/settings.json`. This explicit choice is the consent to send
+   audio to AssemblyAI; any other mode keeps the server from sending audio.
+3. Record. The phone leaves the take `pending` ("Waiting for the server") and
+   syncs. The Mac does not auto-transcribe in this mode either.
+
+### What the worker does
+
+`type-relay-worker` runs as the peer's user, reads `peer.json`, and keeps a
+checkout in `/var/lib/type-relay-worker/notes` as an ordinary trusted
+device. Every 15 seconds (`TYPE_RELAY_WORKER_INTERVAL_SECS`) it checks the
+peer's revision. On a change it syncs notes **without** the audio archive,
+downloads only the audio of recordings waiting for the server, transcribes
+them, and publishes the updated notes. Its log has counts, never names or text.
+
+- The journal `/var/lib/type-relay-worker/transcriptions.json` is keyed by
+  note UUID and audio SHA-256. A submitted AssemblyAI id survives a restart
+  (polled, never uploaded twice). A received transcript is kept and re-applied
+  without a second request if a merge brings back a `pending` copy.
+  Network trouble and rate limits back off from 30 seconds up to an hour.
+- Notes stay `pending` until the result arrives, so polling publishes no
+  revisions. A provider refusal marks the note `failed` with a `Relay:` error.
+  Returning it to `pending` from a device retries.
+- The transcript goes into the note it belongs to. Text someone typed stays
+  first and the transcript follows. Unknown frontmatter is preserved. A
+  deleted note is never recreated. Replacing the audio starts a new job.
+  Completed recordings and fresh phone jobs (mode switches) are left alone.
+- If a device edits the note while the relay writes it, Git keeps the
+  device's copy and saves the relay's as a `.conflict` sibling. The relay's
+  next pass re-applies the kept transcript after the typed text.
+- The AssemblyAI JSON is saved beside the audio, like the desktop does.
+- A note body encrypted at rest on a device (local security) cannot be
+  extended. The relay marks it `failed` and explains why.
+
+### Trust boundary
+
+The VPS can decrypt everything in this vault, and so can anyone with root on
+it or a copy of its disk or backups. AssemblyAI receives the audio of
+recordings in `server` folders. Iroh still authenticates and encrypts the
+transport. The access token still authorizes clients. Objects on disk stay in
+the same envelope format, but the key sits beside them in `peer.json`. Use
+the default end-to-end mode for libraries the server must not read.
+
 ## Checks and client builds
 
 Run from the repository root on macOS with the iOS build prerequisites installed.
 
 ```sh
 cargo test --locked -p type-sync-peer
+cargo build --locked -p type-relay-worker
 cargo test --locked -p type-core --lib
 cargo test --locked -p type-gpui -- --test-threads=1
 (cd apps/ios && swift test && scripts/test-core.sh)

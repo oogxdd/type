@@ -1,5 +1,36 @@
 # GPUI migration — handoff / live status
 
+## Trusted relay with server transcription (2026-12-20, branch `feat/relay-trusted-transcription`)
+
+- Worktree `.worktrees/relay-trusted`. `bc44942` snapshots the uncommitted E2EE
+  relay from `feat/ios-ai-call`. It also removes a duplicated `Clone` derive
+  that stopped `type-sync-peer` from compiling. The trusted mode follows it.
+- `type-sync-peer init --trusted` generates the vault key on the server and
+  prints a `type-peer-trusted-v1:` code for all devices. The peer reports its
+  mode and accepts only its own vault. Clients refuse mismatched modes. An
+  encrypted peer is never converted.
+- New crate `type-relay-worker` and `deploy/type-relay-worker.service`. The
+  worker uses core's `MailboxAdapter::for_root` and new `FetchAudio` action,
+  plus `recordings::server::ServerTranscriber`. A durable journal keyed by
+  note UUID and audio hash survives restarts and re-applies kept transcripts.
+- Folder mode `server` (`TranscriptionMode::Server`, TS union, Swift enum).
+  GPUI Settings → Transcription offers it when this Mac uses a trusted relay.
+  It also appears while chosen. The relay card and messages say
+  "Trusted relay · not end-to-end encrypted". iPhone Transcription offers
+  "On the trusted relay server", shows "Waiting for the server" and accepts
+  trusted codes. [Setup and trust boundary](ENCRYPTED_SYNC_PEER.md#trusted-relay-with-server-transcription).
+- Passed 8 peer tests, 142 core tests (incl. a loopback round trip: phone →
+  trusted relay → worker → desktop that was off → phone, conflict and
+  self-heal, mode mismatch both ways), 125 GPUI tests serially, 61 Swift
+  tests, and the TypeScript typecheck for shared/mobile-core/mobile. Also
+  10 mobile-core and 77 shared tests. A real-process smoke test ran
+  `init --trusted` + `serve` + `type-relay-worker` + a synthetic device over
+  real Iroh. The worker fetched only the pending audio, attempted AssemblyAI
+  (blocked by a dead local proxy) and backed off. It stopped cleanly on SIGTERM.
+- Not verified: a real AssemblyAI call from the worker, a Linux VPS build and
+  systemd units, the Swift app/MobileWorkspace build (no disk space for the
+  iOS XCFramework; touched files only parse-checked), a physical iPhone.
+
 ## Encrypted relay for GPUI and Swift Type (2026-12-20, uncommitted)
 
 - Adapted the Iroh store and encrypted Git/audio exchange from

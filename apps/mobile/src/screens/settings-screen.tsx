@@ -101,6 +101,8 @@ const MODE_VALUE: Record<TranscriptionMode, string> = {
   assemblyai: "AssemblyAI",
   desktop: "Desktop",
   native: "On-device",
+  // Chosen in Swift Type or GPUI; this app has no relay and does not offer it.
+  server: "Trusted server",
   off: "Off",
 };
 

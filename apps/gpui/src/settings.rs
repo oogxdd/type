@@ -815,6 +815,8 @@ impl TypeApp {
             );
 
         let mode = self.setting_value("transcription_mode");
+        let relay_trusted =
+            type_core::adapters::mailbox_sync::trusted(&self.backend.env, &self.backend.root);
         let mut setup = self.settings_card("Processing preferences", "", cx)
             .child(Checkbox::new("desktop-auto-transcription")
                 .label("Automatically queue recordings on this Mac")
@@ -827,9 +829,25 @@ impl TypeApp {
                         this.refresh_processing(window, cx);
                     }
                 })))
-            .when(matches!(mode.as_str(), "assemblyai" | "native"), |setup| {
+            .when(matches!(mode.as_str(), "assemblyai" | "native" | "server"), |setup| {
                 setup.child(div().text_xs().text_color(cx.theme().muted_foreground)
                     .whitespace_normal().child("Enabling this switches the profile’s automatic processing to this Mac."))
+            })
+            .when(relay_trusted || mode == "server", |setup| {
+                setup
+                    .child(Checkbox::new("server-transcription")
+                        .label("Transcribe on the trusted relay server")
+                        .checked(mode == "server")
+                        .disabled(self.busy)
+                        .on_click(cx.listener(|this, checked: &bool, window, cx| {
+                            this.choose_setting("transcription_mode", if *checked { "server" } else { "off" }, window, cx);
+                        })))
+                    .child(div().text_xs().text_color(cx.theme().muted_foreground)
+                        .whitespace_normal().child(if relay_trusted {
+                            "Your phone and this Mac leave new recordings for the relay. It sends them to AssemblyAI with the server’s key and writes each transcript into its note, even while this Mac is off."
+                        } else {
+                            "This folder uses the trusted relay for transcription. Connect this Mac to the trusted relay to receive transcripts through it."
+                        }))
             })
             .child(v_flex().gap_1()
                 .child(div().text_sm().child("Provider on this Mac"))
@@ -1363,12 +1381,22 @@ impl TypeApp {
                     &self.backend.env,
                     &self.backend.root,
                 );
-                let relay = self.settings_card("Encrypted relay", if relay_active {
+                let trusted = type_core::adapters::mailbox_sync::trusted(
+                    &self.backend.env,
+                    &self.backend.root,
+                );
+                let relay = self.settings_card(if trusted {
+                    "Trusted relay · not end-to-end encrypted"
+                } else {
+                    "Encrypted relay"
+                }, if trusted && relay_active {
+                    "Sync runs every 30 seconds. The server keeps this library's key: it can read your notes and recordings and transcribes them in server mode. Anyone with the device code can read and change this library."
+                } else if relay_active {
                     "Sync runs every 30 seconds. Keep a private copy of the device code. Anyone with it can read and change this library."
                 } else if connected {
                     "Relay is paused. Your device code and sync history are saved."
                 } else {
-                    "Copy a server setup code or a secret device code, then connect to sync this folder and its recordings."
+                    "Copy a server setup code or a secret device code, then connect to sync this folder and its recordings. A trusted relay code (type-peer-trusted-v1) lets the server read the library and transcribe it."
                 }, cx);
                 let relay = if connected {
                     relay.child(
@@ -1385,7 +1413,11 @@ impl TypeApp {
                             })
                             .child(self.command_button(
                                 "relay-pair",
-                                "Copy secret device code",
+                                if trusted {
+                                    "Copy trusted device code"
+                                } else {
+                                    "Copy secret device code"
+                                },
                                 Choice::RelayPair,
                                 cx,
                             )),
