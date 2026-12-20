@@ -189,6 +189,26 @@ private struct Offline: Error {}
     #expect(sync.pending?.due == t0)
 }
 
+@MainActor @Test func shortcutRequestsRelayImmediatelyAndRetriesAfterSuspension() async {
+    let clock = Clock()
+    let sync = makeSync(clock)
+    sync.suspend()
+    sync.scheduleQuickRecording(relay: false)
+    #expect(sync.pending?.due == t0 + 1.5)
+    sync.scheduleQuickRecording(relay: true)
+    #expect(sync.pending?.due == t0)
+    sync.perform = { throw Offline() }
+    await sync.syncBeforeSuspend()
+    #expect(sync.isOwed)
+    #expect(BackgroundRefresh.request(paired: true, owed: sync.isOwed) == .submit)
+    sync.perform = {}
+    await sync.syncWhenWoken()
+    #expect(!sync.isOwed)
+    #expect(BackgroundRefresh.request(paired: true, owed: sync.isOwed) == .cancel)
+    sync.resume()
+    #expect(sync.pending?.due == t0)
+}
+
 // MARK: Applying changes
 
 private func folder(_ path: String, _ notes: [String] = [], _ children: [Folder] = []) -> Folder {

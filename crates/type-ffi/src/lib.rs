@@ -18,6 +18,8 @@
 uniffi::setup_scaffolding!();
 
 mod git_sync;
+mod mailbox_sync;
+pub use mailbox_sync::*;
 mod handwriting;
 mod iroh_sync;
 mod notes;

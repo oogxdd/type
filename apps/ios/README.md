@@ -109,6 +109,14 @@ failed with Retry). See [docs/IOS_TRANSCRIPTION.md](../../docs/IOS_TRANSCRIPTION
 
 ## Pair and sync
 
+Swift Type can also sync through an [encrypted relay](../../docs/ENCRYPTED_SYNC_PEER.md)
+while the Mac is offline. Paste a secret device code from GPUI in Sync settings.
+Pairing a desktop selects P2P. Connecting a relay selects Relay. With both
+saved, use **Sync settings → Sync mode** and choose the same mode in GPUI
+**Settings → Sync**. Each device remembers its selection across launches.
+In Relay mode the Record audio note shortcut requests an upload on Stop. Opening the app
+retries missed uploads. The instructions below cover direct desktop pairing.
+
 1. On the desktop, open **Settings → Sync** and start hosting the intended notes folder.
 2. On the iPhone, open **Menu → Sync** and point at the desktop QR.
    You can also scan with the iPhone Camera. For TypeCapture, expand

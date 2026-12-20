@@ -71,7 +71,7 @@ struct LibraryHome: View {
                        viewing: browsed || (!hasAudio && source != nil), date: noteDate,
                        notes: streamNotes, openNote: openListed,
                        folders: folderLibrary, libraryRevision: model.revision,
-                       syncInfo: { sync.info }) {
+                       syncInfo: { sync.info }, selectRelay: sync.selectRelay) {
             if let error = model.error {
                 Text(error).font(.footnote).foregroundStyle(.red)
                 if let draft = model.draft {
@@ -144,6 +144,15 @@ struct LibraryHome: View {
             Task { await transcription.resumeTranscriptions() }
             await sync.load()
             sync.auto.schedule(.now)
+        }
+        .task(id: phase) {
+            guard phase == .active else { return }
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .seconds(30)) } catch { return }
+                guard sync.relay, !sync.auto.isOwed, !sync.isPairing, !microphone.recording,
+                      !busy, !model.isBusy else { continue }
+                sync.auto.schedule(.now)
+            }
         }
         // The list catches up with this phone's own saves when it shows.
         .onChange(of: menu) { _, open in if open && loaded { Task { await model.updateTouched() } } }

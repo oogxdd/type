@@ -17,6 +17,9 @@ public struct SyncInfo: Equatable, Sendable {
     }
 
     public var paired: Bool
+    public var relay: Bool
+    public var relayConfigured: Bool
+    public var desktopConfigured: Bool
     public var desktop: String?
     /// How the phone reached the desktop last: "direct" or "via relay".
     public var route: String?
@@ -35,9 +38,13 @@ public struct SyncInfo: Equatable, Sendable {
     /// The recordings line ("Recordings transferred").
     public var recordings: String?
 
-    public init(paired: Bool, desktop: String? = nil, route: String? = nil, state: String? = nil,
+    public init(paired: Bool, relay: Bool = false, relayConfigured: Bool = false,
+                desktopConfigured: Bool = false, desktop: String? = nil, route: String? = nil, state: String? = nil,
                 steps: Steps? = nil, pairing: Steps? = nil, updated: Int = 0, lastSynced: Date? = nil,
                 problem: String? = nil, hint: String? = nil, recordings: String? = nil) {
+        self.relay = relay
+        self.relayConfigured = relayConfigured
+        self.desktopConfigured = desktopConfigured
         self.paired = paired; self.desktop = desktop; self.route = route; self.state = state
         self.steps = steps; self.pairing = pairing; self.updated = updated; self.lastSynced = lastSynced
         self.problem = problem; self.hint = hint; self.recordings = recordings

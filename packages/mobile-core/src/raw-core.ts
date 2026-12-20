@@ -64,6 +64,7 @@ export interface RawCore {
   getGitStatus(): Promise<string>;
   getGitHistory(argsJson: string | undefined): Promise<string>;
   connectGitRepo(argsJson: string): Promise<string>;
+  mailboxSync?(argsJson: string): Promise<string>;
   gitSyncCycle?(argsJson: string): Promise<string>;
   gitPull(argsJson: string): Promise<string>;
   gitCommit(argsJson: string): Promise<string>;

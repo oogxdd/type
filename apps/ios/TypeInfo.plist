@@ -20,6 +20,7 @@
 	<key>BGTaskSchedulerPermittedIdentifiers</key>
 	<array>
 		<string>$(PRODUCT_BUNDLE_IDENTIFIER).sync</string>
+		<string>$(PRODUCT_BUNDLE_IDENTIFIER).recordings</string>
 		<string>$(PRODUCT_BUNDLE_IDENTIFIER).sync-now.*</string>
 	</array>
 	<key>UIBackgroundModes</key>

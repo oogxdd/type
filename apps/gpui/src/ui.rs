@@ -73,6 +73,11 @@ impl TypeApp {
                     .text_color(cx.theme().muted_foreground)
                     .child("Click the dot to stop syncing."),
             );
+        } else if type_core::adapters::mailbox_sync::enabled(&self.backend.env, &self.backend.root)
+        {
+            content = content
+                .child("Encrypted relay is on")
+                .child("Click to sync now.");
         } else {
             content = content.child("Phone sync is off").child(
                 div()
@@ -427,6 +432,8 @@ impl TypeApp {
                 folder_rows += 1;
             }
         }
+        let relay_active =
+            type_core::adapters::mailbox_sync::enabled(&self.backend.env, &self.backend.root);
         let sync_view = cx.weak_entity();
         let filter_icon = div()
             .id("nav-filter-icon")
@@ -452,26 +459,22 @@ impl TypeApp {
             .size_full()
             .track_focus(&self.navigation_focus)
             .child(
-                h_flex()
-                    .h(px(70.))
-                    .px_3()
-                    .flex_none()
-                    .child(
-                        self.sidebar_button("new", "New note", Choice::New, cx)
-                            .flex_1()
-                            .context_menu(move |menu, _, _| {
-                                let view = writing_menu_view.clone();
-                                menu.item(
-                                    PopupMenuItem::new("Start writing timer…")
-                                        .icon(Icons::Timer)
-                                        .on_click(move |_, window, cx| {
-                                            let _ = view.update(cx, |this, cx| {
-                                                this.execute(Choice::Writing, window, cx);
-                                            });
-                                        }),
-                                )
-                            }),
-                    ),
+                h_flex().h(px(70.)).px_3().flex_none().child(
+                    self.sidebar_button("new", "New note", Choice::New, cx)
+                        .flex_1()
+                        .context_menu(move |menu, _, _| {
+                            let view = writing_menu_view.clone();
+                            menu.item(
+                                PopupMenuItem::new("Start writing timer…")
+                                    .icon(Icons::Timer)
+                                    .on_click(move |_, window, cx| {
+                                        let _ = view.update(cx, |this, cx| {
+                                            this.execute(Choice::Writing, window, cx);
+                                        });
+                                    }),
+                            )
+                        }),
+                ),
             )
             .child(
                 h_flex()
@@ -698,20 +701,24 @@ impl TypeApp {
                                     .disabled(self.busy || self.locked)
                                     .accessibility_label(if self.phone_sync_running() {
                                         "Stop phone sync server"
+                                    } else if relay_active {
+                                        "Sync encrypted relay now"
                                     } else {
                                         "Start phone sync server"
                                     })
                                     .child(div().size(px(9.)).rounded_full().bg(
                                         // Saves, recording, jobs and errors do not control this dot.
-                                        if self.phone_sync_running() {
+                                        if self.phone_sync_running() || relay_active {
                                             rgb(0x00b88b).into()
                                         } else {
                                             cx.theme().muted_foreground.opacity(0.45)
                                         },
                                     ))
-                                    .on_click(cx.listener(|this, _, window, cx| {
+                                    .on_click(cx.listener(move |this, _, window, cx| {
                                         let choice = if this.phone_sync_running() {
                                             Choice::StopServer
+                                        } else if relay_active {
+                                            Choice::RelaySync
                                         } else {
                                             Choice::Server
                                         };
@@ -885,9 +892,17 @@ impl Render for TypeApp {
             body = body.child(div().size_full().min_h_0().child(tab));
         } else if self.settings && !self.locked {
             body = body.child(
-                h_flex().size_full().min_h_0().pt(top_inset)
-                    .child(div().h_full().w(px(210.)).flex_none()
-                        .child(self.render_settings_navigation(cx)))
+                h_flex()
+                    .size_full()
+                    .min_h_0()
+                    .pt(top_inset)
+                    .child(
+                        div()
+                            .h_full()
+                            .w(px(210.))
+                            .flex_none()
+                            .child(self.render_settings_navigation(cx)),
+                    )
                     .child(div().h_full().flex_1().min_w_0().child(content)),
             );
         } else if self.prefs.sidebar && !self.locked && self.writing.is_none() {
@@ -899,7 +914,12 @@ impl Render for TypeApp {
                             resizable_panel()
                                 .size(px(330.))
                                 .size_range(px(240.)..px(600.))
-                                .child(div().size_full().pt(top_inset).child(self.render_navigation(cx))),
+                                .child(
+                                    div()
+                                        .size_full()
+                                        .pt(top_inset)
+                                        .child(self.render_navigation(cx)),
+                                ),
                         )
                         .child(
                             resizable_panel().size_range(px(380.)..Pixels::MAX).child(

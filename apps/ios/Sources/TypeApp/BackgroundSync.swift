@@ -19,54 +19,91 @@ private struct Handle: @unchecked Sendable { let task: BGTask }
 /// `e -l objc -- (void)[[BGTaskScheduler sharedScheduler] _simulateLaunchForTaskWithIdentifier:@"com.digital.type.swift.dev.sync"]`
 @MainActor enum SyncWake {
     static let identifier = "\(bundleID).sync"
+    static let recordingIdentifier = "\(bundleID).recordings"
+    private static var wakeCheck: Task<Void, Never>?
 
-    /// At launch, before it finishes, as iOS requires.
     static func register() {
+        register(identifier, budget: BackgroundSave.budget)
+        register(recordingIdentifier, budget: .seconds(120))
+    }
+
+    private static func register(_ identifier: String, budget: Duration) {
         BGTaskScheduler.shared.register(forTaskWithIdentifier: identifier, using: .main) { task in
             let handle = Handle(task: task)
             MainActor.assumeIsolated {
-                let work = Task { handle.task.setTaskCompleted(success: await run()) }
-                // Out of time: stop waiting; what is still owed asks again.
+                let work = Task { handle.task.setTaskCompleted(success: await run(budget: budget)) }
                 handle.task.expirationHandler = { work.cancel() }
             }
         }
     }
 
-    /// The wake: the notes sync only (recordings wait for the app), within
-    /// the time iOS gives. True when nothing is owed any more.
-    private static func run() async -> Bool {
-        let start = ContinuousClock.now
+    private static func run(budget: Duration) async -> Bool {
+        let deadline = ContinuousClock.now.advanced(by: budget)
+        defer { ensureRecordingWake() }
         guard let library = try? Library.open() else { return false }
         let sync = library.sync
-        if sync.pairing == nil { await sync.load() }
-        guard sync.pairing != nil, !(await sync.isLocked()) else {
-            cancel()
-            return true
+        if UIApplication.shared.applicationState != .active { sync.auto.suspend() }
+        if RecordingOutbox.hasPending {
+            let imports = QuickRecording.filePending()
+            let local = Task { _ = await imports.value }
+            await BackgroundSave.wait(for: local, within: ContinuousClock.now.duration(to: deadline))
         }
-        // A wake that launched Type has not suspended its timers yet.
-        if UIApplication.shared.applicationState == .background { sync.auto.suspend() }
+        guard !Task.isCancelled, ContinuousClock.now < deadline else { return false }
+        if !sync.connected { await sync.load() }
+        guard sync.connected, !(await sync.isLocked()), !Task.isCancelled else { return false }
+        if RecordingOutbox.hasPending { sync.auto.scheduleQuickRecording(relay: sync.relay) }
         sync.skipsRecordings = true
-        // Transcripts AssemblyAI finished while Type was suspended go out
-        // with this sync (does nothing unless this phone transcribes).
-        let transcripts = Task { await library.transcription.resumeTranscriptions() }
-        await BackgroundSave.wait(for: transcripts, within: .seconds(10))
+        sync.recordingDeadline = deadline
+        defer {
+            sync.skipsRecordings = false
+            sync.recordingDeadline = nil
+            update(sync)
+        }
+        if !sync.relay {
+            let transcripts = Task { await library.transcription.resumeTranscriptions() }
+            await BackgroundSave.wait(for: transcripts, within: min(.seconds(10), ContinuousClock.now.duration(to: deadline)))
+        }
+        guard !Task.isCancelled, ContinuousClock.now < deadline else { return false }
         let work = Task { await sync.auto.syncWhenWoken() }
-        await BackgroundSave.wait(for: work, within: BackgroundSave.budget - start.duration(to: .now))
-        sync.skipsRecordings = false
-        update(sync)
-        return !sync.auto.isOwed
+        await BackgroundSave.wait(for: work, within: ContinuousClock.now.duration(to: deadline))
+        return !Task.isCancelled && !sync.auto.isOwed && !RecordingOutbox.hasPending
     }
 
-    /// Ask for a wake while something is owed; drop the request otherwise.
     static func update(_ sync: LibrarySync) {
-        switch BackgroundRefresh.request(paired: sync.pairing != nil, owed: sync.auto.isOwed) {
+        ensureRecordingWake()
+        switch BackgroundRefresh.request(paired: sync.connected, owed: sync.auto.isOwed) {
         case .submit:
             let request = BGAppRefreshTaskRequest(identifier: identifier)
             request.earliestBeginDate = Date(timeIntervalSinceNow: BackgroundRefresh.delay)
-            // Refused on the simulator, or when Background App Refresh is off.
-            try? BGTaskScheduler.shared.submit(request)
+            submit(request)
         case .cancel:
             cancel()
+        }
+    }
+
+    static func ensureRecordingWake() {
+        guard RecordingOutbox.hasPending else {
+            BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: recordingIdentifier)
+            return
+        }
+        guard wakeCheck == nil else { return }
+        wakeCheck = Task {
+            defer { wakeCheck = nil }
+            let pending = await BGTaskScheduler.shared.pendingTaskRequests()
+            guard RecordingOutbox.hasPending,
+                  !pending.contains(where: { $0.identifier == recordingIdentifier }) else { return }
+            let request = BGProcessingTaskRequest(identifier: recordingIdentifier)
+            request.requiresNetworkConnectivity = true
+            request.earliestBeginDate = Date(timeIntervalSinceNow: BackgroundRefresh.delay)
+            submit(request)
+        }
+    }
+
+    private static func submit(_ request: BGTaskRequest) {
+        do { try BGTaskScheduler.shared.submit(request) }
+        catch {
+            let error = error as NSError
+            QuickRecordingLog.add("Background wake scheduling failed [\(error.domain) \(error.code)]")
         }
     }
 

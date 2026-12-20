@@ -77,6 +77,14 @@ public enum RecordingJournal {
         }.value
     }
 
+    /// The outbox retains the source on failure, including when protected data
+    /// is temporarily unavailable. The caller owns retry and diagnostics.
+    public static func finalizePending(at destination: URL) async throws -> Bool {
+        try await Task.detached(priority: .userInitiated) {
+            try finalize(url(for: destination), into: destination)
+        }.value
+    }
+
     /// True when `destination` holds a non-empty take afterwards. The journal
     /// is removed only once the encoded file is in place.
     static func finalize(_ journal: URL, into destination: URL) throws -> Bool {
@@ -86,7 +94,8 @@ public enum RecordingJournal {
         if readable(destination) { try? files.removeItem(at: journal); return true }
         let input = try AVAudioFile(forReading: journal)
         guard input.length > 0 else { try files.removeItem(at: journal); return false }
-        let temp = files.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).m4a")
+        let temp = destination.deletingLastPathComponent().appendingPathComponent(".\(destination.lastPathComponent).encoding.m4a")
+        if files.fileExists(atPath: temp.path) { try files.removeItem(at: temp) }
         defer { try? files.removeItem(at: temp) }
         try encode(input, to: temp)
         if files.fileExists(atPath: destination.path) { try files.removeItem(at: destination) }

@@ -28,6 +28,24 @@ pub async fn save_audio_recording_from_file(
     run_blocking(move || {
         let source = crate::media_source(&source_path)?;
         let mut value: serde_json::Value = from_json(&args_json)?;
+        let quick = value.as_object_mut().and_then(|options| options.remove("quick_capture"));
+        if let Some(quick) = quick {
+            #[derive(serde::Deserialize)]
+            struct QuickCapture {
+                id: String,
+                created_ms: i64,
+                expected_root: String,
+            }
+            let capture: QuickCapture = serde_json::from_value(quick).map_err(|e| e.to_string())?;
+            let env = unlocked_env()?;
+            let root = type_core::ensured_notes_root(&env)?;
+            if root != std::path::Path::new(&capture.expected_root) {
+                return Err("The recording belongs to a different notes root.".into());
+            }
+            return to_json(&RecordingsAdapter::new(env).save_quick_capture(
+                &root, &source, &capture.id, capture.created_ms,
+            )?);
+        }
         value
             .as_object_mut()
             .ok_or("Expected media options object.")?

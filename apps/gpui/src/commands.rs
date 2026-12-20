@@ -70,6 +70,10 @@ pub enum Choice {
     RevealProfile,
     RemoveProfile,
     Remote,
+    RelayConnect,
+    UseRelay,
+    RelayPair,
+    RelaySync,
     Pull,
     Push,
     Commit,
@@ -136,6 +140,10 @@ impl Choice {
                 "Profiles"
             }
             Self::Remote
+            | Self::UseRelay
+            | Self::RelayConnect
+            | Self::RelayPair
+            | Self::RelaySync
             | Self::Pull
             | Self::Push
             | Self::Commit
@@ -526,10 +534,17 @@ impl TypeApp {
             ("Show profile in Finder", Choice::RevealProfile),
             ("Remove profile from Type", Choice::RemoveProfile),
             ("Connect Git remote…", Choice::Remote),
+            (
+                "Connect encrypted relay from clipboard",
+                Choice::RelayConnect,
+            ),
+            ("Copy secret relay device code", Choice::RelayPair),
+            ("Sync encrypted relay now", Choice::RelaySync),
             ("Pull from Git", Choice::Pull),
             ("Commit and push to Git", Choice::Push),
             ("Create local Git checkpoint", Choice::Commit),
-            ("Start phone sync server", Choice::Server),
+            ("Use P2P · Start phone sync server", Choice::Server),
+            ("Use encrypted relay", Choice::UseRelay),
             ("Stop phone sync server", Choice::StopServer),
             ("Copy / generate SSH public key", Choice::Ssh),
             ("Show Git history", Choice::History),

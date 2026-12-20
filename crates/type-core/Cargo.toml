@@ -9,6 +9,7 @@ rust-version.workspace = true
 name = "type_core"
 
 [dependencies]
+type-sync-peer = { path = "../type-sync-peer" }
 tempfile = "3"
 futures-util = { version = "0.3", default-features = false }
 serde = { version = "1", features = ["derive"] }

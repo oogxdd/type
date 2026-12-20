@@ -4,11 +4,8 @@ import Observation
 import TypeCoreBindings
 import TypeDomain
 
-/// Syncs the working folder with the paired desktop: notes through Rust's
-/// Git cycle over the Iroh tunnel, then recordings as a separate best-effort
-/// transfer. The pairing lives in the working folder's settings (as in
-/// React Native); `AutoSync` decides when to run. While it runs, its steps
-/// (`SyncProgress`) show in the menu and on the Sync panel.
+/// AutoSync runs either a single encrypted relay exchange (including uploads)
+/// or a direct Git cycle with a separate desktop recording transfer.
 @MainActor @Observable final class LibrarySync {
     struct Pairing: Equatable {
         let remote: String
@@ -21,7 +18,27 @@ import TypeDomain
     }
 
     let auto = AutoSync()
-    private(set) var pairing: Pairing?
+    private var pairing: Pairing?
+    private(set) var relay = false
+    private(set) var relayStatusKnown = false
+    private var relayConfigured = false
+    var connected: Bool { relay || pairing != nil }
+
+    struct RelayStatus: Decodable {
+        let configured: Bool
+        let enabled: Bool
+        let revision: UInt64
+        let applied_changes: Bool
+        let delivered_recordings: [String]?
+    }
+
+    private func mailbox(_ action: String, code: String? = nil) async throws -> RelayStatus {
+        var args = ["action": action]
+        args["secret_code"] = code
+        let data = try JSONEncoder().encode(args)
+        let json = try await mailboxSync(argsJson: String(decoding: data, as: UTF8.self))
+        return try JSONDecoder().decode(RelayStatus.self, from: Data(json.utf8))
+    }
     private(set) var desktop: String?
     /// The running sync's step as shown (each held a moment).
     private(set) var activity: SyncActivity?
@@ -37,8 +54,9 @@ import TypeDomain
     private(set) var pairFailure: String?
     /// Runs before each cycle: a stopped take is filed first.
     @ObservationIgnored var beforeCycle: (@MainActor () async throws -> Void)?
-    /// Woken in the background: notes only; recordings wait for the app.
+    /// A background wake skips desktop audio and relay downloads. Relay uploads still run.
     @ObservationIgnored var skipsRecordings = false
+    @ObservationIgnored var recordingDeadline: ContinuousClock.Instant?
 
     @ObservationIgnored private let model: NotesModel
     @ObservationIgnored let connection: DesktopConnection
@@ -53,7 +71,7 @@ import TypeDomain
         self.model = model
         connection = DesktopConnection(root: root, saves: false)
         desktop = UserDefaults.standard.string(forKey: Self.desktopKey)
-        auto.enabled = { [weak self] in self?.pairing != nil }
+        auto.enabled = { [weak self] in self?.connected == true }
         auto.perform = { [weak self] in try await self?.cycle() }
         auto.explain = { [weak self] error in await self?.explain(error) ?? Self.message(error) }
         // Synced with nothing owed: no background wake is needed any more.
@@ -67,7 +85,22 @@ import TypeDomain
     /// The pairing from the working folder's settings. A TypeCapture-style
     /// `desktop.json` from earlier builds only gives its name, once.
     func load() async {
+        do {
+            let status = try await mailbox("status")
+            relayConfigured = status.configured
+            relay = status.enabled
+        } catch {
+            // Never silently send to the old desktop on a relay config error.
+            relayStatusKnown = false
+            relay = false
+            relayConfigured = false
+            pairing = nil
+            pairFailure = Self.message(error)
+            return
+        }
         pairing = try? await Self.readPairing()
+        desktop = relay ? "Encrypted relay" : UserDefaults.standard.string(forKey: Self.desktopKey)
+        if relay { return }
         if let legacy = connection.legacyPairing() {
             if desktop == nil, let name = legacy.name { setDesktop(name) }
             if pairing != nil { connection.forgetLegacyPairing() }
@@ -84,7 +117,9 @@ import TypeDomain
         }
         let pairingSteps = isPairing
             ? steps ?? SyncInfo.Steps(titles: [SyncStage.connecting.label], current: 0, fraction: nil) : nil
-        return SyncInfo(paired: pairing != nil, desktop: desktop, route: route, state: auto.state?.label,
+        return SyncInfo(paired: connected, relay: relay, relayConfigured: relayConfigured,
+                        desktopConfigured: pairing != nil, desktop: desktop, route: route,
+                        state: relay && auto.state == .waiting ? "Waiting for relay" : auto.state?.label,
                         steps: isPairing ? nil : steps, pairing: pairingSteps,
                         updated: updatedNotes, lastSynced: auto.lastSynced,
                         problem: auto.state == .waiting ? auto.problem : pairFailure,
@@ -103,11 +138,49 @@ import TypeDomain
         }
     }
 
+    func selectRelay(_ useRelay: Bool) async throws {
+        guard useRelay != relay else { return }
+        guard relayConfigured, pairing != nil else {
+            throw CaptureFailure.message("Set up both connections before switching.")
+        }
+        guard !isPairing, !auto.isRunning, archive == nil else {
+            throw CaptureFailure.message("Wait for the current sync or pairing to finish.")
+        }
+        isPairing = true
+        defer { isPairing = false }
+        try await activate(useRelay)
+    }
+
+    private func activate(_ useRelay: Bool) async throws {
+        let status = try await mailbox(useRelay ? "use_relay" : "use_p2p")
+        relay = status.enabled
+        desktop = relay ? "Encrypted relay" : UserDefaults.standard.string(forKey: Self.desktopKey)
+        didChangeRoute()
+    }
+
+    private func didChangeRoute() {
+        pairFailure = nil
+        route = nil
+        recordings = nil
+        updatedNotes = 0
+        auto.schedule(.now)
+    }
+
     func pair(_ link: String) async throws {
-        guard !isPairing else { throw CaptureFailure.message("Pairing is already under way.") }
+        guard !isPairing, !auto.isRunning, archive == nil else {
+            throw CaptureFailure.message("Wait for the current sync or pairing to finish.")
+        }
         isPairing = true
         pairFailure = nil
         defer { isPairing = false }
+        let code = link.trimmingCharacters(in: .whitespacesAndNewlines)
+        if code.hasPrefix("type-peer-v1:") {
+            relay = try await mailbox("configure", code: code).enabled
+            relayConfigured = true
+            desktop = "Encrypted relay"
+            didChangeRoute()
+            return
+        }
         // Steps as for a sync (core reports the fetch), unless one shows its own.
         let shows = steps == nil
         if shows {
@@ -123,10 +196,13 @@ import TypeDomain
                 cycleRunning = false
                 steps?.notesSynced(at: .now)
             }
+            guard let saved = try await Self.readPairing() else {
+                throw CaptureFailure.message("Desktop pairing was not saved.")
+            }
+            pairing = saved
+            if relay { try await activate(false) } else { didChangeRoute() }
             setDesktop(result.desktop)
-            pairing = try await Self.readPairing()
             recordings = result.audio ? nil : .notPaired(result.audioError)
-            auto.schedule(.now)
         } catch {
             if shows {
                 cycleRunning = false
@@ -166,8 +242,27 @@ import TypeDomain
     /// One cycle: file a stopped take, save the open note, fetch/merge/push,
     /// apply what changed. Recordings follow on their own.
     private func cycle() async throws {
-        guard let pairing else { throw CaptureFailure.message("Pair with the desktop first.") }
+        guard !isPairing else { throw CaptureFailure.message("Connection change in progress.") }
         try await beforeCycle?()
+        if relay {
+            let background = skipsRecordings || auto.isSuspended
+            var failure: Error?
+            try await model.syncing {
+                auto.cycleBegins()
+                do {
+                    let status = try await deliverRecordings(background: background)
+                    route = "Encrypted relay · revision \(status.revision)"
+                    if !status.applied_changes { return SyncChanges() }
+                } catch {
+                    // A local merge may already have landed before an upload failed.
+                    failure = error
+                }
+                return SyncChanges(reset_required: true)
+            }
+            if let failure { throw failure }
+            return
+        }
+        guard let pairing else { throw CaptureFailure.message("Pair with the desktop first.") }
         let audio = !skipsRecordings
         steps = SyncProgress(at: .now, recordings: audio)
         cycleRunning = true
@@ -199,6 +294,32 @@ import TypeDomain
             route = nil
             throw error
         }
+    }
+
+    private func deliverRecordings(background: Bool) async throws -> RelayStatus {
+        guard RecordingOutbox.hasPending else { return try await mailbox(background ? "background_sync" : "sync") }
+        let scope = try await RecordingOutbox.scope()
+        let recordings = try RecordingOutbox.deliveries(in: scope)
+        guard !recordings.isEmpty else { return try await mailbox(background ? "background_sync" : "sync") }
+        struct Request: Encodable {
+            let action = "deliver_recordings"
+            let expected_root: String
+            let recordings: [RecordingOutbox.Delivery]
+            let budget_ms: UInt64
+        }
+        let timeLeft = recordingDeadline.map { ContinuousClock.now.duration(to: $0) }
+            ?? (background ? BackgroundSave.budget : .seconds(120))
+        let parts = timeLeft.components
+        guard timeLeft > .zero else { throw CancellationError() }
+        let ms = max(1, parts.seconds * 1_000 + parts.attoseconds / 1_000_000_000_000_000)
+        let request = Request(expected_root: scope.root, recordings: recordings, budget_ms: UInt64(ms))
+        let json = try await mailboxSync(argsJson: String(decoding: JSONEncoder().encode(request), as: UTF8.self))
+        let status = try JSONDecoder().decode(RelayStatus.self, from: Data(json.utf8))
+        let ids = Set(status.delivered_recordings ?? [])
+        try RecordingOutbox.finish(ids, in: scope)
+        for id in ids { QuickRecordingLog.add("Relay confirmed revision \(status.revision) (\(id))") }
+        SyncWake.ensureRecordingWake()
+        return status
     }
 
     /// Keeps `activity` current while the steps show: core's transfer
@@ -278,7 +399,7 @@ import TypeDomain
     private func readRoute() async {
         let next: String? = switch await tunnelStatus()?.connection {
         case "direct": "direct"
-        case "relay": "via relay"
+        case "relay": "P2P via Iroh relay"
         default: nil
         }
         if route != next { route = next }
@@ -291,7 +412,7 @@ import TypeDomain
 
     /// Core's `IrohClientStatus`; nil before the tunnel started this session.
     private func tunnelStatus() async -> TunnelStatus? {
-        guard let pairing, let json = try? await irohClientStatus(remoteUrl: pairing.remote) else { return nil }
+        guard !relay, let pairing, let json = try? await irohClientStatus(remoteUrl: pairing.remote) else { return nil }
         return (try? JSONDecoder().decode(TunnelStatus?.self, from: Data(json.utf8))) ?? nil
     }
 

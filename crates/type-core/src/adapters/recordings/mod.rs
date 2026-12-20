@@ -235,6 +235,70 @@ pub struct RecordingsAdapter {
 }
 
 impl RecordingsAdapter {
+    /// Retry a Lock Screen capture after the caller lost the response or the
+    /// process stopped between writing the audio and committing the note.
+    pub fn save_quick_capture(
+        &self,
+        root: &Path,
+        source: &Path,
+        capture_id: &str,
+        created_ms: i64,
+    ) -> Result<RecordingWriteResult, String> {
+        let id = Uuid::parse_str(capture_id).map_err(|error| error.to_string())?.to_string();
+        let folder = root.join(STREAM_FOLDER);
+        let storage = recording_storage_root(root);
+        let note = folder.join(format!("{id}.md"));
+        let audio = storage.join(format!("{AUDIO_FILE_NAME_PREFIX}-{id}.m4a"));
+        let audio_relative = strip_root(root, &audio);
+        let bytes = fs::read(source).map_err(|error| error.to_string())?;
+        validate_audio_payload(&bytes, "m4a")?;
+        crate::application::workspace::with_workspace_write(root, || {
+            fs::create_dir_all(&folder).map_err(|error| error.to_string())?;
+            fs::create_dir_all(&storage).map_err(|error| error.to_string())?;
+            let existing = match fs::read_to_string(&note) {
+                Ok(raw) => {
+                    let (front, _) = parse_note_front_matter(&raw);
+                    if front.id.as_deref() != Some(&id)
+                        || front.recording_audio_path.as_deref() != Some(&audio_relative)
+                    {
+                        return Err("Quick recording note path is already in use.".into());
+                    }
+                    true
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+                Err(error) => return Err(error.to_string()),
+            };
+            match fs::read(&audio) {
+                Ok(old) if old == bytes => {}
+                Ok(_) => return Err("Quick recording audio path is already in use.".into()),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    persist_quick_capture(&audio, &bytes)?;
+                }
+                Err(error) => return Err(error.to_string()),
+            }
+            if !existing {
+                let front = NoteFrontMatter {
+                    id: Some(id),
+                    created_ms: Some(created_ms),
+                    updated_ms: Some(created_ms),
+                    note_type: Some(RECORDING_FRONTMATTER_TYPE.to_string()),
+                    recording_audio_path: Some(audio_relative.clone()),
+                    transcription_status: Some(RECORDING_STATUS_PENDING.to_string()),
+                    transcription_updated_ms: Some(created_ms),
+                    ..Default::default()
+                };
+                let body = crate::encrypt_note_body_for_write(&recording_initial_body())?;
+                let text = crate::render_note_with_front_matter(&front, &body);
+                persist_quick_capture(&note, text.as_bytes())?;
+            }
+            Ok(RecordingWriteResult {
+                folder_path: STREAM_FOLDER.to_string(),
+                note_path: strip_root(root, &note),
+                audio_path: audio_relative,
+            })
+        })
+    }
+
     pub fn new(app: AppEnv) -> Self {
         Self { app }
     }
@@ -349,6 +413,17 @@ impl RecordingsAdapter {
             queued_paths: queued.into_iter().collect(),
         })
     }
+}
+
+fn persist_quick_capture(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    use std::io::Write;
+
+    let mut file = tempfile::NamedTempFile::new_in(path.parent().ok_or("Missing capture folder")?)
+        .map_err(|error| error.to_string())?;
+    file.write_all(bytes).map_err(|error| error.to_string())?;
+    file.as_file().sync_all().map_err(|error| error.to_string())?;
+    file.persist_noclobber(path).map_err(|error| error.to_string())?;
+    Ok(())
 }
 
 impl RecordingsGateway for RecordingsAdapter {

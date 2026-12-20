@@ -81,6 +81,11 @@ public struct SyncFailure: LocalizedError, Equatable {
         arm()
     }
 
+    /// A shortcut may have only a few seconds before suspension.
+    public func scheduleQuickRecording(relay: Bool) {
+        schedule(relay ? .now : .action)
+    }
+
     /// The page was left or filed: edits waiting for their pause go soon.
     public func finishEdits() {
         if pending != nil { schedule(.action) }

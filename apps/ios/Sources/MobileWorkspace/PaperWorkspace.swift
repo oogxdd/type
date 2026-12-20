@@ -41,6 +41,7 @@ public struct PaperWorkspace<MenuRows: View>: View {
     /// The owner's sync state; nil keeps the paper's own Sync now status.
     /// Read only inside `SyncReader`s: a running sync updates its steps
     /// several times a second, which must not rebuild the whole workspace.
+    let selectRelay: ((Bool) async throws -> Void)?
     let syncSource: (() -> SyncInfo?)?
     @State private var menuNotes: [NoteListItem] = []
     @State private var menuFolders: FolderLibrary?
@@ -133,6 +134,7 @@ public struct PaperWorkspace<MenuRows: View>: View {
                 openNote: @escaping (String) async -> Bool = { _ in false },
                 folders: (() -> FolderLibrary)? = nil, libraryRevision: Int = 0,
                 syncInfo: (() -> SyncInfo?)? = nil,
+                selectRelay: ((Bool) async throws -> Void)? = nil,
                 @ViewBuilder menuRows: () -> MenuRows) {
         _text = text; _menuOpen = menuOpen; _invitation = invitation
         self.pageID = pageID; self.editable = editable
@@ -145,6 +147,7 @@ public struct PaperWorkspace<MenuRows: View>: View {
         self.viewing = viewing; self.date = date
         self.notes = notes; self.openNote = openNote
         self.folders = folders; self.libraryRevision = libraryRevision
+        self.selectRelay = selectRelay
         self.syncSource = syncInfo
         rows = menuRows()
     }
@@ -221,7 +224,8 @@ public struct PaperWorkspace<MenuRows: View>: View {
                 .navigationDestination(isPresented: $settings) {
                     SyncReader(source: syncSource) { syncInfo in
                         SyncSetupView(connection: connection, paired: isPaired(syncInfo), desktop: desktopName(for: syncInfo),
-                                      invitation: $invitation, scanOnOpen: scanOnOpen, progress: syncInfo?.pairing) { value in
+                                      invitation: $invitation, scanOnOpen: scanOnOpen, info: syncInfo, selectRelay: selectRelay,
+                                      progress: syncInfo?.pairing) { value in
                             try await pair(value)
                             configured = true
                             desktop = connection.desktopName

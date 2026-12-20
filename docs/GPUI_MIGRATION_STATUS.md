@@ -1,5 +1,28 @@
 # GPUI migration — handoff / live status
 
+## Encrypted relay for GPUI and Swift Type (2026-12-20, uncommitted)
+
+- Adapted the Iroh store and encrypted Git/audio exchange from
+  `origin/feat/encrypted-sync-peer` (`5b10919`, retention proposal `e094c40`).
+  [Setup and limits](ENCRYPTED_SYNC_PEER.md). GPUI Settings → Sync and the
+  command palette support clipboard setup, secret device code export and
+  manual sync. The unlocked desktop polls every 30 seconds when available.
+- Core uses the current workspace write transaction and `_system/_recordings`.
+  The Swift shortcut schedules an immediate exchange, with background uploads,
+  deferred archive downloads, OS refresh requests and retries on foreground.
+  Settings → Sync selects P2P or Relay independently on each device.
+  P2P pauses the mailbox and starts desktop hosting. Relay stops hosting.
+  The sidebar dot triggers a manual sync in Relay mode. A restart test checks
+  that switching preserves the vault and blocks paused uploads.
+- Passed 4 server tests, 133 core tests including loopback Iroh with independent
+  profiles, 124 GPUI tests serially, 61 Swift tests, the Swift host smoke test,
+  mobile-core typecheck and 10 mobile-core tests. Regenerated local Swift and
+  React Native bindings. Built the arm64 device and simulator XCFramework
+  and the unsigned Type simulator app. No user notes were used.
+- Remaining checks include a VPS deployment and a physical iPhone shortcut
+  under suspension, loss of connectivity and foreground recovery. The server
+  retains ciphertext history and orphan uploads. Server transcription is deferred.
+
 ## Published GPUI 0.4.16 Apple Silicon (2026-12-04)
 
 - [Type 0.4.16](https://github.com/oogxdd/type/releases/tag/gpui-v0.4.16) ships
