@@ -161,6 +161,8 @@ encrypted peer or copies a device's key to the server.
 ### Server setup
 
 Use a separate data directory: an end-to-end peer refuses `init --trusted`.
+The trusted units use `/var/lib/type-sync-peer-trusted`, so an end-to-end peer
+and a trusted relay can run side by side on one VPS (one library each).
 Create the `type-sync` user as in [Linux VPS setup](#linux-vps-setup) first.
 The worker builds the notes core (libgit2 is vendored), so it needs the same
 toolchain plus a C compiler.
@@ -168,14 +170,14 @@ toolchain plus a C compiler.
 ```sh
 cargo build --release --locked -p type-sync-peer -p type-relay-worker
 sudo install -m 0755 target/release/type-sync-peer target/release/type-relay-worker /usr/local/bin/
-sudo install -d -m 0700 -o type-sync -g type-sync /var/lib/type-sync-peer
-sudo -u type-sync /usr/local/bin/type-sync-peer init --trusted /var/lib/type-sync-peer
+sudo install -d -m 0700 -o type-sync -g type-sync /var/lib/type-sync-peer-trusted
+sudo -u type-sync /usr/local/bin/type-sync-peer init --trusted /var/lib/type-sync-peer-trusted
 sudo install -d -m 0700 /etc/type-relay-worker
 sudo install -m 0600 /dev/null /etc/type-relay-worker/assemblyai.key
 sudoedit /etc/type-relay-worker/assemblyai.key      # paste the AssemblyAI key
-sudo install -m 0644 deploy/type-sync-peer.service deploy/type-relay-worker.service /etc/systemd/system/
+sudo install -m 0644 deploy/type-sync-peer-trusted.service deploy/type-relay-worker.service /etc/systemd/system/
 sudo systemctl daemon-reload
-sudo systemctl enable --now type-sync-peer type-relay-worker
+sudo systemctl enable --now type-sync-peer-trusted type-relay-worker
 sudo journalctl -u type-relay-worker -n 20 --no-pager
 ```
 
@@ -210,6 +212,7 @@ device. Every 15 seconds (`TYPE_RELAY_WORKER_INTERVAL_SECS`) it checks the
 peer's revision. On a change it syncs notes **without** the audio archive,
 downloads only the audio of recordings waiting for the server, transcribes
 them, and publishes the updated notes. Its log has counts, never names or text.
+Arguments: `type-relay-worker <peer-data-directory> <worker-state-directory>`.
 
 - The journal `/var/lib/type-relay-worker/transcriptions.json` is keyed by
   note UUID and audio SHA-256. A submitted AssemblyAI id survives a restart

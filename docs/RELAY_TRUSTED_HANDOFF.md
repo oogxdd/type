@@ -1,42 +1,56 @@
-# Type Relay — доверенный сервер с серверной транскрибацией
+# Type Relay — доверенный сервер с серверной транскрибацией: хендофф
 
-**Статус: реализовано в ветке `feat/relay-trusted-transcription`**
-(worktree `.worktrees/relay-trusted`). Описание настройки и границы доверия
-находятся в [ENCRYPTED_SYNC_PEER.md](ENCRYPTED_SYNC_PEER.md#trusted-relay-with-server-transcription).
-Проверки перечислены в [статусе GPUI](GPUI_MIGRATION_STATUS.md).
+**Статус:** реализовано и запушено в ветку `feat/relay-trusted-transcription`
+(worktree `.worktrees/relay-trusted`, ответвлена от `74318da`
+`feat/ios-ai-call`). В `main` и `feat/ios-ai-call` не слито.
 
-## Что сделано
+- Объясняющий документ: [RELAY_MODES.md](RELAY_MODES.md).
+- Установка и граница доверия:
+  [ENCRYPTED_SYNC_PEER.md](ENCRYPTED_SYNC_PEER.md#trusted-relay-with-server-transcription).
+- Журнал сессии: [RELAY_TRUSTED_JOURNAL.md](RELAY_TRUSTED_JOURNAL.md).
 
-- Базовый коммит `bc44942` — снимок незакоммиченного E2EE-релея из
-  `feat/ios-ai-call` (плюс исправлен дубликат `#[derive(Clone)]`).
-- `type-sync-peer init --trusted <dir>` создаёт ключ хранилища на сервере и
-  печатает код `type-peer-trusted-v1:`. Код подходит для всех устройств.
-  Пир сообщает свой режим и принимает только своё хранилище. Клиенты
-  отказываются от несовпадающего режима. E2EE-пир не конвертируется,
-  ключ с устройства на сервер не передаётся.
-- Сервер получает доступ ко всей библиотеке. Так он пишет результат прямо
-  в исходную заметку, а клиенты получают его обычным Git-слиянием.
-  Аудио скачивается только у записей, ожидающих сервер.
-- Отдельный процесс `type-relay-worker` (systemd unit в `deploy/`) читает
-  `peer.json` и держит свою копию библиотеки. На каждую новую ревизию он
-  синхронизируется, отправляет записи в AssemblyAI и публикует заметки.
-  Ключ AssemblyAI передаётся через `LoadCredential` или `ASSEMBLYAI_API_KEY`,
-  в заметки он не попадает.
-- Новый режим папки `server`. Аудио уходит третьей стороне только при явном
-  выборе этого режима. Телефон и Mac в этом режиме оставляют записи в
-  `pending`, поэтому двойной обработки нет.
-- Устойчивый журнал (UUID заметки + SHA-256 аудио): после рестарта задание
-  опрашивается, а не загружается повторно. Полученный текст применяется
-  заново после конфликтного слияния. Ручной текст сохраняется (транскрипт
-  добавляется после него), неизвестные поля frontmatter остаются. Удалённая
-  заметка не воскресает, новое аудио запускает новое задание.
+## Коммиты
+
+- `bc44942` — снимок незакоммиченного E2EE-релея из `feat/ios-ai-call` плюс
+  исправление повторного `#[derive(Clone)]`. В основном дереве этот derive
+  всё ещё сломан.
+- `0cb5c88` — доверенный режим сервера, клиент `mailbox_sync`,
+  `ServerTranscriber`, режим `server`.
+- `0bf0c47` — `type-relay-worker`, systemd, GPUI, Swift, TS.
+- Следующий коммит — отдельные пути для доверенного режима и документы.
+
+## Где код
+
+- Сервер: `crates/type-sync-peer/src/{lib,main}.rs` (`PeerConfig`,
+  `TrustedVault`, `init --trusted`, `Store::with_trusted_vault`,
+  `Client::status`).
+- Клиент: `crates/type-core/src/adapters/mailbox_sync/mod.rs` (`Pairing.trusted`,
+  `checked_head`, `FetchAudio`, `for_root`, `trusted()`).
+- Транскрибация: `crates/type-core/src/adapters/recordings/server.rs` и
+  `server/tests.rs`.
+- Воркер: `crates/type-relay-worker/src/main.rs`, ручная проверка —
+  `examples/smoke_device.rs`.
+- Деплой: `deploy/type-sync-peer-trusted.service`,
+  `deploy/type-relay-worker.service`.
+- UI: `apps/gpui/src/{settings,commands,jobs}.rs`,
+  `apps/ios/Sources/TypeApp/{LibrarySync,TranscriptionSettings}.swift`,
+  `apps/ios/Sources/MobileWorkspace/{SyncStatus,SyncSetupView}.swift`,
+  `apps/ios/Sources/TypeDomain/Transcription.swift`.
 
 ## Что осталось
 
-- Развернуть на VPS (Linux-сборка воркера и systemd ещё не проверялись).
-  Проверить настоящий вызов AssemblyAI.
-- Собрать Swift Type (`apps/ios/scripts/prepare.sh` и Xcode) и пройти
-  сценарий на iPhone: Double Tap → Stop при выключенном Mac.
-- Возможное улучшение: long-poll головы вместо опроса раз в 15 секунд.
-  Также можно публиковать статус `processing`, если нужен индикатор
-  «сервер работает».
+1. Развернуть на VPS. Сборка воркера на Linux и systemd-юниты ещё не
+   проверялись. Проверить настоящий вызов AssemblyAI.
+2. Собрать Swift Type (`apps/ios/scripts/prepare.sh` и Xcode; сначала
+   освободить место на диске). Пройти сценарий на iPhone: выбрать режим
+   `server`, при выключенном Mac сделать Double Tap → Stop, закрыть Type,
+   потом открыть Mac и телефон и убедиться, что текст в заметке ровно один раз.
+3. Решить, сливать ли в `feat/ios-ai-call`. Там тот же E2EE-релей
+   незакоммичен, а фоновая HTTPS-загрузка для iOS
+   ([исследование](IOS_RELAY_BACKGROUND_RESEARCH.md)) не доделана.
+4. Возможные улучшения:
+   - long-poll головы вместо опроса раз в 15 секунд;
+   - публиковать статус `processing` для индикатора «сервер работает»;
+   - кнопка Retry для режима `server` в клиентах (сейчас повтор — это
+     вернуть запись в `pending`);
+   - отключение и смена ключа в UI (их нет и для E2EE).

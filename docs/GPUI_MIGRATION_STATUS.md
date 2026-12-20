@@ -18,7 +18,9 @@
   It also appears while chosen. The relay card and messages say
   "Trusted relay · not end-to-end encrypted". iPhone Transcription offers
   "On the trusted relay server", shows "Waiting for the server" and accepts
-  trusted codes. [Setup and trust boundary](ENCRYPTED_SYNC_PEER.md#trusted-relay-with-server-transcription).
+  trusted codes. [Setup and trust boundary](ENCRYPTED_SYNC_PEER.md#trusted-relay-with-server-transcription),
+  [modes explained](RELAY_MODES.md), [journal](RELAY_TRUSTED_JOURNAL.md).
+  Trusted units use `/var/lib/type-sync-peer-trusted`, beside an E2EE peer.
 - Passed 8 peer tests, 142 core tests (incl. a loopback round trip: phone →
   trusted relay → worker → desktop that was off → phone, conflict and
   self-heal, mode mismatch both ways), 125 GPUI tests serially, 61 Swift
