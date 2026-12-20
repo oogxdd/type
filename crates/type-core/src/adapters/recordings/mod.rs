@@ -26,9 +26,15 @@ use base64::Engine as _;
 // Transcription backends — the worker below dispatches to whichever the job
 // selects (local Whisper on desktop, AssemblyAI on iOS).
 mod assembly;
+pub mod server;
 mod transcripts;
 mod whisper;
 pub use assembly::transcribe_audio_bytes_with_assembly;
+/// Loopback AssemblyAI for tests in other modules (the relay round trip).
+#[cfg(test)]
+pub(crate) mod test_support {
+    pub(crate) use super::assembly::{mock, AssemblySession};
+}
 pub use transcripts::{save_transcription_json, transcript_json_paths, TranscriptJsonPaths};
 pub use whisper::{
     check_whisper_availability, reformat_transcript_with_word_gaps, save_word_level_json,

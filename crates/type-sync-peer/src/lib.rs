@@ -26,6 +26,11 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 pub mod background;
 
 pub const ALPN: &[u8] = b"type/encrypted-mailbox/1";
+/// Setup code of an end-to-end encrypted peer: no vault key, first app creates one.
+pub const SERVER_CODE_PREFIX: &str = "type-peer-server-v1:";
+/// Setup and device code of a trusted peer. It contains the vault key, which
+/// the server keeps too, so the server can read the library and transcribe.
+pub const TRUSTED_CODE_PREFIX: &str = "type-peer-trusted-v1:";
 pub const MAX_OBJECT: usize = 256 * 1024 * 1024;
 const MAX_HEADER: usize = 16 * 1024;
 const TIMEOUT: Duration = Duration::from_secs(180);
@@ -119,6 +124,90 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
     result
 }
 
+/// `peer.json`, readable only by the service user.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct PeerConfig {
+    pub endpoint_secret: String,
+    pub access_token: String,
+    pub quota_bytes: u64,
+    /// Present only for a peer initialized with `init --trusted`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trusted: Option<TrustedVault>,
+}
+
+/// The single vault of a trusted peer. Generated on the server; never an
+/// existing end-to-end key copied from a device.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TrustedVault {
+    pub vault: String,
+    pub key: String,
+}
+
+/// What a trusted setup/device code carries.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TrustedCode {
+    pub endpoint: String,
+    pub token: String,
+    pub vault: String,
+    pub key: String,
+}
+
+impl PeerConfig {
+    pub fn load(root: &Path) -> Result<Self> {
+        serde_json::from_slice(&fs::read(root.join("peer.json")).map_err(err)?)
+            .map_err(|_| "Invalid peer.json".into())
+    }
+    pub fn endpoint_id(&self) -> Result<EndpointId> {
+        Ok(iroh::SecretKey::from_bytes(&decode_secret(&self.endpoint_secret)?).public())
+    }
+    /// The code an app pastes. For a trusted peer it includes the vault key.
+    pub fn setup_code(&self) -> Result<String> {
+        let endpoint = self.endpoint_id()?.to_string();
+        Ok(match &self.trusted {
+            Some(trusted) => encode_trusted_code(&TrustedCode {
+                endpoint,
+                token: self.access_token.clone(),
+                vault: trusted.vault.clone(),
+                key: trusted.key.clone(),
+            })?,
+            None => format!(
+                "{SERVER_CODE_PREFIX}{}",
+                URL_SAFE_NO_PAD.encode(
+                    serde_json::to_vec(
+                        &serde_json::json!({ "endpoint": endpoint, "token": self.access_token })
+                    )
+                    .map_err(err)?
+                )
+            ),
+        })
+    }
+}
+
+pub fn encode_trusted_code(code: &TrustedCode) -> Result<String> {
+    Ok(format!(
+        "{TRUSTED_CODE_PREFIX}{}",
+        URL_SAFE_NO_PAD.encode(serde_json::to_vec(code).map_err(err)?)
+    ))
+}
+
+pub fn decode_trusted_code(code: &str) -> Result<TrustedCode> {
+    let value = code
+        .trim()
+        .strip_prefix(TRUSTED_CODE_PREFIX)
+        .ok_or("Not a trusted relay code")?;
+    let bytes = URL_SAFE_NO_PAD
+        .decode(value)
+        .map_err(|_| "Invalid trusted relay code")?;
+    let code: TrustedCode =
+        serde_json::from_slice(&bytes).map_err(|_| "Invalid trusted relay code")?;
+    decode_secret(&code.token)?;
+    decode_secret(&code.key)?;
+    if !valid_id(&code.vault) {
+        return Err("Invalid vault id".into());
+    }
+    Ok(code)
+}
+
 #[derive(Clone, Default, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Head {
     pub revision: u64,
@@ -165,6 +254,9 @@ struct Response {
     accepted: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     upload_url: Option<String>,
+    /// The server holds this vault's key (`init --trusted`). Older peers omit it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    trusted: bool,
 }
 impl Response {
     fn ok() -> Self {
@@ -174,6 +266,7 @@ impl Response {
             size: 0,
             accepted: true,
             upload_url: None,
+            trusted: false,
         }
     }
 }
@@ -183,6 +276,7 @@ pub struct Store {
     token: [u8; 32],
     quota: u64,
     used: u64,
+    trusted_vault: Option<String>,
     _lock: File,
 }
 impl Store {
@@ -207,8 +301,17 @@ impl Store {
             token: decode_secret(token)?,
             quota,
             used,
+            trusted_vault: None,
             _lock: lock,
         })
+    }
+    /// A trusted peer accepts only the vault it generated.
+    pub fn with_trusted_vault(mut self, vault: Option<String>) -> Self {
+        self.trusted_vault = vault;
+        self
+    }
+    pub fn trusted(&self) -> bool {
+        self.trusted_vault.is_some()
     }
     fn authorize(&self, token: &str) -> Result<()> {
         let supplied = decode_secret(token).map_err(|_| "Access denied".to_string())?;
@@ -264,6 +367,9 @@ impl Store {
         }
         if !valid_id(vault) || current.vault.as_deref().is_some_and(|v| v != vault) {
             return Err("This peer already belongs to another vault".into());
+        }
+        if self.trusted_vault.as_deref().is_some_and(|v| v != vault) {
+            return Err("This relay runs in trusted mode. Connect with its trusted code".into());
         }
         if !self.path(object)?.is_file() {
             return Err("Manifest was not uploaded".into());
@@ -339,7 +445,9 @@ impl MailboxProtocol {
         let mut payload = Vec::new();
         match request {
             Request::Head { .. } => {
-                response.head = Some(self.store.lock().map_err(err)?.head()?);
+                let store = self.store.lock().map_err(err)?;
+                response.head = Some(store.head()?);
+                response.trusted = store.trusted();
                 response.upload_url = self.upload_url.clone();
             }
             Request::Get { id, .. } => {
@@ -408,6 +516,12 @@ impl ProtocolHandler for MailboxProtocol {
     }
 }
 
+pub struct PeerStatus {
+    pub head: Head,
+    pub upload_url: Option<String>,
+    pub trusted: bool,
+}
+
 pub struct Client {
     connection: Connection,
     token: String,
@@ -466,11 +580,19 @@ impl Client {
         self.head_with_upload().await.map(|(head, _)| head)
     }
     pub async fn head_with_upload(&self) -> Result<(Head, Option<String>)> {
-        let response = self.exchange(
-            Request::Head { token: self.token.clone() },
-            None,
-        ).await?.0;
-        Ok((response.head.ok_or("Missing peer head")?, response.upload_url))
+        self.status().await.map(|status| (status.head, status.upload_url))
+    }
+    /// Head plus the server's mode. Clients compare the mode with their pairing.
+    pub async fn status(&self) -> Result<PeerStatus> {
+        let response = self
+            .exchange(Request::Head { token: self.token.clone() }, None)
+            .await?
+            .0;
+        Ok(PeerStatus {
+            head: response.head.ok_or("Missing peer head")?,
+            upload_url: response.upload_url,
+            trusted: response.trusted,
+        })
     }
     pub async fn get(&self, id: &str) -> Result<Vec<u8>> {
         if !valid_id(id) {

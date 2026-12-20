@@ -54,6 +54,9 @@ pub enum TranscriptionMode {
     /// Transcribe via a shell-registered `TranscriptionProvider` (e.g. a
     /// native on-device recognizer plugged in through the mobile FFI).
     Native,
+    /// A trusted relay's worker transcribes after sync (with its own
+    /// AssemblyAI key). Phones and desktops leave recordings `pending`.
+    Server,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]

@@ -52,6 +52,7 @@ async fn offline_devices_exchange_plain_local_notes_encrypted_history_and_audio(
         token: token.clone(),
         vault: digest(b"test vault"),
         key: random_secret(),
+        trusted: false,
     };
     let router = Router::builder(server)
         .accept(
@@ -316,6 +317,7 @@ async fn concurrent_first_uploads_retry_without_losing_either_devices_notes() {
         token: token.clone(),
         vault: digest(b"concurrent vault"),
         key: random_secret(),
+        trusted: false,
     };
     let router = Router::builder(server)
         .accept(
@@ -390,6 +392,7 @@ fn switching_routes_survives_restart_and_keeps_the_vault() {
         token: random_secret(),
         vault: digest(b"vault"),
         key: random_secret(),
+        trusted: false,
     });
     vault.pin.revision = 42;
     save_config(&path, &vault).unwrap();
@@ -411,4 +414,206 @@ fn switching_routes_survives_restart_and_keeps_the_vault() {
     assert_eq!(reopened.execute(UseRelay).unwrap().revision, 42);
     assert!(enabled(&app, &root));
     assert_eq!(fs::read(path).unwrap(), original);
+}
+
+/// Trusted relay, phone, the relay's own checkout and a desktop that was off.
+#[tokio::test(flavor = "multi_thread")]
+async fn trusted_relay_transcribes_while_the_desktop_is_off_and_both_clients_receive_it() {
+    use crate::adapters::recordings::{
+        server::ServerTranscriber,
+        test_support::{
+            mock::{serve, step},
+            AssemblySession,
+        },
+    };
+    let peer = Temp::new();
+    let phone = Temp::new();
+    let worker = Temp::new();
+    let desktop = Temp::new();
+    let state = Temp::new();
+    let token = random_secret();
+    let vault = digest(b"server generated vault");
+    let server = endpoint().await;
+    let pairing = Pairing {
+        endpoint: server.id().to_string(),
+        token: token.clone(),
+        vault: vault.clone(),
+        key: random_secret(),
+        trusted: true,
+    };
+    let router = Router::builder(server)
+        .accept(
+            ALPN,
+            MailboxProtocol::new(
+                Store::load(&peer.0, &token, 10_000_000)
+                    .unwrap()
+                    .with_trusted_vault(Some(vault.clone())),
+            ),
+        )
+        .spawn();
+    let local = endpoint().await;
+    let client = Client::connect_addr(&local, router.endpoint().addr(), &token)
+        .await
+        .unwrap();
+
+    // A device whose pairing says end-to-end cannot use a trusted relay.
+    let mut e2ee = config(&Pairing { trusted: false, ..pairing.clone() });
+    let refused = sync_folder(&phone.0, &state.0.join("e2ee.json"), &mut e2ee, &client, false)
+        .await
+        .unwrap_err();
+    assert!(refused.contains("trusted mode"), "{refused}");
+
+    let (mut a, mut w, mut d) = (config(&pairing), config(&pairing), config(&pairing));
+    let recording = |root: &Path, name: &str, body: &str| {
+        write(root, ".type/settings.json", br#"{"transcription_mode":"server"}"#);
+        write(root, &format!("_system/_recordings/{name}.m4a"), format!("audio {name}").as_bytes());
+        write(
+            root,
+            &format!("_system/stream/{name}.md"),
+            format!("---\nid: {name}-uuid\ntype: audio_recording\nrecording_audio_path: _system/_recordings/{name}.m4a\ntranscription_status: pending\n---\n\n{body}").as_bytes(),
+        );
+    };
+    recording(&phone.0, "first", "");
+    sync_folder(&phone.0, &state.0.join("a.json"), &mut a, &client, false)
+        .await
+        .unwrap();
+
+    // The relay's checkout: notes without the audio archive.
+    let worker_root = worker.0.join("notes");
+    fs::create_dir_all(&worker_root).unwrap();
+    sync_folder(&worker_root, &state.0.join("w.json"), &mut w, &client, false)
+        .await
+        .unwrap();
+    let journal = worker.0.join("transcriptions.json");
+    let run = |steps| {
+        // The worker runs this on a plain thread; reqwest blocking needs one.
+        tokio::task::block_in_place(|| {
+            let (base, mock) = serve(steps);
+            let report = ServerTranscriber::with_session(
+                worker_root.clone(),
+                journal.clone(),
+                AssemblySession::mock(&base, 3),
+            )
+            .run()
+            .unwrap();
+            mock.join().unwrap();
+            report
+        })
+    };
+    let report = run(vec![]);
+    assert_eq!(report.missing_audio, vec!["_system/_recordings/first.m4a".to_string()]);
+    let fetched = fetch_audio(&worker_root, &w, &client, &report.missing_audio).await.unwrap();
+    assert_eq!(fetched, report.missing_audio);
+    let completed = |id: &'static str, text: &'static str| {
+        vec![
+            step("POST /upload ", 200, r#"{"upload_url":"https://fixture.invalid/a"}"#),
+            step("POST /transcript ", 200, format!(r#"{{"id":"{id}","status":"queued"}}"#)),
+            step("GET /transcript/", 200, format!(r#"{{"id":"{id}","status":"completed","text":"{text}"}}"#)),
+        ]
+    };
+    assert!(run(completed("t1", "first words")).changed());
+    sync_folder(&worker_root, &state.0.join("w.json"), &mut w, &client, false)
+        .await
+        .unwrap();
+
+    // The desktop was off the whole time; it and the phone both receive it.
+    assert!(sync_folder(&desktop.0, &state.0.join("d.json"), &mut d, &client, true)
+        .await
+        .unwrap());
+    let body = |root: &Path, name: &str| {
+        crate::parse_note_front_matter(
+            &fs::read_to_string(root.join(format!("_system/stream/{name}.md"))).unwrap(),
+        )
+    };
+    let (front, text) = body(&desktop.0, "first");
+    assert_eq!((front.transcription_status.as_deref(), text.as_str()), (Some("completed"), "first words\n"));
+    assert!(sync_folder(&phone.0, &state.0.join("a.json"), &mut a, &client, false)
+        .await
+        .unwrap());
+    assert_eq!(body(&phone.0, "first").1, "first words\n");
+
+    // The phone types into a second take while the relay transcribes it.
+    recording(&phone.0, "second", "");
+    sync_folder(&phone.0, &state.0.join("a.json"), &mut a, &client, false)
+        .await
+        .unwrap();
+    sync_folder(&worker_root, &state.0.join("w.json"), &mut w, &client, false)
+        .await
+        .unwrap();
+    let missing = run(vec![]).missing_audio;
+    fetch_audio(&worker_root, &w, &client, &missing).await.unwrap();
+    write(
+        &phone.0,
+        "_system/stream/second.md",
+        b"---\nid: second-uuid\ntype: audio_recording\nrecording_audio_path: _system/_recordings/second.m4a\ntranscription_status: pending\n---\n\ntyped meanwhile\n",
+    );
+    assert!(run(completed("t2", "second words")).changed());
+    sync_folder(&worker_root, &state.0.join("w.json"), &mut w, &client, false)
+        .await
+        .unwrap();
+    sync_folder(&phone.0, &state.0.join("a.json"), &mut a, &client, false)
+        .await
+        .unwrap();
+    // Git keeps the phone's copy and the relay's as a conflict sibling.
+    assert_eq!(body(&phone.0, "second").1, "typed meanwhile\n");
+    let sibling = fs::read_dir(phone.0.join("_system/stream"))
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .find(|e| e.file_name().to_string_lossy().contains("conflict"))
+        .expect("conflict sibling");
+    assert!(fs::read_to_string(sibling.path()).unwrap().contains("second words"));
+    // The relay's next pass re-applies the kept transcript, without a request.
+    sync_folder(&worker_root, &state.0.join("w.json"), &mut w, &client, false)
+        .await
+        .unwrap();
+    assert!(run(vec![]).changed());
+    sync_folder(&worker_root, &state.0.join("w.json"), &mut w, &client, false)
+        .await
+        .unwrap();
+    sync_folder(&phone.0, &state.0.join("a.json"), &mut a, &client, false)
+        .await
+        .unwrap();
+    let (front, text) = body(&phone.0, "second");
+    assert_eq!(front.transcription_status.as_deref(), Some("completed"));
+    assert_eq!(text, "typed meanwhile\n\nsecond words\n");
+    drop(client);
+
+    // A trusted pairing refuses an end-to-end relay.
+    let plain_root = Temp::new();
+    let plain = endpoint().await;
+    let plain_token = random_secret();
+    let plain_router = Router::builder(plain)
+        .accept(ALPN, MailboxProtocol::new(Store::load(&plain_root.0, &plain_token, 1_000_000).unwrap()))
+        .spawn();
+    let plain_client = Client::connect_addr(&local, plain_router.endpoint().addr(), &plain_token)
+        .await
+        .unwrap();
+    let mut t = config(&Pairing { token: plain_token, ..pairing.clone() });
+    let refused = sync_folder(&desktop.0, &state.0.join("t.json"), &mut t, &plain_client, true)
+        .await
+        .unwrap_err();
+    assert!(refused.contains("end-to-end"), "{refused}");
+    drop(plain_client);
+    plain_router.shutdown().await.unwrap();
+    local.close().await;
+    router.shutdown().await.unwrap();
+}
+
+#[test]
+fn trusted_codes_pair_every_device_and_export_with_their_own_prefix() {
+    let code = type_sync_peer::encode_trusted_code(&TrustedCode {
+        endpoint: iroh::SecretKey::from_bytes(&[7; 32]).public().to_string(),
+        token: random_secret(),
+        vault: digest(b"v"),
+        key: random_secret(),
+    })
+    .unwrap();
+    let (pairing, create) = parse_pairing(&code).unwrap();
+    assert!(pairing.trusted && !create);
+    // A plain device code cannot smuggle the trusted flag.
+    let forged = format!(
+        "{PAIR_PREFIX}{}",
+        URL_SAFE_NO_PAD.encode(serde_json::to_vec(&pairing).unwrap())
+    );
+    assert!(parse_pairing(&forged).is_err());
 }

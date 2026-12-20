@@ -85,6 +85,7 @@ async fn one_authenticated_connection_serves_multiple_durable_requests() {
         .await
         .unwrap();
     assert_eq!(client.head().await.unwrap(), Head::default());
+    assert!(!client.status().await.unwrap().trusted);
     let bytes = seal(&[8; 32], "vault", "manifest", b"secret").unwrap();
     let id = client.put(&bytes).await.unwrap();
     assert_eq!(client.get(&id).await.unwrap(), bytes);
@@ -97,4 +98,51 @@ async fn one_authenticated_connection_serves_multiple_durable_requests() {
     local.close().await;
     router.shutdown().await.unwrap();
     fs::remove_dir_all(root).unwrap();
+}
+
+#[tokio::test]
+async fn trusted_peer_reports_its_mode_and_accepts_only_its_own_vault() {
+    let root = temp();
+    let token = random_secret();
+    let vault = digest(b"server generated vault");
+    let server = endpoint().await;
+    let store = Store::load(&root, &token, 100000)
+        .unwrap()
+        .with_trusted_vault(Some(vault.clone()));
+    let router = Router::builder(server)
+        .accept(ALPN, MailboxProtocol::new(store))
+        .spawn();
+    let local = endpoint().await;
+    let client = Client::connect_addr(&local, router.endpoint().addr(), &token)
+        .await
+        .unwrap();
+    assert!(client.status().await.unwrap().trusted);
+    let bytes = seal(&[3; 32], "other", "manifest", b"device vault").unwrap();
+    let id = client.put(&bytes).await.unwrap();
+    let refused = client
+        .publish(&Head::default(), &id, &digest(b"device generated vault"))
+        .await
+        .unwrap_err();
+    assert!(refused.contains("trusted"), "{refused}");
+    assert!(client.publish(&Head::default(), &id, &vault).await.unwrap());
+    drop(client);
+    local.close().await;
+    router.shutdown().await.unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn trusted_codes_round_trip_and_reject_damage() {
+    let code = TrustedCode {
+        endpoint: "e".into(),
+        token: random_secret(),
+        vault: digest(b"v"),
+        key: random_secret(),
+    };
+    let text = encode_trusted_code(&code).unwrap();
+    assert!(text.starts_with(TRUSTED_CODE_PREFIX));
+    assert_eq!(decode_trusted_code(&format!(" {text}\n")).unwrap(), code);
+    assert!(decode_trusted_code(&text.replace(TRUSTED_CODE_PREFIX, SERVER_CODE_PREFIX)).is_err());
+    let bad = TrustedCode { key: "short".into(), ..code };
+    assert!(decode_trusted_code(&encode_trusted_code(&bad).unwrap()).is_err());
 }

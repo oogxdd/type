@@ -1,17 +1,11 @@
-use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use iroh::{endpoint::presets, protocol::Router, Endpoint, SecretKey};
-use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use type_sync_peer::{
-    atomic_write, decode_secret, err, random_secret, MailboxProtocol, Store, ALPN,
+    atomic_write, decode_secret, digest, err, random_secret, MailboxProtocol, PeerConfig, Store,
+    TrustedVault, ALPN,
 };
 
-#[derive(Serialize, Deserialize)]
-struct Config {
-    endpoint_secret: String,
-    access_token: String,
-    quota_bytes: u64,
-}
+const USAGE: &str = "Usage: type-sync-peer init [--trusted] <data-directory>\n       type-sync-peer serve <data-directory>";
 
 #[tokio::main]
 async fn main() {
@@ -21,13 +15,16 @@ async fn main() {
     }
 }
 async fn run() -> Result<(), String> {
-    let args: Vec<_> = std::env::args().collect();
-    if args.len() != 3 || !matches!(args[1].as_str(), "init" | "serve") {
-        return Err("Usage: type-sync-peer <init|serve> <data-directory>".into());
-    }
-    let root = PathBuf::from(&args[2]);
+    let args: Vec<_> = std::env::args().skip(1).collect();
+    let (command, trusted, directory) = match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+        ["init", "--trusted", dir] => ("init", true, dir),
+        ["init", dir] => ("init", false, dir),
+        ["serve", dir] => ("serve", false, dir),
+        _ => return Err(USAGE.into()),
+    };
+    let root = PathBuf::from(directory);
     let config_path = root.join("peer.json");
-    if args[1] == "init" && !config_path.try_exists().map_err(err)? {
+    if command == "init" && !config_path.try_exists().map_err(err)? {
         std::fs::create_dir_all(&root).map_err(err)?;
         let lock = std::fs::OpenOptions::new()
             .write(true)
@@ -49,32 +46,47 @@ async fn run() -> Result<(), String> {
         }
         atomic_write(
             &config_path,
-            &serde_json::to_vec(&Config {
+            &serde_json::to_vec(&PeerConfig {
                 endpoint_secret: random_secret(),
                 access_token: random_secret(),
                 quota_bytes: 10 * 1024 * 1024 * 1024,
+                // The server generates its own vault key. An existing
+                // end-to-end key is never copied here.
+                trusted: trusted.then(|| TrustedVault {
+                    vault: digest(random_secret().as_bytes()),
+                    key: random_secret(),
+                }),
             })
             .map_err(err)?,
         )?;
     }
-    let config: Config =
-        serde_json::from_slice(&std::fs::read(config_path).map_err(err)?).map_err(err)?;
-    let secret = SecretKey::from_bytes(&decode_secret(&config.endpoint_secret)?);
-    if args[1] == "init" {
-        let invite = serde_json::json!({ "endpoint": secret.public().to_string(), "token": config.access_token });
-        println!(
-            "type-peer-server-v1:{}",
-            URL_SAFE_NO_PAD.encode(serde_json::to_vec(&invite).map_err(err)?)
-        );
+    let config = PeerConfig::load(&root)?;
+    if command == "init" {
+        match (trusted, config.trusted.is_some()) {
+            (true, false) => {
+                return Err("This peer is end-to-end encrypted. Use a new data directory for a trusted relay.".into())
+            }
+            (false, true) => eprintln!(
+                "Trusted relay: the server keeps the vault key and can read this library."
+            ),
+            _ => {}
+        }
+        println!("{}", config.setup_code()?);
         return Ok(());
     }
-    let store = Store::load(&root, &config.access_token, config.quota_bytes)?;
+    let secret = SecretKey::from_bytes(&decode_secret(&config.endpoint_secret)?);
+    let store = Store::load(&root, &config.access_token, config.quota_bytes)?
+        .with_trusted_vault(config.trusted.as_ref().map(|t| t.vault.clone()));
     let endpoint = Endpoint::builder(presets::N0)
         .secret_key(secret)
         .bind()
         .await
         .map_err(err)?;
-    eprintln!("Type encrypted sync peer: {}", endpoint.id());
+    eprintln!(
+        "Type sync peer ({}): {}",
+        if config.trusted.is_some() { "trusted" } else { "end-to-end encrypted" },
+        endpoint.id()
+    );
     let mut protocol = MailboxProtocol::new(store);
     let mut http = None;
     match (std::env::var("TYPE_RELAY_HTTPS_UPLOAD_URL").ok(), std::env::var("TYPE_RELAY_HTTP_PORT").ok()) {

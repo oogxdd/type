@@ -15,6 +15,8 @@ pub enum MailboxAction {
         recordings: Vec<RecordingDelivery>,
         budget_ms: u64,
     },
+    /// Download these published recordings only (`_system/_recordings/...`).
+    FetchAudio { audio_paths: Vec<String> },
     Disconnect,
 }
 
@@ -36,4 +38,8 @@ pub struct MailboxStatus {
     pub pairing_secret: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub delivered_recordings: Vec<String>,
+    /// The relay holds the vault key (trusted mode, server transcription).
+    pub trusted: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fetched_audio: Vec<String>,
 }

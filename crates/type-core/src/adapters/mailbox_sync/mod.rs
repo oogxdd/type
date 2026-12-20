@@ -13,7 +13,8 @@ use std::{
     time::Duration,
 };
 use type_sync_peer::{
-    atomic_write, decode_secret, digest, err, open, random_secret, seal, Client, Head, MAX_OBJECT,
+    atomic_write, decode_secret, decode_trusted_code, digest, encode_trusted_code, err, open,
+    random_secret, seal, Client, Head, TrustedCode, MAX_OBJECT, TRUSTED_CODE_PREFIX,
 };
 
 static SYNC_LOCK: Mutex<()> = Mutex::new(());
@@ -33,6 +34,10 @@ struct Pairing {
     token: String,
     vault: String,
     key: String,
+    /// The relay holds this vault's key and may read and change the library
+    /// (server transcription). Never set for a key a device generated.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    trusted: bool,
 }
 #[derive(Serialize, Deserialize)]
 struct Config {
@@ -98,10 +103,15 @@ fn clear_p2p(path: &Path) -> Result<()> {
 
 pub struct MailboxAdapter {
     app: AppEnv,
+    root: Option<PathBuf>,
 }
 impl MailboxAdapter {
     pub fn new(app: AppEnv) -> Self {
-        Self { app }
+        Self { app, root: None }
+    }
+    /// A fixed notes root instead of the active profile (the relay worker).
+    pub fn for_root(app: AppEnv, root: PathBuf) -> Self {
+        Self { app, root: Some(root) }
     }
 }
 impl MailboxGateway for MailboxAdapter {
@@ -109,7 +119,13 @@ impl MailboxGateway for MailboxAdapter {
         crate::ensure_security_unlocked_for_app(&self.app)?;
         // Snapshot the selected root before waiting behind another exchange.
         // A profile switch must not redirect an already-requested operation.
-        let root = crate::ensured_notes_root(&self.app)?;
+        let root = match &self.root {
+            Some(root) => {
+                crate::ensure_system_folders(root)?;
+                root.clone()
+            }
+            None => crate::ensured_notes_root(&self.app)?,
+        };
         if let MailboxAction::DeliverRecordings { expected_root, .. } = &action {
             if root != Path::new(expected_root) {
                 return Err("These recordings belong to a different notes root.".into());
@@ -167,10 +183,22 @@ impl MailboxGateway for MailboxAdapter {
             MailboxAction::Pairing => {
                 let config = config.ok_or("No sync peer configured")?;
                 let mut result = current;
-                result.pairing_secret = Some(format!(
-                    "{PAIR_PREFIX}{}",
-                    URL_SAFE_NO_PAD.encode(serde_json::to_vec(&config.pairing).map_err(err)?)
-                ));
+                let pairing = &config.pairing;
+                result.pairing_secret = Some(if pairing.trusted {
+                    // Older apps reject this prefix instead of treating the
+                    // library as end-to-end encrypted.
+                    encode_trusted_code(&TrustedCode {
+                        endpoint: pairing.endpoint.clone(),
+                        token: pairing.token.clone(),
+                        vault: pairing.vault.clone(),
+                        key: pairing.key.clone(),
+                    })?
+                } else {
+                    format!(
+                        "{PAIR_PREFIX}{}",
+                        URL_SAFE_NO_PAD.encode(serde_json::to_vec(pairing).map_err(err)?)
+                    )
+                });
                 Ok(result)
             }
             MailboxAction::Configure { secret_code } => {
@@ -186,7 +214,7 @@ impl MailboxGateway for MailboxAdapter {
                     let result: Result<_> = async {
                         let peer = pairing.endpoint.parse::<EndpointId>().map_err(err)?;
                         let client = Client::connect(&endpoint, peer, &pairing.token).await?;
-                        let head = client.head().await?;
+                        let head = checked_head(&client, &pairing).await?;
                         if create && head.revision != 0 {
                             return Err("Peer already contains a vault. Use the pairing code from an existing device".into());
                         }
@@ -206,6 +234,31 @@ impl MailboxGateway for MailboxAdapter {
                 clear_p2p(&marker)?;
                 save_config(&config_path, &config)?;
                 Ok(status(Some(&config)))
+            }
+            MailboxAction::FetchAudio { audio_paths } => {
+                let config = config.ok_or("No sync peer configured")?;
+                if !current.enabled {
+                    return Err("Switch to Relay before syncing with the server".into());
+                }
+                let runtime = tokio::runtime::Runtime::new().map_err(err)?;
+                let fetched = runtime.block_on(async {
+                    let endpoint = Endpoint::builder(presets::N0).bind().await.map_err(err)?;
+                    let result: Result<_> = async {
+                        let client = Client::connect(
+                            &endpoint,
+                            config.pairing.endpoint.parse::<EndpointId>().map_err(err)?,
+                            &config.pairing.token,
+                        )
+                        .await?;
+                        fetch_audio(&root, &config, &client, &audio_paths).await
+                    }
+                    .await;
+                    endpoint.close().await;
+                    result
+                })?;
+                let mut result = status(Some(&config));
+                result.fetched_audio = fetched;
+                Ok(result)
             }
             MailboxAction::Sync | MailboxAction::BackgroundSync | MailboxAction::DeliverRecordings { .. } => {
                 let receive_audio = matches!(action, MailboxAction::Sync);
@@ -260,6 +313,24 @@ fn status(config: Option<&Config>) -> MailboxStatus {
         last_sync_ms: config.and_then(|c| c.last_sync_ms),
         pairing_secret: None,
         delivered_recordings: Vec::new(),
+        trusted: config.is_some_and(|c| c.pairing.trusted),
+        fetched_audio: Vec::new(),
+    }
+}
+
+/// The current head, after checking that the server's mode matches the
+/// pairing: a trusted code only works with a trusted relay and vice versa.
+async fn checked_head(client: &Client, pairing: &Pairing) -> Result<Head> {
+    let status = client.status().await?;
+    match (status.trusted, pairing.trusted) {
+        (true, false) => {
+            Err("This relay runs in trusted mode. Connect with its trusted code".into())
+        }
+        (false, true) => Err(
+            "This relay is end-to-end encrypted. A trusted code needs a relay set up with init --trusted"
+                .into(),
+        ),
+        _ => Ok(status.head),
     }
 }
 fn save_config(path: &Path, config: &Config) -> Result<()> {
@@ -270,7 +341,20 @@ fn parse_pairing(code: &str) -> Result<(Pairing, bool)> {
     if code.len() > 4096 {
         return Err("Pairing code is too long".into());
     }
-    let (pairing, create) = if let Some(value) = code.strip_prefix(SERVER_PREFIX) {
+    let (pairing, create) = if code.starts_with(TRUSTED_CODE_PREFIX) {
+        // Contains the server's own vault key; works for every device.
+        let code = decode_trusted_code(code)?;
+        (
+            Pairing {
+                endpoint: code.endpoint,
+                token: code.token,
+                vault: code.vault,
+                key: code.key,
+                trusted: true,
+            },
+            false,
+        )
+    } else if let Some(value) = code.strip_prefix(SERVER_PREFIX) {
         let bytes = URL_SAFE_NO_PAD
             .decode(value)
             .map_err(|_| "Invalid server code")?;
@@ -282,6 +366,7 @@ fn parse_pairing(code: &str) -> Result<(Pairing, bool)> {
                 token: invite.token,
                 vault: digest(random_secret().as_bytes()),
                 key: random_secret(),
+                trusted: false,
             },
             true,
         )
@@ -289,10 +374,12 @@ fn parse_pairing(code: &str) -> Result<(Pairing, bool)> {
         let bytes = URL_SAFE_NO_PAD
             .decode(value)
             .map_err(|_| "Invalid device pairing code")?;
-        (
-            serde_json::from_slice::<Pairing>(&bytes).map_err(|_| "Invalid device pairing code")?,
-            false,
-        )
+        let pairing =
+            serde_json::from_slice::<Pairing>(&bytes).map_err(|_| "Invalid device pairing code")?;
+        if pairing.trusted {
+            return Err("Invalid device pairing code".into());
+        }
+        (pairing, false)
     } else {
         return Err("Paste a Type sync peer setup or device pairing code".into());
     };
@@ -573,28 +660,61 @@ async fn sync_audio(
     // Audio is append-only in v1: local cache eviction is never a remote deletion.
     // No desktop-durability receipt is forged just because a mailbox accepted it.
     for (relative, item) in audio.iter() {
-        let path = audio_path(root, relative)?;
-        if path.exists() {
-            continue;
-        }
-        let bytes = download(client, pairing, "audio", &item.object).await?;
-        if bytes.len() as u64 != item.size || digest(&bytes) != item.hash {
-            return Err("Audio content verification failed".into());
-        }
-        // Recheck after the network await; do not overwrite newly recorded audio.
-        let path = audio_path(root, relative)?;
-        if path.exists() {
-            return Err("Audio changed during sync; retry".into());
-        }
-        // Persist without clobbering a take created during the transfer.
-        let parent = path.parent().ok_or("Missing audio parent")?;
-        fs::create_dir_all(parent).map_err(err)?;
-        let mut temp = tempfile::NamedTempFile::new_in(parent).map_err(err)?;
-        temp.write_all(&bytes).map_err(err)?;
-        temp.as_file().sync_all().map_err(err)?;
-        temp.persist_noclobber(&path).map_err(err)?;
+        fetch_audio_item(root, client, pairing, relative, item).await?;
     }
     Ok(())
+}
+
+/// Download one published recording unless it is already present locally.
+async fn fetch_audio_item(
+    root: &Path,
+    client: &Client,
+    pairing: &Pairing,
+    relative: &str,
+    item: &AudioObject,
+) -> Result<bool> {
+    let path = audio_path(root, relative)?;
+    if path.exists() {
+        return Ok(false);
+    }
+    let bytes = download(client, pairing, "audio", &item.object).await?;
+    if bytes.len() as u64 != item.size || digest(&bytes) != item.hash {
+        return Err("Audio content verification failed".into());
+    }
+    // Recheck after the network await; do not overwrite newly recorded audio.
+    let path = audio_path(root, relative)?;
+    if path.exists() {
+        return Err("Audio changed during sync; retry".into());
+    }
+    // Persist without clobbering a take created during the transfer.
+    let parent = path.parent().ok_or("Missing audio parent")?;
+    fs::create_dir_all(parent).map_err(err)?;
+    let mut temp = tempfile::NamedTempFile::new_in(parent).map_err(err)?;
+    temp.write_all(&bytes).map_err(err)?;
+    temp.as_file().sync_all().map_err(err)?;
+    temp.persist_noclobber(&path).map_err(err)?;
+    Ok(true)
+}
+
+/// Download only the named recordings from the acknowledged-or-newer
+/// manifest. The relay worker uses it instead of mirroring the whole archive.
+async fn fetch_audio(
+    root: &Path,
+    config: &Config,
+    client: &Client,
+    audio_paths: &[String],
+) -> Result<Vec<String>> {
+    let head = checked_head(client, &config.pairing).await?;
+    let manifest = load_manifest(client, &config.pairing, &head, &config.pin).await?;
+    let mut fetched = Vec::new();
+    for relative in audio_paths {
+        if let Some(item) = manifest.audio.get(relative) {
+            if fetch_audio_item(root, client, &config.pairing, relative, item).await? {
+                fetched.push(relative.clone());
+            }
+        }
+    }
+    Ok(fetched)
 }
 
 async fn exchange_folder(
@@ -607,7 +727,7 @@ async fn exchange_folder(
 ) -> Result<(bool, Vec<String>)> {
     let mut changed = false;
     for _ in 0..4 {
-        let before = client.head().await?;
+        let before = checked_head(client, &config.pairing).await?;
         let remote = load_manifest(client, &config.pairing, &before, &config.pin).await?;
         let repo = crate::ensure_git_repo(root)?;
         crate::set_audio_git_exclusion(&repo, true)?;
