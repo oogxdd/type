@@ -130,6 +130,7 @@ impl TypeApp {
         if self.locked
             || self.busy
             || self.sync_start_task.is_some()
+            || type_core::adapters::mailbox_sync::enabled(&self.backend.env, &self.backend.root)
             || !type_core::local_sync_auto_start_enabled(&self.backend.env)
         {
             return;
@@ -224,6 +225,49 @@ impl TypeApp {
     ) -> Result<(), String> {
         self.flush(false, cx)?;
         match choice {
+            Choice::UseRelay | Choice::RelayConnect | Choice::RelayPair | Choice::RelaySync => {
+                use type_core::{
+                    adapters::mailbox_sync::MailboxAdapter,
+                    application::mailbox_sync::MailboxUseCases,
+                    domain::mailbox_sync::MailboxAction,
+                };
+                let action = match choice {
+                    Choice::RelayConnect => MailboxAction::Configure {
+                        secret_code: cx
+                            .read_from_clipboard()
+                            .and_then(|item| item.text())
+                            .ok_or("Copy the relay code first")?,
+                    },
+                    Choice::UseRelay => MailboxAction::UseRelay,
+                    Choice::RelayPair => MailboxAction::Pairing,
+                    _ => MailboxAction::Sync,
+                };
+                self.run_job("Connecting to relay…", window, cx, move |b| {
+                    let service = MailboxUseCases::new(MailboxAdapter::new(b.env.clone()));
+                    let activate = matches!(
+                        action,
+                        MailboxAction::Configure { .. } | MailboxAction::UseRelay
+                    );
+                    let status = service.execute(action)?;
+                    if activate {
+                        let server = LocalSyncUseCases::new(LocalSyncAdapter::new(b.env)).stop()?;
+                        let mut result =
+                            ResultData::message("Relay enabled. Sync will start automatically.");
+                        result.server = Some(server);
+                        return Ok(result);
+                    }
+                    if let Some(code) = status.pairing_secret {
+                        let mut result =
+                            ResultData::processing("Secret relay code copied. Keep it private.");
+                        result.clipboard = Some(code);
+                        return Ok(result);
+                    }
+                    Ok(ResultData::message(format!(
+                        "Relay synced · revision {}",
+                        status.revision
+                    )))
+                })
+            }
             Choice::Pull => self.run_job("Pulling…", window, cx, |b| {
                 let status =
                     GitSyncUseCases::new(GitSyncAdapter::new(b.env)).pull(GitSyncArgs {
@@ -259,9 +303,23 @@ impl TypeApp {
             Choice::Server | Choice::StopServer => {
                 let start = matches!(choice, Choice::Server);
                 self.run_job("Updating phone sync…", window, cx, move |b| {
-                    let service = LocalSyncUseCases::new(LocalSyncAdapter::new(b.env));
+                    let service = LocalSyncUseCases::new(LocalSyncAdapter::new(b.env.clone()));
                     let status = if start {
-                        service.start()?
+                        let server = service.start()?;
+                        if type_core::adapters::mailbox_sync::configured(&b.env, &b.root) {
+                            use type_core::{
+                                adapters::mailbox_sync::MailboxAdapter,
+                                application::mailbox_sync::MailboxUseCases,
+                                domain::mailbox_sync::MailboxAction,
+                            };
+                            if let Err(error) = MailboxUseCases::new(MailboxAdapter::new(b.env))
+                                .execute(MailboxAction::UseP2p)
+                            {
+                                let _ = service.stop();
+                                return Err(error);
+                            }
+                        }
+                        server
                     } else {
                         service.stop()?
                     };

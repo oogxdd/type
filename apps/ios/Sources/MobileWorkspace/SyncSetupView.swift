@@ -10,6 +10,10 @@ struct SyncSetupView: View {
     let desktop: String?
     @Binding var invitation: URL?
     let scanOnOpen: Bool
+    let info: SyncInfo?
+    let selectRelay: ((Bool) async throws -> Void)?
+    private var supportsRelay: Bool { selectRelay != nil }
+    @State private var switching = false
     /// The owner's pairing steps while one runs, also after coming back.
     var progress: SyncInfo.Steps? = nil
     let pair: (String) async throws -> Void
@@ -28,7 +32,41 @@ struct SyncSetupView: View {
 
     var body: some View {
             Form {
-                if busy {
+                if let info, let selectRelay, mode == .setup {
+                    Section {
+                        Picker("Sync mode", selection: Binding(
+                            get: { info.relay },
+                            set: { value in
+                                guard !switching, value != info.relay else { return }
+                                switching = true
+                                notice = nil
+                                Task {
+                                    defer { switching = false }
+                                    do { try await selectRelay(value) }
+                                    catch { notice = error.localizedDescription }
+                                }
+                            }
+                        )) {
+                            Text("P2P").tag(false)
+                            Text("Relay").tag(true)
+                        }
+                        .pickerStyle(.segmented)
+                        .disabled(busy || switching || !info.desktopConfigured || !info.relayConfigured)
+                    } header: {
+                        Text("Sync mode")
+                    } footer: {
+                        if !info.desktopConfigured {
+                            Text("Scan a desktop QR code for P2P. Paste a relay device code for Relay.")
+                        } else if !info.relayConfigured {
+                            Text("Paste a relay device code to sync while your Mac is offline.")
+                        } else {
+                            Text("Choose the same mode on your Mac. Both connections stay saved.")
+                        }
+                    }
+                }
+                if switching {
+                    ProgressView("Switching sync mode…")
+                } else if busy {
                     Section {
                         if let progress {
                             SyncStatusLines(info: SyncInfo(paired: false, pairing: progress), font: .body, detailed: true)
@@ -61,15 +99,15 @@ struct SyncSetupView: View {
                         LabeledContent("Desktop", value: target.desktop)
                         Button("Pair desktop") { submit(link) }
                     } else {
-                        if paired { LabeledContent("Paired desktop", value: desktop ?? "Desktop") }
+                        if paired { LabeledContent("Connected to", value: desktop ?? "Desktop") }
                         Button { Task { await openCamera() } } label: { Label("Scan desktop QR", systemImage: "qrcode.viewfinder") }
                     }
                     if mode == .paste {
-                        SecureField("Paste pairing link", text: $link)
+                        SecureField(supportsRelay ? "Desktop link or relay device code" : "Paste pairing link", text: $link)
                             .textInputAutocapitalization(.never).autocorrectionDisabled()
-                        Button("Pair desktop") { submit(link) }.disabled(link.isEmpty)
+                        Button("Connect") { submit(link) }.disabled(link.isEmpty)
                     } else if mode != .invitation {
-                        Button("Paste pairing link") { mode = .paste; notice = nil }
+                        Button(supportsRelay ? "Paste desktop link or relay code" : "Paste pairing link") { mode = .paste; notice = nil }
                     }
                     if mode == .setup {
                         Button("Copy sync diagnostics") {

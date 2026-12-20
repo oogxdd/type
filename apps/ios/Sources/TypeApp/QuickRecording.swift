@@ -15,13 +15,14 @@ import UIKit
 /// recordings. One that could not be filed, or a journal cut off by a crash,
 /// is filed with the next take or when Type next opens.
 @MainActor enum QuickRecording {
-    private static var folder: URL { Library.root.appendingPathComponent("Quick recordings") }
+    private static var folder: URL { RecordingOutbox.folder }
     /// The take while it records and until its file is closed.
     private static var take: URL?
     private static var stopping = false
-    private static var filing: Task<Void, Never>?
+    private static var filing: Task<Bool, Never>?
 
     static var isActive: Bool { take != nil }
+    static var activePath: String? { take?.path }
 
     /// At launch: Stop on the card and interruptions reach a take that runs
     /// with no window open.
@@ -40,7 +41,7 @@ import UIKit
 
     /// The Lock Screen control: record, or stop what is recording.
     static func toggle() async throws {
-        if isActive { return stop() }
+        if isActive { await stop()?.value; return }
         if AICall.isActive { return QuickRecordingLog.add("Not recording during an AI call") }
         if Library.microphone.recording {
             // A take started on the page: the page files it, as on Stop.
@@ -55,7 +56,8 @@ import UIKit
             // out of step, Record for Stop. `stop` clears the card and files
             // what the journal kept.
             QuickRecordingLog.add("Stop pressed for a take that ended with Type")
-            return stop()
+            await stop()?.value
+            return
         }
         try await start()
     }
@@ -72,10 +74,15 @@ import UIKit
             QuickRecordingLog.add("No microphone permission")
             throw CaptureFailure.message("Open Type Swift once and allow the microphone.")
         }
-        let url = folder.appendingPathComponent("\(Int(Date().timeIntervalSince1970 * 1000)).m4a")
+        let createdMS = Int64(Date().timeIntervalSince1970 * 1000)
+        let url = folder.appendingPathComponent("\(createdMS)-\(UUID().uuidString).m4a")
         take = url // Before any wait: a second tap meanwhile does nothing.
         do {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            _ = try Library.open()
+            let scope = try await RecordingOutbox.scope()
+            guard take == url, !stopping else { return }
+            _ = try RecordingOutbox.record(url, scope: scope, createdMS: createdMS)
             // A card left by a run that ended without Stop would keep its old timer.
             for stale in Activity<RecordingActivityAttributes>.activities {
                 await stale.end(nil, dismissalPolicy: .immediate)
@@ -94,12 +101,11 @@ import UIKit
         // Stopped while starting (an interruption): `stop` cleared the take.
         guard take == url, microphone.recording else {
             QuickRecordingLog.add("Stopped while starting")
-            if take == url { take = nil } else if microphone.recording { microphone.stop() }
+            if take == url { take = nil } else if microphone.recording { microphone.stop(encode: false) }
             RecordingLiveActivity.end()
             return
         }
         QuickRecordingLog.add("Recording")
-        fileLeftovers()
     }
 
     /// A recording card (not a call's) up while this process records nothing.
@@ -120,87 +126,130 @@ import UIKit
 
     /// With no take, a Stop came from a card left by a run that ended
     /// without one: it goes, and what that run recorded is filed.
-    static func stop() {
-        guard take != nil else {
+    @discardableResult static func stop() -> Task<Void, Never>? {
+        guard let destination = take else {
             if !Library.microphone.recording {
                 QuickRecordingLog.add("Stop with nothing recording")
                 RecordingLiveActivity.end()
+                SyncWake.ensureRecordingWake()
                 fileLeftovers()
             }
-            return
+            return nil
         }
-        guard !stopping else { return }
+        guard !stopping else { return nil }
         stopping = true
-        QuickRecordingLog.add("Stop")
-        let grace = BackgroundGrace("File quick recording")
-        let closed = Library.microphone.stop()
-        RecordingLiveActivity.end()
-        Task {
-            defer { grace.end() }
+        let id = (try? RecordingOutbox.entry(for: destination))?.id ?? "unknown"
+        QuickRecordingLog.add("Stop (\(id))")
+        let deadline = ContinuousClock.now.advanced(by: BackgroundSave.budget)
+        let grace = BackgroundGrace("File quick recording") {
+            if let library = try? Library.open() { library.sync.cancelDelivery() }
+        }
+        let closed = Library.microphone.stop(encode: false)
+        return Task {
             await closed?.value
+            RecordingLiveActivity.end()
             take = nil
             stopping = false
-            await fileLeftovers().value
+            SyncWake.ensureRecordingWake()
+            QuickRecordingLog.add("PCM closed (\(id))")
+            let local = filePending(only: destination)
+            Task {
+                defer { grace.end() }
+                if await local.value, let library = try? Library.open() {
+                    await sync(library.sync, deadline: deadline)
+                }
+            }
         }
     }
 
-    /// Queued after any pass still running, so a take closed meanwhile is seen.
-    @discardableResult static func fileLeftovers() -> Task<Void, Never> {
+    static func fileLeftovers() {
+        let local = filePending()
+        Task {
+            if await local.value, let library = try? Library.open() {
+                await sync(library.sync)
+            }
+        }
+    }
+
+    /// Wait for disk work only. The next Stop can file while a sync is running.
+    @discardableResult static func filePending(only destination: URL? = nil) -> Task<Bool, Never> {
         let previous = filing
         let pass = Task {
-            await previous?.value
-            await fileAll()
+            _ = await previous?.value
+            return await fileAll(only: destination)
         }
         filing = pass
         return pass
     }
 
-    private static func fileAll() async {
-        let files = FileManager.default
-        let active = take?.path
-        func listed(_ suffix: String) -> [URL] {
-            ((try? files.contentsOfDirectory(atPath: folder.path)) ?? []).filter { $0.hasSuffix(suffix) }.sorted()
-                .map { folder.appendingPathComponent($0) }.filter { $0.path != active }
-        }
-        // Journals of takes that never closed (crash, force quit, dead battery).
-        for journal in listed(".m4a.caf") {
-            let destination = journal.deletingPathExtension()
-            guard destination.path != active else { continue }
-            QuickRecordingLog.add(await RecordingJournal.recover(at: destination)
-                ? "Recovered a take that ended with Type"
-                : "A take that ended with Type held no audio")
-        }
-        let takes = listed(".m4a")
-        guard !takes.isEmpty, let library = try? Library.open() else { return }
-        let options = #"{"mime_type":"audio/mp4","folder_path":"_system/stream"}"#
-        struct Saved: Decodable { let note_path: String }
-        var filed = false
-        for url in takes {
-            let saved: String
-            do { saved = try await saveAudioRecordingFromFile(sourcePath: url.path, argsJson: options) } catch {
-                QuickRecordingLog.add("Could not file a take: \(QuickRecordingLog.describe(error))")
-                continue
+    private static func fileAll(only destination: URL?) async -> Bool {
+        let pending = destination.map { [$0] } ?? (try? RecordingOutbox.destinations()) ?? []
+        guard !pending.isEmpty,
+              let library = try? Library.open(), let scope = try? await RecordingOutbox.scope() else { return false }
+        var ready = false
+        for url in pending where url.path != activePath {
+            do {
+                let createdMS = Int64(url.deletingPathExtension().lastPathComponent)
+                    ?? Int64(Date().timeIntervalSince1970 * 1000)
+                var entry = try RecordingOutbox.entry(for: url)
+                    ?? RecordingOutbox.record(url, scope: scope, createdMS: createdMS)
+                guard entry.matches(scope) else { continue }
+                if entry.delivery != nil {
+                    ready = true
+                    continue
+                }
+                guard try await RecordingJournal.finalizePending(at: url) else {
+                    try RecordingOutbox.remove(url)
+                    continue
+                }
+                struct Capture: Encodable {
+                    let id: String
+                    let created_ms: Int64
+                    let expected_root: String
+                }
+                struct Options: Encodable { let quick_capture: Capture }
+                struct Saved: Decodable { let note_path: String; let audio_path: String }
+                let capture = Capture(id: entry.id, created_ms: entry.createdMS, expected_root: scope.root)
+                let options = try JSONEncoder().encode(Options(quick_capture: capture))
+                let saved = try await saveAudioRecordingFromFile(
+                    sourcePath: url.path, argsJson: String(decoding: options, as: UTF8.self)
+                )
+                let paths = try JSONDecoder().decode(Saved.self, from: Data(saved.utf8))
+                entry.delivery = .init(id: entry.id, note_path: paths.note_path, audio_path: paths.audio_path)
+                try RecordingOutbox.save(entry, for: url)
+                try? FileManager.default.removeItem(at: url)
+                ready = true
+                QuickRecordingLog.add("Filed into Stream (\(entry.id))")
+                library.model.noteChanged(paths.note_path)
+                library.transcription.recordingSaved(paths.note_path)
+            } catch {
+                let error = error as NSError
+                QuickRecordingLog.add("Quick recording still pending [\(error.domain) \(error.code)]")
             }
-            guard let note = try? JSONDecoder().decode(Saved.self, from: Data(saved.utf8)) else { continue }
-            QuickRecordingLog.add("Filed into Stream")
-            try? files.removeItem(at: url)
-            library.model.noteChanged(note.note_path)
-            library.transcription.recordingSaved(note.note_path)
-            filed = true
         }
-        if filed { await sync(library.sync) }
+        return ready
     }
 
     /// A new note (a take, an AI call's transcript) goes to the desktop now if Type is in the background, as
     /// when it leaves the foreground: timers do not run while it is suspended.
-    static func sync(_ sync: LibrarySync) async {
-        if sync.pairing == nil { await sync.load() }
-        sync.auto.schedule(.action)
-        guard UIApplication.shared.applicationState == .background else { return }
+    static func sync(_ sync: LibrarySync, deadline: ContinuousClock.Instant? = nil) async {
+        if !sync.connected { await sync.load() }
+        sync.discardLocalRecordingDeliveries()
+        sync.auto.scheduleQuickRecording(relay: sync.relay)
+        guard UIApplication.shared.applicationState != .active else { return }
+        let deadline = deadline ?? ContinuousClock.now.advanced(by: BackgroundSave.budget)
+        guard ContinuousClock.now < deadline else { return }
+        sync.recordingDeadline = deadline
+        defer { sync.recordingDeadline = nil }
         sync.auto.suspend() // Resumed when Type comes to the foreground.
         SyncWake.update(sync)
+        if sync.relay { QuickRecordingLog.add("Trying encrypted relay") }
         let work = Task { await sync.auto.syncBeforeSuspend() }
-        await BackgroundSave.wait(for: work, within: BackgroundSave.budget)
+        await BackgroundSave.wait(for: work, within: ContinuousClock.now.duration(to: deadline))
+        if ContinuousClock.now >= deadline { sync.cancelDelivery() }
         SyncWake.update(sync)
+        if sync.relay {
+            QuickRecordingLog.add(sync.auto.isOwed ? "Relay upload pending" : "Relay sync complete")
+        }
     }
 }

@@ -9,3 +9,5 @@ pub mod security;
 pub mod workspace;
 
 pub mod tag_registry;
+
+pub mod mailbox_sync;

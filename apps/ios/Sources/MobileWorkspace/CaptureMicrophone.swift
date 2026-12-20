@@ -48,12 +48,13 @@ private actor RecordingDevice {
 
     /// True when a recording was closed and encoded into a non-empty file.
     /// A journal that fails to encode stays for `RecordingJournal.recover`.
-    func stop() -> Bool {
+    func stop(encode: Bool) -> Bool {
         guard let recorder, let destination else { return false }
         recorder.stop()
         self.recorder = nil
         self.destination = nil
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        guard encode else { return false }
         return (try? RecordingJournal.finalize(recorder.url, into: destination)) ?? false
     }
 }
@@ -62,9 +63,12 @@ private actor RecordingDevice {
 /// (a Lock Screen Stop or an interruption leaves the app in the background).
 @MainActor public final class BackgroundGrace {
     private var token = UIBackgroundTaskIdentifier.invalid
-    public init(_ name: String) {
+    public init(_ name: String, onExpiration: @escaping @MainActor () -> Void = {}) {
         token = UIApplication.shared.beginBackgroundTask(withName: name) { [weak self] in
-            MainActor.assumeIsolated { self?.end() }
+            MainActor.assumeIsolated {
+                self?.end()
+                onExpiration()
+            }
         }
     }
     public func end() {
@@ -125,7 +129,7 @@ private actor RecordingDevice {
 
     /// Changes the button in the tap handler. File consumers and subsequent
     /// starts await the same close before reading or moving the AAC file.
-    @discardableResult public func stop() -> Task<Void, Never>? {
+    @discardableResult public func stop(encode: Bool = true) -> Task<Void, Never>? {
         guard request != nil else { return finishing }
         request = nil
         recording = false
@@ -136,7 +140,7 @@ private actor RecordingDevice {
         finishing = Task { [device] in
             defer { grace.end() }
             await previous?.value
-            if await device.stop() { savedTakes += 1 }
+            if await device.stop(encode: encode) { savedTakes += 1 }
         }
         return finishing
     }

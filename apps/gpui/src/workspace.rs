@@ -118,14 +118,15 @@ impl TypeApp {
         // navigation work consistently rather than only for unmatched keys.
         app.subscriptions
             .push(cx.observe(&pane_state, |_, _, cx| cx.notify()));
-        app.subscriptions.push(
-            cx.subscribe(&transcription_search, |this, _, event: &InputEvent, cx| {
+        app.subscriptions.push(cx.subscribe(
+            &transcription_search,
+            |this, _, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
                     this.recordings_page = 0;
                 }
                 cx.notify()
-            }),
-        );
+            },
+        ));
         let owner = cx.weak_entity();
         let app_window = window.window_handle();
         app.subscriptions
@@ -227,6 +228,7 @@ impl TypeApp {
         }
         app.poll_task = Some(cx.spawn_in(window, async move |view, cx| {
             let mut fallback_ticks = 0;
+            let mut relay_ticks = 150;
             loop {
                 // Cheap channel drain, not a note/body scan. Pushes coalesce to
                 // one reconcile; requests to flush are answered before Git locks.
@@ -234,11 +236,26 @@ impl TypeApp {
                     .timer(Duration::from_millis(200))
                     .await;
                 fallback_ticks += 1;
+                relay_ticks += 1;
                 if view
                     .update_in(cx, |this, window, cx| {
                         this.tick_writing(cx);
                         this.drain_sync_events(window, cx);
                         if !this.locked && !this.busy && !this.recording {
+                            if relay_ticks >= 150 {
+                                relay_ticks = 0;
+                                if type_core::adapters::mailbox_sync::enabled(
+                                    &this.backend.env,
+                                    &this.backend.root,
+                                ) {
+                                    if let Err(error) =
+                                        this.execute_job(commands::Choice::RelaySync, window, cx)
+                                    {
+                                        this.error = Some(error);
+                                    }
+                                    return;
+                                }
+                            }
                             if fallback_ticks >= 75 {
                                 this.refresh_pending = true;
                             }

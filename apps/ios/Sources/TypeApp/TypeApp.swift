@@ -89,6 +89,18 @@ import TypeCoreAdapter
 }
 
 final class TypeAppDelegate: NSObject, UIApplicationDelegate {
+    func applicationProtectedDataDidBecomeAvailable(_ application: UIApplication) {
+        guard RecordingOutbox.hasPending else { return }
+        SyncWake.ensureRecordingWake()
+        QuickRecording.fileLeftovers()
+    }
+
+    func application(_ application: UIApplication,
+                     handleEventsForBackgroundURLSession identifier: String,
+                     completionHandler: @escaping () -> Void) {
+        RelayUpload.shared.wake(identifier: identifier, completionHandler: completionHandler)
+    }
+
     func application(_ application: UIApplication,
                      didFinishLaunchingWithOptions options: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
         // BackgroundTasks wants its handlers before launch ends.

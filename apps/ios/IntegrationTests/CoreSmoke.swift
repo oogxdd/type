@@ -14,6 +14,16 @@ import TypeCoreBindings
         defer { try? files.removeItem(at: fixture) }
         let repository = try RustNotesRepository(appData: fixture.appendingPathComponent("app"),
                                                  documents: fixture.appendingPathComponent("Documents"))
+        struct Relay: Decodable { let configured: Bool; let enabled: Bool; let revision: UInt64 }
+        let status = try await mailboxSync(argsJson: #"{"action":"status"}"#)
+        let relay = try JSONDecoder().decode(Relay.self, from: Data(status.utf8))
+        precondition(!relay.configured && !relay.enabled && relay.revision == 0)
+        do {
+            _ = try await mailboxSync(argsJson: #"{"action":"background_sync"}"#)
+            fatalError("An unpaired library cannot send recordings")
+        } catch CoreError.Failure(let message) {
+            precondition(message.contains("No sync peer configured"))
+        }
         let path = try await repository.create(folder: "_system/stream", body: "Привет 👋\n日本語")
         let body = try await repository.read(path: path)
         precondition(body == "Привет 👋\n日本語")

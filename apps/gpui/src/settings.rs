@@ -1183,13 +1183,17 @@ impl TypeApp {
             Section::Sync => {
                 let diagnostic_env = self.backend.env.clone();
                 let running = self.phone_sync_running();
+                let relay_active = type_core::adapters::mailbox_sync::enabled(
+                    &self.backend.env,
+                    &self.backend.root,
+                );
                 let mut phone = self
                     .settings_card(
-                        "Phone sync",
+                        "P2P · Phone sync",
                         if running {
                             "Scan the pairing code on your phone."
                         } else {
-                            "Start phone sync to generate a pairing code."
+                            "Select P2P to host this library on your Mac and show its pairing code."
                         },
                         cx,
                     )
@@ -1197,8 +1201,8 @@ impl TypeApp {
                         h_flex()
                             .flex_wrap()
                             .gap_2()
-                            .child(
-                                if running {
+                            .when(running, |row| {
+                                row.child(
                                     self.command_button(
                                         "server-stop",
                                         "Stop phone sync",
@@ -1206,17 +1210,9 @@ impl TypeApp {
                                         cx,
                                     )
                                     .outline()
-                                } else {
-                                    self.command_button(
-                                        "server-start",
-                                        "Start phone sync",
-                                        Choice::Server,
-                                        cx,
-                                    )
-                                    .primary()
-                                }
-                                .disabled(self.busy),
-                            )
+                                    .disabled(self.busy),
+                                )
+                            })
                             .child(
                                 Button::new("sync-diagnostics-copy")
                                     .small()
@@ -1363,7 +1359,80 @@ impl TypeApp {
                     }
                     git = git.child(self.command_button("ssh", "Copy SSH key", Choice::Ssh, cx));
                 }
-                settings = settings.child(phone).child(git);
+                let connected = type_core::adapters::mailbox_sync::configured(
+                    &self.backend.env,
+                    &self.backend.root,
+                );
+                let relay = self.settings_card("Encrypted relay", if relay_active {
+                    "Sync runs every 30 seconds. Keep a private copy of the device code. Anyone with it can read and change this library."
+                } else if connected {
+                    "Relay is paused. Your device code and sync history are saved."
+                } else {
+                    "Copy a server setup code or a secret device code, then connect to sync this folder and its recordings."
+                }, cx);
+                let relay = if connected {
+                    relay.child(
+                        h_flex()
+                            .gap_2()
+                            .flex_wrap()
+                            .when(relay_active, |row| {
+                                row.child(self.command_button(
+                                    "relay-sync",
+                                    "Sync now",
+                                    Choice::RelaySync,
+                                    cx,
+                                ))
+                            })
+                            .child(self.command_button(
+                                "relay-pair",
+                                "Copy secret device code",
+                                Choice::RelayPair,
+                                cx,
+                            )),
+                    )
+                } else {
+                    relay.child(self.command_button(
+                        "relay-connect",
+                        "Connect from clipboard",
+                        Choice::RelayConnect,
+                        cx,
+                    ))
+                };
+                let mode = if relay_active {
+                    "Sync mode · Relay"
+                } else if running {
+                    "Sync mode · P2P"
+                } else {
+                    "Sync paused"
+                };
+                let p2p = self.command_button("server-start", "P2P", Choice::Server, cx);
+                let via_relay = self.command_button("use-relay", "Relay", Choice::UseRelay, cx);
+                let modes = h_flex()
+                    .gap_2()
+                    .child(
+                        if running {
+                            p2p.primary()
+                        } else {
+                            p2p.outline()
+                        }
+                        .disabled(self.busy || running),
+                    )
+                    .child(
+                        if relay_active {
+                            via_relay.primary()
+                        } else {
+                            via_relay.outline()
+                        }
+                        .disabled(self.busy || relay_active || !connected),
+                    );
+                let selector = self.settings_card(mode,
+                    "Choose the same mode on your phone. Switching stops the other mode and keeps both connections saved.", cx)
+                    .child(modes);
+                settings = settings
+                    .child(selector)
+                    .child(relay)
+                    .child(phone)
+                    .child(git);
             }
             Section::Transcription => {
                 settings = settings.child(self.render_transcription_settings(cx));

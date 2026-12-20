@@ -235,6 +235,81 @@ pub struct RecordingsAdapter {
 }
 
 impl RecordingsAdapter {
+    /// Retry a Lock Screen capture after the caller lost the response or the
+    /// process stopped between writing the audio and committing the note.
+    pub fn save_quick_capture(
+        &self,
+        root: &Path,
+        source: &Path,
+        capture_id: &str,
+        created_ms: i64,
+    ) -> Result<RecordingWriteResult, String> {
+        crate::ensure_security_unlocked_for_app(&self.app)?;
+        let id = Uuid::parse_str(capture_id)
+            .map_err(|error| error.to_string())?
+            .to_string();
+        let folder = root.join(STREAM_FOLDER);
+        let storage = recording_storage_root(root);
+        let note = folder.join(format!("{id}.md"));
+        let audio = storage.join(format!("{AUDIO_FILE_NAME_PREFIX}-{id}.m4a"));
+        let audio_relative = strip_root(root, &audio);
+        let bytes = fs::read(source).map_err(|error| error.to_string())?;
+        validate_audio_payload(&bytes, "m4a")?;
+        crate::application::workspace::with_workspace_write(root, || {
+            fs::create_dir_all(&folder).map_err(|error| error.to_string())?;
+            fs::create_dir_all(&storage).map_err(|error| error.to_string())?;
+            let canonical_root = root.canonicalize().map_err(|error| error.to_string())?;
+            for parent in [&folder, &storage] {
+                if parent.canonicalize().map_err(|error| error.to_string())?
+                    != canonical_root.join(parent.strip_prefix(root).map_err(|error| error.to_string())?)
+                {
+                    return Err("Quick recording storage cannot use symlinks.".into());
+                }
+            }
+            let existing = match fs::read_to_string(&note) {
+                Ok(raw) => {
+                    let (front, _) = parse_note_front_matter(&raw);
+                    if front.id.as_deref() != Some(&id)
+                        || front.recording_audio_path.as_deref() != Some(&audio_relative)
+                    {
+                        return Err("Quick recording note path is already in use.".into());
+                    }
+                    true
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+                Err(error) => return Err(error.to_string()),
+            };
+            match fs::read(&audio) {
+                Ok(old) if old == bytes => {}
+                Ok(_) => return Err("Quick recording audio path is already in use.".into()),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    persist_quick_capture(&audio, &bytes)?;
+                }
+                Err(error) => return Err(error.to_string()),
+            }
+            if !existing {
+                let front = NoteFrontMatter {
+                    id: Some(id),
+                    created_ms: Some(created_ms),
+                    updated_ms: Some(created_ms),
+                    note_type: Some(RECORDING_FRONTMATTER_TYPE.to_string()),
+                    recording_audio_path: Some(audio_relative.clone()),
+                    transcription_status: Some(RECORDING_STATUS_PENDING.to_string()),
+                    transcription_updated_ms: Some(created_ms),
+                    ..Default::default()
+                };
+                let body = crate::encrypt_note_body_for_write(&recording_initial_body())?;
+                let text = crate::render_note_with_front_matter(&front, &body);
+                persist_quick_capture(&note, text.as_bytes())?;
+            }
+            Ok(RecordingWriteResult {
+                folder_path: STREAM_FOLDER.to_string(),
+                note_path: strip_root(root, &note),
+                audio_path: audio_relative,
+            })
+        })
+    }
+
     pub fn new(app: AppEnv) -> Self {
         Self { app }
     }
@@ -350,6 +425,25 @@ impl RecordingsAdapter {
         })
     }
 }
+
+fn persist_quick_capture(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    use std::io::Write;
+
+    let mut file = tempfile::NamedTempFile::new_in(path.parent().ok_or("Missing capture folder")?)
+        .map_err(|error| error.to_string())?;
+    file.write_all(bytes).map_err(|error| error.to_string())?;
+    file.as_file()
+        .sync_all()
+        .map_err(|error| error.to_string())?;
+    file.persist_noclobber(path)
+        .map_err(|error| error.to_string())?;
+    #[cfg(unix)]
+    fs::File::open(path.parent().unwrap())
+        .and_then(|directory| directory.sync_all())
+        .map_err(|error| error.to_string())?;
+    Ok(())
+}
+
 
 impl RecordingsGateway for RecordingsAdapter {
     type NativeCapabilities = NativeRecorderCapabilities;
@@ -1660,6 +1754,40 @@ mod tests {
         assert!(validate_audio_payload(&valid, "m4a").is_ok());
         assert!(validate_audio_payload(&interrupted, "m4a").is_err());
         assert!(validate_audio_payload(&interrupted, "webm").is_ok());
+    }
+
+    #[test]
+    fn quick_capture_reuses_a_partial_import_and_preserves_a_saved_note_on_retry() {
+        use super::*;
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let app = AppEnv::new(root.join("app"));
+        crate::ensure_security_unlocked_for_app(&app).unwrap();
+        let adapter = RecordingsAdapter::new(app);
+        let source = root.join("quick.m4a");
+        fs::write(&source, b"\0\0\0\x0cftypM4A \0\0\0\x08moov").unwrap();
+        let capture = Uuid::now_v7().to_string();
+        let storage = recording_storage_root(root);
+        fs::create_dir_all(&storage).unwrap();
+        let audio_path = storage.join(format!("audio-{capture}.m4a"));
+        fs::copy(&source, &audio_path).unwrap();
+
+        let saved = adapter
+            .save_quick_capture(root, &source, &capture, 42)
+            .unwrap();
+        assert_eq!(root.join(&saved.audio_path), audio_path);
+        let note = root.join(&saved.note_path);
+        let original = fs::read_to_string(&note).unwrap();
+        let edited = format!("{original}An edit after capture.\n");
+        fs::write(&note, &edited).unwrap();
+        let retry = adapter
+            .save_quick_capture(root, &source, &capture, 42)
+            .unwrap();
+        assert_eq!(retry.note_path, saved.note_path);
+        assert_eq!(retry.audio_path, saved.audio_path);
+        assert_eq!(fs::read_to_string(note).unwrap(), edited);
+        assert_eq!(fs::read_dir(storage).unwrap().count(), 1);
+        assert_eq!(fs::read_dir(root.join(STREAM_FOLDER)).unwrap().count(), 1);
     }
 
     // ── Phone cloud jobs (synthetic notes, loopback mock server only) ─────────
