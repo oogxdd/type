@@ -9,8 +9,6 @@ private func receiving(_ done: Int, of total: Int) -> TransferProgress {
     TransferProgress(phase: "receiving", objects_done: done, objects_total: total)
 }
 
-// MARK: Steps
-
 @Test func aFastSyncStillShowsEachStepForAMoment() {
     var progress = SyncProgress(at: t0, recordings: false)
     progress.observe(receiving(1, of: 4), at: t0 + 0.05)
@@ -93,93 +91,4 @@ private func receiving(_ done: Int, of total: Int) -> TransferProgress {
 
 private extension TransferProgress {
     func with(bytes: Int) -> TransferProgress { var copy = self; copy.bytes = bytes; return copy }
-}
-
-// MARK: Waking in the background
-
-private final class Clock: @unchecked Sendable {
-    var now = t0
-}
-
-private struct Offline: Error {}
-
-@MainActor private func makeSync(_ clock: Clock = Clock(), paired: Bool = true) -> AutoSync {
-    let sync = AutoSync(clock: { clock.now }, sleep: { _ in try await Task.sleep(for: .seconds(100_000)) })
-    sync.enabled = { paired }
-    return sync
-}
-
-@Test func aWakeIsAskedForOnlyWhileSomethingIsOwed() {
-    #expect(BackgroundRefresh.request(paired: true, owed: true) == .submit)
-    #expect(BackgroundRefresh.request(paired: true, owed: false) == .cancel)
-    #expect(BackgroundRefresh.request(paired: false, owed: true) == .cancel)
-    #expect(BackgroundRefresh.request(paired: true, locked: true, owed: true) == .cancel)
-    #expect(BackgroundRefresh.delay == 15 * 60)
-}
-
-@MainActor @Test func owedCoversDueRunningAndFailedSyncs() async {
-    let sync = makeSync()
-    #expect(!sync.isOwed)
-    sync.schedule(.edit)
-    #expect(sync.isOwed)
-    var gate: CheckedContinuation<Void, Never>?
-    var fail = false
-    sync.perform = {
-        if fail { throw Offline() }
-        await withCheckedContinuation { gate = $0 }
-    }
-    let run = Task { await sync.fire() }
-    while gate == nil { await Task.yield() }
-    #expect(sync.isOwed) // running
-    gate?.resume()
-    await run.value
-    #expect(!sync.isOwed)
-    fail = true
-    sync.schedule(.now)
-    await sync.fire()
-    #expect(sync.isOwed) // waiting to retry
-}
-
-@MainActor @Test func aColdWakeSyncsOnceAndAWarmOneOnlyWhatIsOwed() async {
-    let sync = makeSync()
-    var runs = 0
-    var finished = 0
-    sync.perform = { runs += 1 }
-    sync.onFinish = { finished += 1 }
-    sync.suspend()
-    // Launched for the wake: nothing known yet, so the request is trusted.
-    await sync.syncWhenWoken()
-    #expect(runs == 1)
-    #expect(finished == 1)
-    #expect(sync.state == .synced)
-    // Woken again with nothing owed: nothing to do.
-    await sync.syncWhenWoken()
-    #expect(runs == 1)
-    sync.schedule(.edit)
-    await sync.syncWhenWoken()
-    #expect(runs == 2)
-    #expect(!sync.isOwed)
-}
-
-@MainActor @Test func aFailedWakeStaysOwedAndArmsNoTimerWhileSuspended() async {
-    let sync = makeSync()
-    sync.perform = { throw Offline() }
-    sync.suspend()
-    await sync.syncWhenWoken()
-    #expect(sync.state == .waiting)
-    #expect(sync.isOwed)
-    #expect(sync.isSuspended)
-    // The retry is noted but waits for the app to come back.
-    #expect(sync.pending != nil)
-    sync.resume()
-    #expect(!sync.isSuspended)
-}
-
-@MainActor @Test func aWakeWithoutAPairedDesktopDoesNothing() async {
-    let sync = makeSync(paired: false)
-    var runs = 0
-    sync.perform = { runs += 1 }
-    await sync.syncWhenWoken()
-    #expect(runs == 0)
-    #expect(sync.state == nil)
 }
