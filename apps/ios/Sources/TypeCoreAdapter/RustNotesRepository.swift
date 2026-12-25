@@ -2,9 +2,11 @@ import Foundation
 import TypeDomain
 import TypeCoreBindings
 
+/// `NotesRepository` over the Rust core: encodes arguments, decodes its JSON.
 /// UniFFI async exports schedule filesystem work on Rust's blocking pool.
 /// No Markdown/frontmatter parsing is duplicated in Swift.
 public struct RustNotesRepository: NotesRepository {
+    /// Starts the core; once per process.
     public init(appData: URL, documents: URL) throws {
         try FileManager.default.createDirectory(at: appData, withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: documents, withIntermediateDirectories: true)
