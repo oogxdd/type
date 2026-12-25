@@ -43,6 +43,9 @@ final class GrokCall: AICallProvider, @unchecked Sendable {
         AICallVoice(id: "naksh", name: "Naksh", detail: "мужской, тёплый, индийский акцент"),
     ]
     /// No `style`: xAI says the instructions decide the words, not the sound.
+    /// No `cloning`: making a voice through the API needs an Enterprise
+    /// contract, and the console takes no ready recordings. One made there
+    /// is in `loadVoices` and works in the call.
     static let controls = AICallVoiceControls(speed: 0.7...1.5, midCall: true)
     let inputRate = 24_000.0
     let outputRate = 24_000.0
@@ -322,10 +325,11 @@ final class GrokCall: AICallProvider, @unchecked Sendable {
             }
             // The end of an answer he talked over says nothing about the next one.
             if let id = jsonString(response?["id"]), id == talk.dropped { break }
+            // Answered, and no words of his are still to come.
+            let settled = talk.transcribing == nil
             let owes = state.withLock { state in
                 defer { state.responding = false; state.owes = false }
-                // Answered: a turn without words was only noise.
-                if !state.speaking { state.turn = false }
+                if settled, !state.speaking { state.turn = false }
                 return state.owes && !state.speaking
             }
             if !talk.calls.isEmpty { finish(&talk, socket: socket, ask: true) }
@@ -366,6 +370,7 @@ final class GrokCall: AICallProvider, @unchecked Sendable {
             // The greeting, or the answer the lost connection still owed.
             if fresh { socket.send(["type": "response.create"]) }
             else if talk.owed { resume(socket) }
+            else { state.withLock { $0.voiceNews = "" } } // He is about to be heard again.
         }
         guard latest else { return nil }
         guard let echoed, echoed.lowercased() != wanted.lowercased() else {
@@ -537,15 +542,20 @@ final class GrokCall: AICallProvider, @unchecked Sendable {
                 guard let id = jsonString(voice["voice_id"]) else { return nil }
                 let gender = ["male": "мужской", "female": "женский"][jsonString(voice["gender"]) ?? ""]
                 return AICallVoice(id: id, name: jsonString(voice["name"]) ?? id,
-                                   detail: ["свой", gender].compactMap { $0 }.joined(separator: ", "))
+                                   detail: ["свой", gender].compactMap { $0 }.joined(separator: ", "), cloned: true)
             }
         let ids = Set(listed.map(\.id))
         let known = Set(voices.map(\.id))
         return own + voices.filter { ids.contains($0.id) } + listed.filter { !known.contains($0.id) }
     }
 
-    private static func get(_ path: String, key: String) async throws -> [String: Any] {
+    static func deleteVoice(key: String, id: String) async throws {
+        _ = try await get("custom-voices/\(id)", method: "DELETE", key: key)
+    }
+
+    private static func get(_ path: String, method: String = "GET", key: String) async throws -> [String: Any] {
         var request = URLRequest(url: AICallServer.url("https://\(server)/\(path)"), timeoutInterval: 15)
+        request.httpMethod = method
         request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
         let (data, response) = try await URLSession.shared.data(for: request)
         let body = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]

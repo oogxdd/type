@@ -22,7 +22,7 @@ import { createRequire } from "node:module"
 const { WebSocketServer } = createRequire(import.meta.url)("ws")
 const port = Number(process.argv[2] ?? 8812)
 const RATE = 24000, CHUNK = RATE / 10
-const voices = ["lux", "luna", "liora", "sal", "ara", "eve", "leo", "rex", "nova-new"]
+const voices = ["nlbqfwie", "lux", "luna", "liora", "sal", "ara", "eve", "leo", "rex", "nova-new"]
 const pitch = id => 200 + 40 * Math.max(0, voices.indexOf(id))
 const connections = {}
 const has = (key, flag) => key.split("-").includes(flag)
@@ -31,10 +31,14 @@ const keyOf = request => (request.headers.authorization ?? "").replace("Bearer "
 const server = http.createServer((request, response) => {
   const reply = (status, body) => response.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(body))
   const key = keyOf(request)
-  console.log(key, "GET", request.url)
+  console.log(key, request.method, request.url)
   if (has(key, "badkey")) return reply(400, { code: "invalid-argument", error: "Incorrect API key provided." })
   if (request.url.startsWith("/v1/tts/voices")) {
-    return reply(200, { voices: voices.map(id => ({ voice_id: id, name: id[0].toUpperCase() + id.slice(1), language: "en" })) })
+    return reply(200, { voices: voices.slice(1).map(id => ({ voice_id: id, name: id[0].toUpperCase() + id.slice(1), language: "en" })) })
+  }
+  if (request.method === "DELETE") {
+    if (request.url === "/v1/custom-voices/nlbqfwie") return reply(200, { deleted: true })
+    return reply(404, { code: "not-found", error: "Voice not found" })
   }
   if (request.url.startsWith("/v1/custom-voices")) {
     if (has(key, "novoice")) return reply(403, { code: "forbidden", error: "Not available in your region." })
@@ -69,7 +73,7 @@ function talk(ws, key) {
   send({ type: "ping", ping_timestamp: 7 })
   if (n === 1 && has(key, "cut")) setTimeout(() => { log("cut"); ws.terminate() }, 9000)
   // Flat, as xAI's own iOS sample reads it.
-  if (n === 1 && has(key, "max")) setTimeout(() => { send({ type: "error", code: "max_duration", message: "Max duration" }); ws.close() }, 7000)
+  if (n === 1 && has(key, "max")) setTimeout(() => { send({ type: "error", code: "max_duration", message: "Max duration" }); ws.close() }, 7700)
 
   function done(status) {
     const { id, item, timer } = answer

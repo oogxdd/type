@@ -44,7 +44,24 @@ docs.x.ai now redirects to docs.grok.com and the API is documented at `api.grok.
   If xAI echoed the new voice but kept the old sound, we would not notice.
 - Character is xAI's wording; gender was judged from the pitch of its samples. No voice is described as Russian;
   Eve and Leo have a British accent, Rigel Australian, Naksh Indian (in English at least).
-- Cloning is done in console.x.ai (up to 30, free), officially only in the US without Illinois.
+
+### A copy of a voice from a file: closed
+
+- **The API** (`POST /v1/custom-voices`, a file of up to 120 s) needs an
+  [Enterprise contract](https://docs.grok.com/developers/model-capabilities/audio/custom-voices); others get 403.
+  So `controls.cloning` is nil.
+- **The console** (console.x.ai → Voice Library) is free, up to 30 voices, but the speaker reads a passphrase aloud and
+  is compared with the recording. xAI: "You can't clone a voice from a pre-existing recording, and you can't clone
+  someone else's voice" ([news, 30 April 2026](https://grok.com/news/grok-custom-voices)). Only his own voice, live.
+- **Region:** the United States without Illinois. How that is enforced, and whether a copy made there can be used
+  from elsewhere, is not stated.
+- **In the live call:** yes. The guide shows a copy's ID as `voice` in the realtime `session.update`, "exactly like a
+  built-in voice", at no extra charge. Russian: the live call lists it and copies are promised "multilingual output",
+  but nothing names Russian for copies.
+- Quality: "about a minute" of speech is enough for them; 90–120 s is advised, under 30 s "may lack detail".
+- A copy made in the console appears in Settings after the voices are loaded (or by its ID). `DELETE
+  /v1/custom-voices/{id}` removes the voice and its audio (`ai-call --delete-voice ID`). Until then xAI keeps the
+  recording; its terms could not be opened from here (HTTP 403), so what else it may do with it is unchecked.
 
 ## Price, retention
 
@@ -57,9 +74,10 @@ docs.x.ai now redirects to docs.grok.com and the API is documented at `api.grok.
 
 `mocks/grok.mjs` (port 8812; its header lists the faults): greeting, two tools at once, barge-in, patient pause,
 voice and speed in mid-call with and without a locked voice, refused voice, refused silence, dropped connection,
-outage, `max_duration`, a server that never answers, no credit, voice list. This shows that the code follows the
+outage, `max_duration`, a server that never answers, no credit, voice list, a copied voice's ID in the call and its
+deletion. This shows that the code follows the
 documentation as read, not that xAI accepts it. From the real servers only the refusal of a wrong key was seen
 (HTTP 400).
 
 To check with a key: Russian, the voice change by ear, the silence setting, truncation errors in the log, whether
-no-credit really arrives as 403, how quickly a lost network is noticed.
+no-credit really arrives as 403.
