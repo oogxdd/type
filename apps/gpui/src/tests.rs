@@ -186,6 +186,7 @@ fn press(cx: &mut TestAppContext, window: AnyWindowHandle, keys: &str) {
 }
 
 fn synthetic_recording(f: &Fixture) -> type_core::RecordingWriteResult {
+    use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
     use type_core::*;
     let mut bytes = std::io::Cursor::new(Vec::new());
     let mut writer = hound::WavWriter::new(
