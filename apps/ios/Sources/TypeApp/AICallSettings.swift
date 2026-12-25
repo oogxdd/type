@@ -201,9 +201,10 @@ private struct AICallSettingsView: View {
             if controls.cloning != nil {
                 Button(cloning ? "Copying the voice…" : "Copy a Voice from a File") { choosingRecording = true }
                     .disabled(cloning || !saved.contains(model.vendor))
-                if voices.first(where: { $0.id == voice.voice })?.cloned == true {
-                    Button("Delete This Copy", role: .destructive) { deleteClone() }.disabled(cloning)
-                }
+            }
+            // Some vendors make copies only on their website; the app can still delete them.
+            if voices.first(where: { $0.id == voice.voice })?.cloned == true {
+                Button("Delete This Copy", role: .destructive) { deleteClone() }.disabled(cloning)
             }
         } header: {
             Text("Voice")
