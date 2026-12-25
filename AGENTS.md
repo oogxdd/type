@@ -25,6 +25,8 @@ remaining work. The user will test UI/feel; agents should verify functionality.
 - `packages/shared`, `packages/note-document`: platform-free domain/Markdown/tag
   contracts. Keep core and TS constants aligned.
 
+`docs/README.md` indexes all documents; finished ones go to `docs/archive/`.
+
 One root Cargo workspace/lock/target; npm workspaces for TypeScript packages.
 
 ## Module rules (in progress)

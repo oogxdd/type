@@ -165,3 +165,18 @@ continue here and not on the old branch.
   between P2P and relay does. Until then, `discardLocalRecordingDeliveries()`
   returns early in P2P mode, so filed quick recordings stay in the outbox.
   Probably a one-line fix; it needs a check on a device.
+- GPUI has no screen to tag selected text or to edit `.type/tags.json`; only
+  the Tauri app had them. `tag_menu` and `tag_selection` in
+  `apps/gpui/src/main.rs` are the unused start of one. Listed in `TODO.md`.
+- `scripts/generate-brand-assets.mjs` draws a different iOS icon from the
+  committed one. Do not run it before a release without looking.
+- Keep GitHub's Latest release at `desktop-v0.8.1`: installed Tauri copies
+  read their update feed from it.
+
+**`NotesModel` for step 5 (`type-session`)**
+
+The rules core must reproduce are documented at the top of
+`apps/ios/Sources/TypeDomain/NotesModel.swift`; its tests are the contract.
+In short: save 400 ms after the last keystroke, recovery file at most every
+300 ms, one flush at a time that loops until clean, no writes while a sync
+holds the note, and a changed file on disk becomes `incoming`, never lost.
