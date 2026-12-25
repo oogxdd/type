@@ -10,12 +10,13 @@ protocol can be checked in seconds without a phone. It reads made-up notes
 say -v Milena -o build/q.aiff "Что я писал про ржаной хлеб?"
 ./ai-call --model grok-voice-latest --say build/q.aiff --seconds 25 --out build/reply.wav
 ./ai-call --model gemini-4-live --voices     # the account's voices
+./ai-call --model elevenlabs --clone Мой=voice.m4a   # a voice from a recording; prints its ID
 ./ai-call --model elevenlabs --mic           # talk (headphones, or --echo-cancellation)
 ```
 
 `--say` repeats; each question waits `--gap` seconds (6). `--change 12=NAME`
 asks for another voice 12 s into the call. `--voice`, `--speed`, `--style` set
-it from the start. Output: a timed log, how long each answer took, the
+it from the start. `--patient` waits out long pauses, as a free conversation does. Output: a timed log, how long each answer took, the
 transcript, and the speech as a WAV file.
 
 Keys: `OPENAI_API_KEY`, `XAI_API_KEY`, `GOOGLE_API_KEY`, `ELEVENLABS_API_KEY`,

@@ -33,6 +33,9 @@ struct Options {
     var output = URL(fileURLWithPath: "reply.wav")
     var change: (at: Double, name: String)?
     var listVoices = false
+    var patient = false
+    var clone: (name: String, file: URL)?
+    var deleteVoice: String?
 }
 
 func options() -> Options {
@@ -62,6 +65,12 @@ func options() -> Options {
         case "--mic": options.microphone = true
         case "--echo-cancellation": options.echoCancellation = true
         case "--voices": options.listVoices = true
+        case "--patient": options.patient = true
+        case "--clone":
+            let parts = next(flag).split(separator: "=", maxSplits: 1).map(String.init)
+            guard parts.count == 2 else { fail("--clone NAME=FILE") }
+            options.clone = (parts[0], URL(fileURLWithPath: parts[1]))
+        case "--delete-voice": options.deleteVoice = next(flag)
         case "--change":
             let parts = next(flag).split(separator: "=", maxSplits: 1).map(String.init)
             guard parts.count == 2, let at = Double(parts[0]) else { fail("--change SECONDS=VOICE") }
@@ -185,6 +194,17 @@ if chosen.listVoices {
     } catch { fail(error.localizedDescription) }
 }
 
+if let clone = chosen.clone {
+    do {
+        let voice = try await chosen.model.type.cloneVoice(key: secret, name: clone.name, recording: clone.file)
+        print("\(voice.id)\t\(voice.name)")
+        exit(0)
+    } catch { fail(error.localizedDescription) }
+}
+if let id = chosen.deleteVoice {
+    do { try await chosen.model.type.deleteVoice(key: secret, id: id); exit(0) } catch { fail(error.localizedDescription) }
+}
+
 chosen.model.voice = chosen.voice!
 let provider = chosen.model.provider(key: secret)
 AICall.provider = provider
@@ -220,7 +240,8 @@ let hooks = AICallHooks(
     log: { note($0) })
 
 AICallIndex.prepare()
-let context = await AICallContext.load()
+var context = await AICallContext.load()
+if chosen.patient { context.patient = true }
 note("Calling \(chosen.model.title), voice \(chosen.voice!.voice)")
 
 if let sound {
