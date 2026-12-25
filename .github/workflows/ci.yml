@@ -1,9 +1,9 @@
 name: CI
 
 # Fast feedback on every PR and on pushes to the default branch: typecheck +
-# unit tests for every npm workspace (desktop app, shared packages, mobile app)
-# and the Rust cargo workspace (core crates + GPUI shell). Release/build
-# workflows live in release.yml.
+# unit tests for every npm workspace (mobile app, notes MCP, shared packages)
+# and the Rust cargo workspace (core crates + GPUI shell). Releases live in
+# gpui-release.yml / gpui-promote.yml (desktop) and mobile-adhoc.yml (iOS).
 #
 # paths-ignore skips documentation-only changes. It is deliberately declarative
 # rather than a `[skip ci]` convention: nothing to remember per commit, and it
@@ -53,17 +53,6 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@1.97.1
       - uses: swatinem/rust-cache@v2
-      # Tauri's Linux build needs these system libraries to compile the lib
-      # (and therefore its test harness).
-      - name: Install Linux build dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            libwebkit2gtk-4.1-dev \
-            libgtk-3-dev \
-            libayatana-appindicator3-dev \
-            librsvg2-dev \
-            patchelf
       - name: Crate layering
         run: python3 scripts/check-layers.py
       - name: Rust unit tests

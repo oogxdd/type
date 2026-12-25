@@ -1,3 +1,6 @@
+// Rebuilds the mobile app's icon and splash images from the one brand master,
+// assets/brand/branch-original-512.png. Run by hand after changing the master:
+// node scripts/generate-brand-assets.mjs. See assets/brand/README.md.
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -5,7 +8,6 @@ import { PNG } from "pngjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const sourcePath = path.join(root, "assets/brand/branch-original-512.png");
-const desktopFallback = path.join(root, "apps/desktop/src-tauri/icons/icon.png");
 
 const readPng = (file) => PNG.sync.read(fs.readFileSync(file));
 const writePng = (file, image) => {
@@ -77,14 +79,8 @@ const compositeCentered = (background, foreground, top) => {
   return background;
 };
 
-if (!fs.existsSync(sourcePath)) {
-  fs.mkdirSync(path.dirname(sourcePath), { recursive: true });
-  fs.copyFileSync(desktopFallback, sourcePath);
-}
-
 const source = readPng(sourcePath);
 const splashMaster = resize(source, 1024, 1024);
-writePng(path.join(root, "apps/desktop/public/type-splash-logo.png"), splashMaster);
 writePng(path.join(root, "apps/mobile/assets/splash-icon.png"), splashMaster);
 writePng(
   path.join(root, "apps/mobile/ios/Type/Images.xcassets/SplashScreen.imageset/splash.png"),

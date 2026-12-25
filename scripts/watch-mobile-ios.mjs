@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// The mobile analogue of `tauri dev`'s Rust watcher: watches crates/ and
+// Dev loop for the React Native app's Rust core: watches crates/ and
 // rebuilds + reinstalls the iOS dev client (npm run mobile:ios) on changes.
 //
 // An iOS rebuild takes minutes, so runs are serialized: saves that land
