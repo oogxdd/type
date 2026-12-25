@@ -180,3 +180,49 @@ The rules core must reproduce are documented at the top of
 In short: save 400 ms after the last keystroke, recovery file at most every
 300 ms, one flush at a time that loops until clean, no writes while a sync
 holds the note, and a changed file on disk becomes `incoming`, never lost.
+
+**Swift: MobileWorkspace and TypeCapture**
+
+- `PaperWorkspace.swift` (1436 lines) is now 374: the app's inputs, which
+  panel is open and the swipe between panels. The rest is in `Page`, `Menu`,
+  `Panels`, `Sync`, `Recording` and `Settings`. The folder map is in
+  `apps/ios/README.md`.
+- Fixed `b62d33e`: after swiping back from a folder page, the menu ignored
+  taps until the next sideways swipe. The bug is older than the split; a UI
+  test reproduced it on the original code and passes after the fix.
+- Checked on the merged branch: Type and TypeCapture build for the simulator,
+  61 Swift tests and all Rust tests pass. TypeCapture was driven by a
+  throwaway UI test. Not checked: Type itself was never launched; recording,
+  pairing, widgets, VoiceOver, iPad and animation feel need a real device.
+
+## 2026-12-25 — Paused here
+
+Continue on `refactor/clean-core`. Nothing is pushed or merged elsewhere.
+
+**Open branches.** `feat/ai-call-voices` merges cleanly. `feat/gpui-chat`
+conflicts only in `docs/GPUI_MIGRATION_STATUS.md`, but it had uncommitted
+work. `feat/relay-trusted-transcription` conflicts in about 30 files, most of
+them already before the clean-up: merge it before touching sync or recordings.
+
+**Next, in this order**
+
+1. Step 3: `type-env`, `type-crypto`, `type-store` (the cut above is approved).
+2. Files over 1000 lines. Core: `git/mod.rs`, `iroh_sync.rs`,
+   `recordings/mod.rs`, `ssh_server.rs`. GPUI: `tests.rs`, `commands.rs`,
+   `settings.rs`, `workspace.rs`, `folder_workspace.rs`, `convert.rs`, `ui.rs`.
+3. Dead core code the compiler now reports (the list in step 1 above), then
+   the comments that still mention Tauri in `type-core`, `type-ffi` and
+   `packages/mobile-core`.
+4. Steps 4-8. For step 7, compare the Rust privacy filter with the TypeScript
+   one on many inputs before switching: it must never reveal more.
+
+**Rules for the agents doing it**
+
+- One worktree and one build directory each, with files split between them so
+  that no two agents edit the same one. At most three or four Rust agents on
+  this Mac; a first build takes about 15 minutes, so copy a finished build
+  directory with `cp -Rc`.
+- Behaviour stays the same; delete only with proof that nothing calls it.
+- Each file starts with 2-6 plain lines: what it does and why it exists.
+  Comments explain why, never repeat the code. About 200-500 lines per file.
+- Commit after every step that compiles.
