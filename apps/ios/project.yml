@@ -140,9 +140,9 @@ targets:
     sources:
       - Sources/RecordingWidget
       - Sources/RecordingActivity
-      - Sources/TypeApp/StartRecordingIntent.swift
+      - Sources/TypeApp/Recording/StartRecordingIntent.swift
       # Performed in the app; the extension only names it.
-      - Sources/TypeApp/RecordAudioNoteIntent.swift
+      - Sources/TypeApp/Recording/RecordAudioNoteIntent.swift
     settings:
       base:
         SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) TYPE_HOME_SCREEN_WIDGET TYPE_WIDGET_EXTENSION"
