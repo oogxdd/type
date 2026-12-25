@@ -75,7 +75,8 @@ targets:
       - path: Resources/TypeAssets.xcassets
         buildPhase: resources
       # The AI call's face (scripts/prepare-avatar.sh; not in git): the head
-      # and the Core ML lip model, copied as the folder Avatar.
+      # and the Core ML lip model, copied as the folder Avatar. `optional` only
+      # quiets XcodeGen: Xcode needs the folder, so prepare.sh makes an empty one.
       - path: Resources/Avatar
         type: folder
         buildPhase: resources
