@@ -184,8 +184,27 @@ enum AICallModel: String, CaseIterable, Identifiable, Sendable {
         }
     }
 
-    /// The vendor's list as last loaded in Settings, else the built-in one.
+    /// Voices the owner added by ID: some vendors list or copy voices only
+    /// on their website.
+    var addedVoices: [AICallVoice] {
+        get {
+            AICallServer.defaults.data(forKey: "aiCallAddedVoices.\(rawValue)")
+                .flatMap { try? JSONDecoder().decode([AICallVoice].self, from: $0) } ?? []
+        }
+        nonmutating set {
+            guard let data = try? JSONEncoder().encode(newValue) else { return }
+            AICallServer.defaults.set(data, forKey: "aiCallAddedVoices.\(rawValue)")
+        }
+    }
+
+    /// The added ones, then the vendor's.
     var voices: [AICallVoice] {
+        let added = addedVoices
+        return added + listedVoices.filter { voice in !added.contains { $0.id == voice.id } }
+    }
+
+    /// The vendor's list as last loaded in Settings, else the built-in one.
+    var listedVoices: [AICallVoice] {
         get {
             AICallServer.defaults.data(forKey: "aiCallVoices.\(rawValue)")
                 .flatMap { try? JSONDecoder().decode([AICallVoice].self, from: $0) }

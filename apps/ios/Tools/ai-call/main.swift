@@ -33,6 +33,7 @@ struct Options {
     var output = URL(fileURLWithPath: "reply.wav")
     var change: (at: Double, name: String)?
     var listVoices = false
+    var patient = false
     var clone: (name: String, file: URL)?
     var deleteVoice: String?
 }
@@ -64,6 +65,7 @@ func options() -> Options {
         case "--mic": options.microphone = true
         case "--echo-cancellation": options.echoCancellation = true
         case "--voices": options.listVoices = true
+        case "--patient": options.patient = true
         case "--clone":
             let parts = next(flag).split(separator: "=", maxSplits: 1).map(String.init)
             guard parts.count == 2 else { fail("--clone NAME=FILE") }
@@ -238,7 +240,8 @@ let hooks = AICallHooks(
     log: { note($0) })
 
 AICallIndex.prepare()
-let context = await AICallContext.load()
+var context = await AICallContext.load()
+if chosen.patient { context.patient = true }
 note("Calling \(chosen.model.title), voice \(chosen.voice!.voice)")
 
 if let sound {

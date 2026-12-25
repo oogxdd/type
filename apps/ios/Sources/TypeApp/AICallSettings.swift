@@ -71,6 +71,9 @@ private struct AICallSettingsView: View {
     @State private var recording: URL?
     @State private var cloneName = ""
     @State private var cloning = false
+    @State private var addingVoice = false
+    @State private var addedID = ""
+    @State private var addedName = ""
     @State private var backend = GPTLiveBackend.current
     @State private var account = ChatGPTAccount.saved
     @State private var chatGPTModel = GPTLiveBackend.chatGPTModel
@@ -191,6 +194,10 @@ private struct AICallSettingsView: View {
             if controls.style {
                 TextField("Manner, e.g. slower and softer", text: $voice.style, axis: .vertical)
             }
+            Button("Add a Voice by ID") { addingVoice = true }
+            if model.addedVoices.contains(where: { $0.id == voice.voice }) {
+                Button("Remove from the List", role: .destructive) { removeAdded() }
+            }
             if controls.cloning != nil {
                 Button(cloning ? "Copying the voice…" : "Copy a Voice from a File") { choosingRecording = true }
                     .disabled(cloning || !saved.contains(model.vendor))
@@ -218,12 +225,38 @@ private struct AICallSettingsView: View {
             case .failure(let error): problem = error.localizedDescription
             }
         }
+        .alert("Add a voice by ID", isPresented: $addingVoice) {
+            TextField("Voice ID", text: $addedID).textInputAutocapitalization(.never).autocorrectionDisabled()
+            TextField("Name", text: $addedName)
+            Button("Add") { addVoice() }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("From \(model.vendor.name)'s website, for a voice that is not in the list.")
+        }
         .alert("Name the voice", isPresented: Binding(get: { recording != nil }, set: { if !$0 { recording = nil } }),
                presenting: recording) { url in
             TextField("Name", text: $cloneName)
             Button("Copy") { clone(url) }
             Button("Cancel", role: .cancel) {}
         }
+    }
+
+    private func addVoice() {
+        let id = addedID.trimmingCharacters(in: .whitespacesAndNewlines)
+        let name = addedName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !id.isEmpty else { return }
+        model.addedVoices = [AICallVoice(id: id, name: name.isEmpty ? id : name)]
+            + model.addedVoices.filter { $0.id != id }
+        voices = model.voices
+        voice.voice = id
+        addedID = ""
+        addedName = ""
+    }
+
+    private func removeAdded() {
+        model.addedVoices = model.addedVoices.filter { $0.id != voice.voice }
+        voices = model.voices
+        voice.voice = voices.first?.id ?? ""
     }
 
     private func clone(_ url: URL) {
@@ -246,7 +279,7 @@ private struct AICallSettingsView: View {
                 }
                 var made = try await model.type.cloneVoice(key: key, name: name.isEmpty ? "My voice" : name, recording: url)
                 made.cloned = true
-                model.voices = [made] + model.voices.filter { $0.id != made.id }
+                model.listedVoices = [made] + model.listedVoices.filter { $0.id != made.id }
                 model.voice.voice = made.id
                 AICallLog.add("\(model.title): voice copied")
                 if model == self.model {
@@ -269,7 +302,7 @@ private struct AICallSettingsView: View {
             defer { cloning = false }
             do {
                 try await model.type.deleteVoice(key: key, id: id)
-                model.voices = model.voices.filter { $0.id != id }
+                model.listedVoices = model.listedVoices.filter { $0.id != id }
                 model.voice.voice = model.voices.first?.id ?? ""
                 if model == self.model {
                     voices = model.voices
@@ -286,8 +319,8 @@ private struct AICallSettingsView: View {
         do {
             let list = try await model.type.loadVoices(key: key)
             guard !list.isEmpty else { return }
-            model.voices = list
-            if model == self.model { voices = list }
+            model.listedVoices = list
+            if model == self.model { voices = model.voices }
         } catch is CancellationError {
         } catch {
             AICallLog.add("\(model.title) voices: \(error.localizedDescription)")
