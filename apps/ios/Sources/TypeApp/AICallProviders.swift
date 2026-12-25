@@ -120,6 +120,7 @@ enum AICallModel: String, CaseIterable, Identifiable, Sendable {
     case mistral = "mistral"
     case assemblyAI = "assemblyai"
     case inworld = "inworld"
+    case liveKit = "livekit"
 
     var id: String { rawValue }
 
@@ -133,6 +134,7 @@ enum AICallModel: String, CaseIterable, Identifiable, Sendable {
         case .mistral: "Mistral Voxtral"
         case .assemblyAI: "AssemblyAI"
         case .inworld: "Inworld"
+        case .liveKit: "LiveKit"
         }
     }
 
@@ -145,6 +147,7 @@ enum AICallModel: String, CaseIterable, Identifiable, Sendable {
         case .mistral: .mistral
         case .assemblyAI: .assemblyai
         case .inworld: .inworld
+        case .liveKit: .livekit
         }
     }
 
@@ -157,6 +160,7 @@ enum AICallModel: String, CaseIterable, Identifiable, Sendable {
         case .mistral: MistralCall.self
         case .assemblyAI: AssemblyAICall.self
         case .inworld: InworldCall.self
+        case .liveKit: LiveKitCall.self
         }
     }
 
@@ -226,7 +230,7 @@ enum AICallModel: String, CaseIterable, Identifiable, Sendable {
 }
 
 enum AICallVendor: String, CaseIterable, Identifiable, Sendable {
-    case openai, xai, google, elevenlabs, mistral, assemblyai, inworld
+    case openai, xai, google, elevenlabs, mistral, assemblyai, inworld, livekit
 
     var id: String { rawValue }
 
@@ -239,6 +243,7 @@ enum AICallVendor: String, CaseIterable, Identifiable, Sendable {
         case .mistral: "Mistral"
         case .assemblyai: "AssemblyAI"
         case .inworld: "Inworld"
+        case .livekit: "LiveKit"
         }
     }
 }
