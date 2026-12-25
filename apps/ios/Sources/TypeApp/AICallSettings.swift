@@ -438,7 +438,6 @@ private struct AICallSettingsView: View {
         case .mistral: "Voxtral hears and speaks, a Mistral model thinks."
         case .assemblyAI: "One key for hearing, thinking and speaking."
         case .inworld: "Expressive voices."
-        case .liveKit: "Your own mix of hearing, thinking and voice; needs an agent on a server."
         }
     }
 
