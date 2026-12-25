@@ -240,10 +240,11 @@ enum AICallModel: String, CaseIterable, Identifiable, Sendable {
         }
         let missing = ignored.isEmpty ? "" : " У этой модели не настраивается: \(ignored.joined(separator: ", "))."
         guard choice != voice else { return ["note": "Ничего не изменилось." + missing] }
+        let sameVoice = choice.voice == voice.voice
         voice = choice
         let now = controls.midCall && provider.change(choice)
         log("Voice \(choice.voice), speed \(choice.speed)\(now ? "" : ", from the next call")")
-        return ["note": (now ? "Голос сменился, скажи пару слов новым." : "Сохранено, зазвучит со следующего звонка.")
+        return ["note": (now ? (sameVoice ? "Манера сменилась, говори так дальше." : "Голос сменился, скажи пару слов новым.") : "Сохранено, зазвучит со следующего звонка.")
             + missing]
     }
 }
@@ -311,13 +312,34 @@ struct AICallFailure: LocalizedError {
 final class AICallSocket: @unchecked Sendable {
     private let task: URLSessionWebSocketTask
     private let log: @Sendable (String) -> Void
+    private let pongs = OSAllocatedUnfairLock(initialState: ContinuousClock.now)
+    private var pinging: Task<Void, Never>?
+    private static let pingEvery = Duration.seconds(10)
+    private static let pongLimit = Duration.seconds(25)
 
     init(_ request: URLRequest, log: @escaping @Sendable (String) -> Void) {
         task = URLSession.shared.webSocketTask(with: request)
         task.maximumMessageSize = 32 << 20
         self.log = log
         task.resume()
+        // A phone that loses its network hears nothing about it: without an
+        // answer to pings the connection is given up, and `receive` throws.
+        pinging = Task { [task, pongs, log] in
+            while !Task.isCancelled, task.state == .running {
+                try? await Task.sleep(for: Self.pingEvery)
+                guard !Task.isCancelled, task.state == .running else { return }
+                if pongs.withLock({ ContinuousClock.now - $0 }) > Self.pongLimit {
+                    log("The connection does not answer")
+                    return task.cancel(with: .goingAway, reason: nil)
+                }
+                task.sendPing { error in
+                    if error == nil { pongs.withLock { $0 = .now } }
+                }
+            }
+        }
     }
+
+    deinit { pinging?.cancel() }
 
     func send(_ object: [String: Any]) {
         guard let data = try? JSONSerialization.data(withJSONObject: object) else { return }
@@ -343,7 +365,10 @@ final class AICallSocket: @unchecked Sendable {
         }
     }
 
-    func close() { task.cancel(with: .normalClosure, reason: nil) }
+    func close() {
+        pinging?.cancel()
+        task.cancel(with: .normalClosure, reason: nil)
+    }
 
     /// Why the connection ended, with the server's close code and reason.
     func failure(_ error: Error) -> AICallFailure {
