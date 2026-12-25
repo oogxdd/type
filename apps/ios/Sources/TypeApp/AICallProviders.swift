@@ -252,7 +252,7 @@ enum AICallServer {
     #if AICALL_MAC
     nonisolated(unsafe) static let defaults: UserDefaults = MemoryDefaults()
 
-    private final class MemoryDefaults: UserDefaults, @unchecked Sendable {
+    private final class MemoryDefaults: UserDefaults {
         private let values = OSAllocatedUnfairLock(uncheckedState: [String: Any]())
         override func object(forKey key: String) -> Any? { values.withLockUnchecked { $0[key] } }
         override func string(forKey key: String) -> String? { object(forKey: key) as? String }
