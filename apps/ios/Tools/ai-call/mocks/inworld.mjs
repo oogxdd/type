@@ -1,4 +1,4 @@
-// A stand-in for Inworld's Realtime API and its voice list, written from
+// A stand-in for Inworld's Realtime API and its voices (list, copy, delete), written from
 // docs.inworld.ai (2026-12-25). node mocks/inworld.mjs PORT
 //
 // The first part of the key picks what happens, so calls can run side by side:
@@ -10,6 +10,7 @@
 //   …=quiet:x    greets and never says anything again
 //   …=badkey:x …=nocredit:x   refused at the door (401, 402)
 //   …=nomodel:x  refuses the settings    …=failing:x  no answer ever succeeds
+//   …=readonly:x a key that may not change voices
 //   …=mute:x     an error instead of the greeting, and nothing else
 import { createRequire } from "node:module"
 import http from "node:http"
@@ -49,14 +50,45 @@ const voices = [
   ...["Alyona", "Gleb", "Ruslan"].map(v => ({ voiceId: v, displayName: v, source: "SYSTEM", gender: "", languageCode: "ru-RU" })),
   { voiceId: "Zinaida", displayName: "Zinaida", source: "SYSTEM", gender: "female", languageCode: "ru-RU" },
 ]
-const server = http.createServer((request, response) => {
-  const url = new URL(request.url, "http://mock")
-  console.log("GET", url.pathname, url.searchParams.toString())
-  const status = { badkey: 401, realtimeonly: 403 }[modeOf(request)] ?? (url.pathname === "/voices/v1/voices" ? 200 : 404)
+// Checks a recording sent for copying as the documents ask: WAV, 3–30 s.
+function recording(data) {
+  const wav = Buffer.from(data ?? "", "base64")
+  if (wav.toString("latin1", 0, 4) !== "RIFF" || wav.toString("latin1", 8, 16) !== "WAVEfmt ") return { error: "not a WAV" }
+  const rate = wav.readUInt32LE(24), length = wav.readUInt32LE(40)
+  if (length !== wav.length - 44) return { error: "wrong length in the header" }
+  let peak = 0
+  for (let i = 44; i + 1 < wav.length; i += 2) peak = Math.max(peak, Math.abs(wav.readInt16LE(i)))
+  const seconds = length / 2 / rate
+  return { rate, seconds, peak, error: seconds < 3 || seconds > 30 ? "length" : null }
+}
+const server = http.createServer(async (request, response) => {
+  const url = new URL(request.url, "http://mock"), mode = modeOf(request)
+  let body = ""
+  for await (const piece of request) body += piece
+  const answer = (status, object) => {
+    console.log(request.method, decodeURIComponent(url.pathname + url.search), status)
+    response.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(object))
+  }
+  if (mode === "badkey") return answer(401, { code: 16, message: "refused" })
+  if (request.method !== "GET" && mode === "readonly") return answer(403, { code: 7,
+    message: "API key has insufficient access level for 'voices' in workspace 'mock'. Current access level in API key: read (r). Required access level: write (rw).", details: [] })
+  if (request.method === "POST" && url.pathname === "/voices/v1/voices:clone") {
+    const asked = JSON.parse(body), heard = recording(asked.voiceSamples?.[0]?.audioData)
+    console.log("recording", heard, "fields", Object.keys(asked).join())
+    if (heard.error || !asked.displayName) return answer(400, { code: 3, message: `bad request: ${heard.error}` })
+    const voice = { voiceId: `mock__copy_${voices.length}`, displayName: asked.displayName, source: "IVC", gender: "" }
+    voices.unshift(voice)
+    return answer(200, { voice, audioSamplesValidated: [{ errors: [], warnings: [] }] })
+  }
+  if (request.method === "DELETE" && url.pathname.startsWith("/voices/v1/voices/")) {
+    const at = voices.findIndex(v => v.source !== "SYSTEM" && v.voiceId === decodeURIComponent(url.pathname.split("/").pop()))
+    if (at < 0) return answer(404, { code: 5, message: "voice not found" })
+    voices.splice(at, 1)
+    return answer(200, {})
+  }
+  if (url.pathname !== "/voices/v1/voices") return answer(404, { code: 5, message: "no such page" })
   const second = url.searchParams.get("pageToken") === "1-3"
-  response.writeHead(status, { "content-type": "application/json" })
-  response.end(JSON.stringify(status !== 200 ? { code: 16, message: "refused" }
-    : { voices: second ? voices.slice(3) : voices.slice(0, 3), totalSize: voices.length, nextPageToken: second ? "" : "1-3" }))
+  answer(200, { voices: second ? voices.slice(3) : voices.slice(0, 3), totalSize: voices.length, nextPageToken: second ? "" : "1-3" })
 })
 const sockets = new WebSocketServer({ noServer: true })
 server.on("upgrade", (request, socket, head) => {
@@ -105,6 +137,10 @@ function talk(ws, mode, nth) {
     send({ type: "response.done", response: { id: response_id, status: "completed" } })
   }
   const respond = () => {
+    if (voice.startsWith("mock__") && !voices.some(v => v.voiceId === voice)) {
+      send({ type: "response.created", response: { id: `resp_${++count}` } })
+      return send({ type: "response.done", response: { id: `resp_${count}`, status: "failed", status_details: { error: { message: `voice ${voice} not found` } } } })
+    }
     if (toolsOpen) log("PROBLEM: asked to answer before all the tools were back")
     if (mode === "mute") return error("server_error", "insufficient_credit", "No credit left")
     if (nth > 1) say("Продолжаем. ", 1)

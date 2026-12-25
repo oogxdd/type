@@ -1,3 +1,4 @@
+import AVFoundation
 import Foundation
 import os
 
@@ -35,7 +36,10 @@ final class InworldCall: AICallProvider, @unchecked Sendable {
         AICallVoice(id: "Elena", name: "Елена", detail: "женский, нейтральный, дикторский"),
     ]
     /// The session takes speed from 0.25, the voices themselves from 0.5.
-    static let controls = AICallVoiceControls(speed: 0.5...1.5, style: true, midCall: true)
+    static let controls = AICallVoiceControls(speed: 0.5...1.5, style: true, midCall: true, cloning: AICallCloning(
+        advice: "10–30 s of one person speaking, without noise or music, best in Russian and in the tone you want to hear",
+        // Anything the phone can open: it sends a WAV of at most 30 s.
+        formats: ["wav", "mp3", "m4a", "aac", "aif", "aiff", "caf", "flac"], maxBytes: 200 << 20))
 
     /// Runs on Inworld's own servers (no third company gets the notes),
     /// calls functions, and starts to answer in about 0.2 s.
@@ -457,6 +461,10 @@ final class InworldCall: AICallProvider, @unchecked Sendable {
         if has("[http 402]", "credit", "billing", "payment", "quota") {
             return "Inworld: no credit left, or this model needs a card on file (platform.inworld.ai → Billing). \(reason)"
         }
+        if has("insufficient access level") {
+            return "This Inworld key may not add or delete voices: allow Voice API writing for it at "
+                + "platform.inworld.ai → API Keys. \(reason)"
+        }
         if has("[http 401]", "[http 403]", "authentication_error", "unauthenticated") {
             return "Inworld refused the key: paste the whole Base64 key (type Standard) from platform.inworld.ai → API Keys. \(reason)"
         }
@@ -467,45 +475,142 @@ final class InworldCall: AICallProvider, @unchecked Sendable {
 
     // MARK: Voices
 
-    /// The account's own voices (cloned, designed), then the Russian ones.
+    private struct Voice: Decodable {
+        let voiceId: String
+        let displayName: String?
+        let gender: String?
+        /// SYSTEM is Inworld's own; IVC a copy from a recording, TVD
+        /// designed from a description, PVC trained on long recordings.
+        let source: String?
+
+        var known: AICallVoice {
+            let gender = ["male": "мужской", "female": "женский"][gender ?? ""]
+            let origin = source == "IVC" ? "копия" : isOwn ? "свой" : nil
+            return AICallVoice(id: voiceId, name: displayName ?? voiceId,
+                               detail: [origin, gender].compactMap { $0 }.joined(separator: ", "),
+                               cloned: source == "IVC" ? true : nil)
+        }
+        var isOwn: Bool { source != nil && source != "SYSTEM" }
+    }
+
+    /// The account's own voices (copied, designed), then the Russian ones.
     /// The other five hundred are made for other languages.
     static func loadVoices(key: String) async throws -> [AICallVoice] {
         struct Page: Decodable {
-            struct Voice: Decodable {
-                let voiceId: String
-                let displayName: String?
-                let gender: String?
-                let source: String?
-            }
             let voices: [Voice]?
             let nextPageToken: String?
         }
-        var found: [Page.Voice] = []
+        var found: [Voice] = []
         var token = ""
         repeat {
             var parts = URLComponents(string: "https://api.inworld.ai/voices/v1/voices")!
             parts.queryItems = [URLQueryItem(name: "filter", value: #"owned="true" OR lang_code="ru""#),
                                 URLQueryItem(name: "pageSize", value: "200"), URLQueryItem(name: "pageToken", value: token)]
-            var request = URLRequest(url: AICallServer.url(parts.url!.absoluteString))
-            request.setValue("Basic \(credential(key))", forHTTPHeaderField: "Authorization")
-            let (data, response) = try await URLSession.shared.data(for: request)
-            let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-            guard status == 200 else {
-                throw AICallFailure(message: explain(String(decoding: data.prefix(300), as: UTF8.self) + " [HTTP \(status)]"))
-            }
-            let page = try JSONDecoder().decode(Page.self, from: data)
+            let page = try JSONDecoder().decode(Page.self, from: await ask("GET", parts.url!.absoluteString, key: key))
             found += page.voices ?? []
             token = page.nextPageToken ?? ""
         } while !token.isEmpty && found.count < 1_000
 
         let live = Dictionary(found.map { ($0.voiceId, $0) }, uniquingKeysWith: { first, _ in first })
-        let known = Set(voices.map(\.id))
-        let others = live.values.filter { !known.contains($0.voiceId) }.map { voice -> (own: Bool, voice: AICallVoice) in
-            let own = voice.source != nil && voice.source != "SYSTEM"
-            let gender = ["male": "мужской", "female": "женский"][voice.gender ?? ""]
-            return (own, AICallVoice(id: voice.voiceId, name: voice.displayName ?? voice.voiceId,
-                                     detail: [own ? "свой" : nil, gender].compactMap { $0 }.joined(separator: ", ")))
-        }.sorted { $0.voice.name < $1.voice.name }
-        return others.filter(\.own).map(\.voice) + voices.filter { live[$0.id] != nil } + others.filter { !$0.own }.map(\.voice)
+        let builtIn = Set(voices.map(\.id))
+        let others = live.values.filter { !builtIn.contains($0.voiceId) }.sorted { $0.known.name < $1.known.name }
+        return others.filter(\.isOwn).map(\.known) + voices.filter { live[$0.id] != nil }
+            + others.filter { !$0.isOwn }.map(\.known)
+    }
+
+    /// An "instant voice clone": ready at once, and a voice like any other
+    /// in the session. The language is left for Inworld to hear.
+    static func cloneVoice(key: String, name: String, recording: URL) async throws -> AICallVoice {
+        struct Made: Decodable {
+            struct Sample: Decodable {
+                struct Note: Decodable { let text: String? }
+                let errors: [Note]?
+            }
+            let voice: Voice?
+            let audioSamplesValidated: [Sample]?
+        }
+        let sample = try await Task.detached { try Self.sample(recording) }.value
+        let body: [String: Any] = ["displayName": name, "voiceSamples": [["audioData": sample.base64EncodedString()]]]
+        let answer = try await ask("POST", "https://api.inworld.ai/voices/v1/voices:clone", key: key,
+                                   body: JSONSerialization.data(withJSONObject: body))
+        let made = try JSONDecoder().decode(Made.self, from: answer)
+        guard let voice = made.voice, !voice.voiceId.isEmpty else {
+            let errors = (made.audioSamplesValidated ?? []).flatMap { $0.errors ?? [] }.compactMap(\.text)
+            throw AICallFailure(message: "Inworld did not take the recording. " + errors.joined(separator: " "))
+        }
+        return AICallVoice(id: voice.voiceId, name: voice.displayName ?? name, detail: "копия", cloned: true)
+    }
+
+    static func deleteVoice(key: String, id: String) async throws {
+        let id = id.addingPercentEncoding(withAllowedCharacters: .alphanumerics.union(CharacterSet(charactersIn: "-_"))) ?? id
+        do { _ = try await ask("DELETE", "https://api.inworld.ai/voices/v1/voices/\(id)", key: key) } catch {
+            // Already deleted in the Portal: that is what was asked for.
+            if !error.localizedDescription.contains("[HTTP 404]") { throw error }
+        }
+    }
+
+    private static func ask(_ method: String, _ address: String, key: String, body: Data? = nil) async throws -> Data {
+        var request = URLRequest(url: AICallServer.url(address))
+        request.httpMethod = method
+        request.httpBody = body
+        request.timeoutInterval = 120 // Copying listens to the whole recording.
+        request.setValue("Basic \(credential(key))", forHTTPHeaderField: "Authorization")
+        if body != nil { request.setValue("application/json", forHTTPHeaderField: "Content-Type") }
+        let (data, response) = try await URLSession.shared.data(for: request)
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        guard status == 200 else {
+            let answer = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+            let why = jsonString(answer?["message"]) ?? String(decoding: data.prefix(300), as: UTF8.self)
+            throw AICallFailure(message: explain("\(why) [HTTP \(status)]"))
+        }
+        return data
+    }
+
+    /// The recording as Inworld takes it: a mono WAV from the first sound
+    /// on, at most 30 s. It cuts longer ones at 30 s even in the middle of a
+    /// word, so this ends in the quietest moment of the last five seconds.
+    /// The rest of the recording never leaves the phone.
+    private static func sample(_ recording: URL) throws -> Data {
+        guard let file = try? AVAudioFile(forReading: recording) else {
+            throw AICallFailure(message: "This file cannot be read as sound.")
+        }
+        let rate = file.processingFormat.sampleRate
+        let step = Int(rate / 10)
+        guard step > 0, let buffer = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: AVAudioFrameCount(step))
+        else { throw AICallFailure(message: "This recording cannot be read.") }
+
+        var samples: [Int16] = []
+        // Each tenth of a second (a compressed file may give less): how loud
+        // it is and where it ends.
+        var levels: [Float] = [], ends: [Int] = []
+        while levels.count < 300, file.framePosition < file.length {
+            do { try file.read(into: buffer, frameCount: AVAudioFrameCount(step)) } catch {
+                if levels.isEmpty { throw error }
+                break // The stated length of a compressed file can be a guess.
+            }
+            let frames = Int(buffer.frameLength), channels = Int(buffer.format.channelCount)
+            guard frames > 0, let data = buffer.floatChannelData else { break }
+            var mono = [Float](repeating: 0, count: frames)
+            for channel in 0..<channels { for frame in 0..<frames { mono[frame] += data[channel][frame] / Float(channels) } }
+            let level = (mono.reduce(0) { $0 + $1 * $1 } / Float(frames)).squareRoot()
+            if levels.isEmpty, level < 0.003 { continue } // Silence before the first word.
+            levels.append(level)
+            samples += mono.map { Int16(max(-1, min(1, $0)) * 32_767) }
+            ends.append(samples.count)
+        }
+        if levels.count == 300, let last = (250..<300).min(by: { levels[$0] < levels[$1] }) {
+            samples.removeLast(samples.count - ends[last])
+        }
+        guard Double(samples.count) >= rate * 3 else {
+            throw AICallFailure(message: "The recording is too short: at least 3 s of speech, better 10–30.")
+        }
+
+        let pcm = samples.withUnsafeBytes { Data($0) }
+        var wav = Data()
+        func put(_ text: String) { wav.append(Data(text.utf8)) }
+        func put<T: FixedWidthInteger>(_ value: T) { withUnsafeBytes(of: value.littleEndian) { wav.append(contentsOf: $0) } }
+        put("RIFF"); put(UInt32(36 + pcm.count)); put("WAVEfmt "); put(UInt32(16)); put(UInt16(1)); put(UInt16(1))
+        put(UInt32(rate)); put(UInt32(rate) * 2); put(UInt16(2)); put(UInt16(16)); put("data"); put(UInt32(pcm.count))
+        return wav + pcm
     }
 }
