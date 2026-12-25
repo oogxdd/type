@@ -75,9 +75,3 @@ struct NoteRow: View {
                 : date.formatted(.dateTime.day().month(.abbreviated).year(.twoDigits))
     }
 }
-
-enum MenuTab: String, CaseIterable, Identifiable {
-    case stream, folders
-    var id: String { rawValue }
-    var title: String { self == .stream ? "Stream" : "Folders" }
-}

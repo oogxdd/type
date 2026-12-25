@@ -65,5 +65,4 @@ struct AudioPlayerRow: View {
             }
         }
     }
-
 }

@@ -23,11 +23,6 @@ public enum RecordingJournal {
          AVEncoderBitRateKey: RecordingQuality.bitRate(for: format.sampleRate)]
     }
 
-    /// True while a take's journal is still waiting to be encoded.
-    public static func pending(for destination: URL) -> Bool {
-        FileManager.default.fileExists(atPath: url(for: destination).path)
-    }
-
     /// Encodes a take left behind by an interrupted run into `destination`.
     /// A journal that cannot be read is moved aside (Application Support /
     /// Unreadable recordings) so it never blocks the next take.

@@ -241,3 +241,8 @@ struct NoteTextEditor: UIViewRepresentable {
         }
     }
 }
+
+/// Puts the note's keyboard away, whoever holds the focus.
+@MainActor func dismissKeyboard() {
+    UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+}

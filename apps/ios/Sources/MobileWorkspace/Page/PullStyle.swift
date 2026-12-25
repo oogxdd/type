@@ -1,7 +1,7 @@
 // What the page does when it is pulled past its first or last line: the
 // experiment picked in Settings → Additional appearance → Pull.
 
-import SwiftUI
+import Foundation
 
 /// Experiment: how the page answers a pull past either end. The editor
 /// holds the text still or lets it follow the finger; the workspace picks the
@@ -43,37 +43,4 @@ enum PullStyle: String, CaseIterable, Identifiable {
     var holdsDown: Bool { self != .original && self != .follow }
     var gradient: Bool { self != .follow && self != .minimal }
     var hints: Bool { self != .minimal }
-}
-
-/// Experiment: the menu button scrolls up and fades with the first line,
-/// like the date; the swipe still opens the menu. The owner may later let an
-/// extra tap bring it back on a scrolled note (undecided, 2026-11-27).
-enum MenuButtonAtTop {
-    static let storageKey = "menuButtonAtTop"
-}
-
-/// Experiment: the size of the date at the top of a saved note.
-enum DateSize: String, CaseIterable, Identifiable {
-    /// Subheadline, about 15 pt.
-    case standard
-    /// Footnote, about 13 pt.
-    case small
-    /// 12 pt, the pull hints' size.
-    case hint
-    static let storageKey = "dateSize"
-    var id: String { rawValue }
-    var title: String {
-        switch self {
-        case .standard: "Standard"
-        case .small: "Small"
-        case .hint: "Hint"
-        }
-    }
-    var font: Font {
-        switch self {
-        case .standard: .subheadline
-        case .small: .footnote
-        case .hint: .system(size: 12)
-        }
-    }
 }

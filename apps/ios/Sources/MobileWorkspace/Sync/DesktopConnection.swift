@@ -129,5 +129,4 @@ public struct DesktopConnection: Sendable {
         let result = try await startIrohSyncClient(argsJson: String(decoding: json, as: UTF8.self))
         return try JSONDecoder().decode(Status.self, from: Data(result.utf8))
     }
-
 }
