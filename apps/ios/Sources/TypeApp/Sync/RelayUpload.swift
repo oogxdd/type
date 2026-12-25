@@ -1,9 +1,14 @@
 import Foundation
 import TypeDomain
 
-/// The transfer is owned by iOS once resumed. The receipt file survives both
-/// loss of the response and a process restart.
+/// Relay uploads that go on after Type is suspended: a bundle core prepared
+/// (`RelayMailbox.exchange`) is POSTed over HTTPS by a background URLSession.
+/// The transfer is owned by iOS once resumed. Beside each bundle in
+/// Application Support/TypeSwift/Relay uploads a receipt file (`Pending`)
+/// survives both loss of the response and a process restart; both go when
+/// the relay confirms the revision, and its recordings leave `RecordingOutbox`.
 @MainActor final class RelayUpload: NSObject, URLSessionTaskDelegate {
+    /// Core's `prepared_upload`: the bundle's file name and where to send it.
     struct Prepared: Codable, Sendable {
         let filename: String
         let url: URL
@@ -35,6 +40,8 @@ import TypeDomain
     private var completion: (() -> Void)?
     private var reconnecting = false
 
+    /// False for a day after the relay or core refused an HTTPS upload
+    /// (`deferHTTPS`): deliveries then use the relay connection alone.
     var canPrepare: Bool {
         let retry = UserDefaults.standard.object(forKey: "relayHTTPSRetryAfter") as? Date
         return retry.map { $0 <= .now } ?? true
@@ -86,6 +93,7 @@ import TypeDomain
         pending.forEach(discard)
     }
 
+    /// iOS launched Type because the session's transfers ended.
     func wake(identifier: String, completionHandler: @escaping () -> Void) {
         guard identifier == Self.identifier else { completionHandler(); return }
         completion = completionHandler
@@ -130,6 +138,7 @@ import TypeDomain
         )
     }
 
+    /// Bundles core wrote that never got a receipt file, after two days.
     private func removeAbandonedFiles() {
         let files = FileManager.default
         let cutoff = Date(timeIntervalSinceNow: -48 * 60 * 60)

@@ -75,7 +75,8 @@ targets:
       - path: Resources/TypeAssets.xcassets
         buildPhase: resources
       # The AI call's face (scripts/prepare-avatar.sh; not in git): the head
-      # and the Core ML lip model, copied as the folder Avatar.
+      # and the Core ML lip model, copied as the folder Avatar. `optional` only
+      # quiets XcodeGen: Xcode needs the folder, so prepare.sh makes an empty one.
       - path: Resources/Avatar
         type: folder
         buildPhase: resources
@@ -140,9 +141,9 @@ targets:
     sources:
       - Sources/RecordingWidget
       - Sources/RecordingActivity
-      - Sources/TypeApp/StartRecordingIntent.swift
+      - Sources/TypeApp/Recording/StartRecordingIntent.swift
       # Performed in the app; the extension only names it.
-      - Sources/TypeApp/RecordAudioNoteIntent.swift
+      - Sources/TypeApp/Recording/RecordAudioNoteIntent.swift
     settings:
       base:
         SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) TYPE_HOME_SCREEN_WIDGET TYPE_WIDGET_EXTENSION"

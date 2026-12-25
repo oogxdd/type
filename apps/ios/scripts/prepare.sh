@@ -21,4 +21,7 @@ xcodebuild -create-xcframework \
   -library "$REPO_DIR/target/aarch64-apple-ios-sim/debug/libtype_ffi.a" -headers "$IOS_DIR/Generated/Headers" \
   -library "$REPO_DIR/target/aarch64-apple-ios/debug/libtype_ffi.a" -headers "$IOS_DIR/Generated/Headers" \
   -output "$IOS_DIR/Frameworks/TypeCore.xcframework"
+# Xcode fails to copy a missing folder; empty, the app builds with no face
+# (prepare-avatar.sh fills it).
+mkdir -p "$IOS_DIR/Resources/Avatar"
 xcodegen generate --spec "$IOS_DIR/project.yml"

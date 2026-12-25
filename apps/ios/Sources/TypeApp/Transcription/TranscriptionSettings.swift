@@ -124,7 +124,7 @@ struct TranscriptionSettingsView: View {
     }
 
     private func row(_ recording: LibraryTranscription.Recording) -> some View {
-        let date = LibraryHome.date(of: recording.path) ?? recording.updated
+        let date = LibraryListing.date(of: recording.path) ?? recording.updated
         let paused = recording.status != "failed" && recording.error != nil
         let canRetry = setup.transcribesHere && recording.hasAudio && (recording.status == "failed" || paused)
         return HStack {

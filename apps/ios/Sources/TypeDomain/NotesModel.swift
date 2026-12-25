@@ -1,6 +1,21 @@
 import Foundation
 import Observation
 
+/// The library list and the one open note, from the first keystroke to disk.
+///
+/// The note: `edit` changes the draft in memory, writes the recovery file
+/// within 300 ms and saves 400 ms after the last keystroke. `flush` is the
+/// single writer; `close` leaves the note, and only there an emptied note is
+/// deleted. Core refuses a write when the file is no longer the `baseline`;
+/// the other version is then offered as `incoming` and saves stop until the
+/// user chooses. While a sync cycle runs (`syncing`), saves wait.
+///
+/// The list: `restoreList` shows the last one read, `refresh` reads the
+/// library, `updateTouched` and `apply` re-read only what changed.
+///
+/// Main actor only: file work happens behind the repository and recovery
+/// protocols, so state can change at every `await`, and each method checks
+/// it again after one.
 @MainActor @Observable public final class NotesModel {
     public private(set) var tree: Folder?
     public private(set) var summaries: [String: NoteSummary] = [:]

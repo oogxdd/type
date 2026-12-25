@@ -1,5 +1,11 @@
 import Foundation
 
+// What the app knows of the library: folders and note summaries as core
+// returns them (JSON field names kept), the open note's draft, and the three
+// stores `NotesModel` works with: the notes themselves (`NotesRepository`,
+// implemented in TypeCoreAdapter), the last list shown
+// (`LibrarySnapshotStore`) and the unsaved draft (`DraftRecovery`).
+
 public struct NoteEntry: Codable, Sendable, Identifiable, Equatable {
     public let name: String
     public let path: String
@@ -103,6 +109,8 @@ public protocol LibrarySnapshotStore: Sendable {
     func store(_ snapshot: LibrarySnapshot) async
 }
 
+/// The open note: its text and the text on disk it started from (`baseline`),
+/// which core checks before each write. `path` is nil until it is created.
 public struct Draft: Codable, Sendable, Equatable {
     public var path: String?
     public var folder: String
