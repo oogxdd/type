@@ -1,7 +1,7 @@
-// Shared format for the `type2://sync` deep link used to hand a sync remote
-// from a desktop QR code to the phone. The desktop builds it (encoded in a QR);
-// the phone parses it — either from its in-app QR scanner or from the OS
-// deep-link handler after the native Camera opens the app.
+// Parses the `type2://sync` deep link that hands a sync remote from a desktop
+// QR code to the phone. The desktop builds it (`pairing_link` in
+// apps/gpui/src/jobs.rs); the phone reads it either from its in-app QR scanner
+// or from the OS deep-link handler after the native Camera opens the app.
 //
 // Format:
 // type2://sync?remote=<url-encoded remote>&branch=<branch>&name=<label>&hostKeySha256=<fingerprint>&irohTicket=<ticket>
@@ -9,7 +9,7 @@
 // Query handling is hand-rolled: React Native's built-in URLSearchParams is
 // incomplete (get() throws), and this package carries no DOM lib.
 
-export const SYNC_DEEP_LINK_SCHEME = "type2";
+const SYNC_DEEP_LINK_SCHEME = "type2";
 
 export type SyncDeepLinkParams = {
   remote: string;
@@ -19,17 +19,6 @@ export type SyncDeepLinkParams = {
   /** Optional Iroh endpoint ticket for the SSH-over-Iroh transport. */
   irohTicket?: string;
 };
-
-export function buildSyncDeepLink(params: SyncDeepLinkParams): string {
-  const pairs = [`remote=${encodeURIComponent(params.remote)}`];
-  if (params.branch) pairs.push(`branch=${encodeURIComponent(params.branch)}`);
-  if (params.name) pairs.push(`name=${encodeURIComponent(params.name)}`);
-  if (params.hostKeySha256) {
-    pairs.push(`hostKeySha256=${encodeURIComponent(params.hostKeySha256)}`);
-  }
-  if (params.irohTicket) pairs.push(`irohTicket=${encodeURIComponent(params.irohTicket)}`);
-  return `${SYNC_DEEP_LINK_SCHEME}://sync?${pairs.join("&")}`;
-}
 
 /** Also accepts `+` for space, as URLSearchParams-built links encoded it. */
 function decodeQueryComponent(value: string): string | null {

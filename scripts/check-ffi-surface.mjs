@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 // Guards the hand-maintained FFI seam: packages/mobile-core/src/raw-core.ts
 // must list exactly the functions that crates/type-ffi exports via
-// #[uniffi::export]. See docs/architecture/08-shared-code-review.md
-// ("triple bookkeeping") for why this drifts silently otherwise.
+// #[uniffi::export]. Nothing else compares the two, so a renamed or missing
+// export would otherwise show up only when the phone calls it.
 //
 // Modes:
 //   node scripts/check-ffi-surface.mjs

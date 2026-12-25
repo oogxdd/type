@@ -15,8 +15,8 @@ npm run desktop:bundle
 
 Development uses its own app identity and notes root. To open a specific isolated
 fixture: `npm run desktop:app -- --data-dir /absolute/path/to/fixture`.
-`--production` deliberately opens existing Type app data. Do not run both desktop
-shells against the same notes root while editing.
+`--production` deliberately opens existing Type app data. Do not run two copies of
+the app against the same notes root while editing.
 
 The macOS dev launcher builds a `.app` under `target/bundle` (or the configured
 `CARGO_TARGET_DIR`), with the app icon and microphone usage description. It prints
@@ -24,8 +24,6 @@ the bundle path. `desktop:bundle -- --release` builds an **unsigned** production
 bundle without an updater. Signed/notarized universal installers with Sparkle
 are built by `desktop:release:package` or the candidate workflow; see
 [releasing](../../docs/RELEASING.md).
-The legacy Tauri shell remains available via `desktop:tauri:app` and related
-`desktop:tauri:*` scripts.
 
 ## Keyboard
 
@@ -68,13 +66,12 @@ cargo test -p type-gpui -- --test-threads=1
 cargo check -p type-gpui
 ```
 
-macOS is the migration target verified locally. Linux/Windows native runtime and
+macOS is the platform verified locally. Linux/Windows native runtime and
 packaging still need validation. CPAL adds an ALSA development dependency on
 Linux; the GPUI platform also needs its desktop graphics/window libraries.
 
-See [migration status](../../docs/GPUI_MIGRATION_STATUS.md) for exact verification,
-remaining work and the current handoff. The original Tauri app is kept during
-cutover; this README does not claim full feature or release parity.
+See [the status log](../../docs/GPUI_MIGRATION_STATUS.md) for exact verification
+and remaining work.
 
 ## Open ordinary folders
 
@@ -126,5 +123,5 @@ At least one profile stays registered.
 Use **Show in Finder** to reveal the folder, and move it yourself after finishing
 editing. Add its new path, then remove the old entry if still listed. A moved or
 offline folder is not silently recreated. Opening its new path restores the
-profile identity. This folder workflow is implemented in the GPUI shell; the
-legacy Tauri/mobile folder-management UI keeps its existing APIs.
+profile identity. This folder workflow is desktop-only; the mobile apps
+manage folders through their own screens.

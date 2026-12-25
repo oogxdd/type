@@ -49,8 +49,8 @@ Drop noise from the old branch name: `worktree-`, a duplicated `archive/`, an
 
 A flat `archive/<name>` is fine too when the work belongs to no group.
 
-Release tags are `desktop-v*` and `mobile-v*`, and the release workflows trigger
-on exactly those two patterns — so an `archive/*` tag never starts a build.
+Release tags are `gpui-v*` (desktop; `desktop-v*` up to 0.8.1) and `mobile-v*`,
+and the release workflows trigger only on those patterns — so an `archive/*` tag never starts a build.
 
 ## Every archive tag is annotated
 

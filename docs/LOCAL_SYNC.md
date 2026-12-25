@@ -145,10 +145,10 @@ crates/type-core/src/adapters/git/mod.rs
   libgit2 sync, SSH credentials, host-key pinning, fast TCP probe
 
 packages/shared/src/sync-link.ts
-  type2://sync deep-link builder/parser
+  type2://sync deep-link parser
 
-apps/desktop/src/features/sync/components/local-sync-server-card.tsx
-  desktop QR and local server controls
+apps/gpui/src/jobs.rs (pairing_link)
+  type2://sync deep-link builder for the desktop QR
 
 apps/mobile/src/state/sync-store.ts
 apps/mobile/src/screens/sync-screen.tsx

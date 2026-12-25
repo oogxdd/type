@@ -101,10 +101,10 @@ HEAD при записи документа: `18996dba9b61c17d52705a6ebd1b8e1f31
   Stream не запускает Feed. Обновление календарных секций учитывает полночь и
   возвращение приложения в foreground.
 
-Источники: [capture.ts](../apps/mobile/src/lib/capture.ts),
-[note-pages.ts](../apps/mobile/src/lib/note-pages.ts),
+Источники: [capture.ts](../apps/mobile/src/application/capture.ts),
+[note-pages.ts](../apps/mobile/src/application/note-pages.ts),
 [notes-store.ts](../apps/mobile/src/state/notes-store.ts),
-[use-feed-sections.ts](../apps/mobile/src/lib/use-feed-sections.ts).
+[use-feed-sections.ts](../apps/mobile/src/hooks/use-feed-sections.ts).
 
 ### Что выполняется в Rust, а что в воркере
 
@@ -130,10 +130,10 @@ Worker Runtime отдельный от UI Runtime анимаций. Worklet са
 не захватывает React/Zustand/UniFFI/Expo-модули. Web и unit tests используют
 те же чистые функции без нативного runtime.
 
-Источники: [note_preview.rs](../crates/type-core/src/domain/note_preview.rs),
+Источники: [note_preview.rs](../crates/type-note/src/note_preview.rs),
 [FFI notes.rs](../crates/type-ffi/src/notes.rs),
-[note-processing.ts](../apps/mobile/src/lib/note-processing.ts),
-[note-worker.native.ts](../apps/mobile/src/lib/note-worker.native.ts).
+[note-processing.ts](../apps/mobile/src/domain/note-processing.ts),
+[note-worker.native.ts](../apps/mobile/src/platform/note-worker.native.ts).
 Документация: [Runtime kinds](https://docs.swmansion.com/react-native-worklets/docs/fundamentals/runtimeKinds/),
 [runOnRuntimeAsync](https://docs.swmansion.com/react-native-worklets/docs/threading/runOnRuntimeAsync/).
 
@@ -157,7 +157,7 @@ Snapshot разрешён только при известном выключе�
 шифрования snapshot активного профиля удаляется. Полные plaintext bodies
 не записываются в preview cache.
 
-Источник: [note-loading.ts](../apps/mobile/src/lib/note-loading.ts),
+Источник: [note-loading.ts](../apps/mobile/src/domain/note-loading.ts),
 [notes-store.ts](../apps/mobile/src/state/notes-store.ts).
 
 ### Осталось измерить на устройстве

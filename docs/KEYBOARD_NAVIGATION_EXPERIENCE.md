@@ -16,7 +16,7 @@ The current notes app is one example. A bookmark reviewer is another:
 - the content/details pane is always one shortcut away.
 
 This is a product and interaction specification. It is intentionally not tied
-to React, Tauri, notes, bookmarks, or a particular storage model. It can be
+to a UI framework, notes, bookmarks, or a particular storage model. It can be
 given to an implementation agent as the description of the desired feel.
 
 ## The experience in one sentence

@@ -29,7 +29,6 @@ export type TagDefinition = {
 };
 
 export const MAX_TAG_NAME_LENGTH = 80;
-export const DEFAULT_TAG_COLOR = "#8b5cf6";
 
 /**
  * Identity: trim, NFC, lowercase. `#Work` and `#work` are one tag, which is what
@@ -51,21 +50,10 @@ const FENCE_RE = /^(:{3,})[ \t]*(.*)$/;
 
 const unescapeName = (raw: string) => raw.replace(/\\([_./-])/g, "$1").normalize("NFC");
 
-/** Six-digit hex only. The colour reaches an inline `style`, so this is a guard. */
-export const validTagColor = (value: unknown): value is string =>
-  typeof value === "string" && /^#[\da-f]{6}$/i.test(value);
-
 export const validTagName = (value: unknown): value is string => {
   if (typeof value !== "string") return false;
   const name = unescapeName(value);
   return name.length > 0 && [...name].length <= MAX_TAG_NAME_LENGTH && WHOLE_NAME_RE.test(name);
-};
-
-export const validTagDefinition = (value: unknown): value is TagDefinition => {
-  if (!value || typeof value !== "object") return false;
-  const tag = value as TagDefinition;
-  return validTagName(tag.name) && validTagColor(tag.color)
-    && (tag.description === undefined || typeof tag.description === "string");
 };
 
 export const emptyTagAttrs = (): TagAttrs => ({ tags: [], flags: {} });

@@ -1,5 +1,8 @@
+// Turns a note body into HTML that the tag schema in tagged-blocks.ts can read.
+// The notes MCP builds its filtered view from this output, so an opener that
+// does not parse must stay visible here (data-tag-invalid) and never be dropped.
+
 import { Marked, type Tokens } from "marked";
-import TurndownService from "turndown";
 
 import { parseTagAttrs, formatTagAttrs, parseLeadingTagRun, parseTagSpan } from "@typenotes/shared/tags";
 
@@ -84,65 +87,6 @@ const EMPTY_LINE_TOKEN_MARKDOWN_RE = new RegExp(
   "g"
 );
 
-const turndown = new TurndownService({
-  headingStyle: "atx",
-  codeBlockStyle: "fenced",
-  bulletListMarker: "-",
-});
-
-// Editor paragraphs are text lines. Visible blank lines are explicit empty
-// paragraphs, so Enter and typing into a blank line cannot add hidden spacing.
-turndown.addRule("paragraph", {
-  // Turndown's list-item rule relies on the standard paragraph delimiters.
-  filter: (node) => node.nodeName === "P" && node.parentNode?.nodeName !== "LI",
-  replacement: (content) => `\n${content}\n`,
-});
-turndown.addRule("lineBreak", {
-  filter: "br",
-  replacement: () => "\n",
-});
-turndown.addRule("list", {
-  filter: ["ul", "ol"],
-  replacement(content, node) {
-    // Turndown indents a list item's final newline with spaces. Remove that
-    // generated padding before adding delimiters, or it becomes a blank line.
-    const body = content.replace(/(?:\n[ \t]*)+$/g, "");
-    if (node.parentNode?.nodeName === "LI" && node.parentNode.lastChild === node) return `\n${body}`;
-    return `\n\n${body}\n\n`;
-  },
-});
-
-turndown.addRule("tagContainer", {
-  filter: (node) => node.nodeName === "DIV" && node.hasAttribute("data-tag-attrs"),
-  replacement(content, node) {
-    const element = node as HTMLElement;
-    const attrs = parseTagAttrs(element.getAttribute("data-tag-attrs") ?? "");
-    if (!attrs) return content;
-    // List serialization can leave indentation on its final empty line.
-    // Explicit empty paragraphs are tokens, so trimming delimiters is safe.
-    const body = content.replace(/^(?:[ \t]*\n)+|(?:\n[ \t]*)+$/g, "");
-    const onlyParagraph = element.children.length === 1 && element.firstElementChild?.tagName === "P";
-    const next = element.nextElementSibling;
-    // A leading tag also covers subsequent soft lines. Fence a tagged line
-    // next to ordinary text so saving cannot extend its scope to that text.
-    const sugarEndsHere = !next || next.hasAttribute("data-tag-attrs") ||
-      (next.tagName === "P" && next.textContent === EMPTY_LINE_TOKEN);
-    if (onlyParagraph && sugarEndsHere && !element.hasAttribute("data-tag-unterminated") && !Object.keys(attrs.flags).length && body.trim()) {
-      return `\n${formatTagAttrs(attrs)} ${body}\n`;
-    }
-    const lengths = [...body.matchAll(/^(:{3,})/gm)].map((match) => match[1].length);
-    const fence = ":".repeat(Math.max(2, ...lengths) + 1);
-    return `\n${fence} ${formatTagAttrs(attrs)}\n${body}\n${fence}\n`;
-  },
-});
-turndown.addRule("tagSpan", {
-  filter: (node) => node.nodeName === "SPAN" && node.hasAttribute("data-tag-attrs"),
-  replacement(content, node) {
-    const attrs = parseTagAttrs((node as HTMLElement).getAttribute("data-tag-attrs") ?? "");
-    return attrs ? `[${content}]{${formatTagAttrs(attrs)}}` : content;
-  },
-});
-
 const stripEmptyLineTokens = (markdown: string) =>
   markdown.replace(EMPTY_LINE_TOKEN_MARKDOWN_RE, "");
 
@@ -175,16 +119,6 @@ const expandExtraBlankLines = (markdown: string) => {
   });
 };
 
-const restoreBlankLines = (markdown: string) => {
-  const token = EMPTY_LINE_TOKEN_MARKDOWN_RE.source;
-  return markdown.replace(new RegExp(`\\n*${token}(?:\\n+${token})*\\n*`, "g"), (run, offset: number) => {
-    const count = (run.match(EMPTY_LINE_TOKEN_MARKDOWN_RE) ?? []).length;
-    const leading = offset === 0;
-    const trailing = offset + run.length === markdown.length;
-    return "\n".repeat(leading && trailing ? count - 1 : leading || trailing ? count : count + 1);
-  });
-};
-
 const restoreEmptyLineTokens = (html: string) =>
   html.replace(EMPTY_LINE_TOKEN_HTML_RE, "<p></p>");
 
@@ -194,12 +128,4 @@ export const markdownToHtml = (markdown: string) => {
     gfm: true,
   });
   return typeof parsed === "string" ? restoreEmptyLineTokens(parsed) : "";
-};
-
-export const htmlToMarkdown = (html: string) => {
-  const normalized = html.replace(
-    /<p>\s*(?:<br\s*\/?>|&nbsp;)?\s*<\/p>/gi,
-    `<p>${EMPTY_LINE_TOKEN}</p>`
-  );
-  return restoreBlankLines(turndown.turndown(normalized));
 };

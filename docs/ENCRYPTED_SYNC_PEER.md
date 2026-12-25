@@ -9,7 +9,7 @@ ordinary Markdown. This does not enable the optional local at-rest encryption.
 Use a Linux VPS with systemd, a C compiler, make and rustup. Run these commands
 from the root of a checkout containing the relay changes. Rustup selects the
 repository's pinned Rust toolchain. The peer package
-has no dependency on the notes core, libgit2, Tauri, Python, or a GUI.
+has no dependency on the notes core, libgit2, Python, or a GUI.
 
 ```sh
 cargo build --release --locked -p type-sync-peer

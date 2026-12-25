@@ -1,5 +1,5 @@
-export type ThemeMode = "light" | "dark";
-export type NotesListMode = "separate" | "nested";
+// JSON shapes the Rust core exchanges with the mobile app over FFI, named and
+// spelled as the core serializes them. Change them together with the core.
 
 export type NoteEntry = {
   name: string;
@@ -47,11 +47,6 @@ export type NoteSummaryEntry = Omit<NotePreviewEntry, "content"> & {
   second_line: string;
 };
 
-export type DragData = {
-  type: "folder" | "note";
-  path: string;
-};
-
 export type GitSyncStatus = {
   git_available: boolean;
   repo_initialized: boolean;
@@ -83,29 +78,6 @@ export type GitSyncCycleResult = {
 
 export type GitSyncCycleArgs = ConnectGitArgs & { message?: string };
 
-export type LocalSyncServerStatus = {
-  supported: boolean;
-  git_available: boolean;
-  running: boolean;
-  host: string | null;
-  port: number;
-  branch: string | null;
-  ssh_url: string | null;
-  host_key_sha256: string | null;
-  iroh_ticket: string | null;
-  iroh_endpoint_id: string | null;
-  /** Home relay this computer is reachable through; null while LAN-only. */
-  iroh_relay: string | null;
-  paired_devices: PairedDeviceInfo[];
-  repo_path: string;
-  error: string | null;
-};
-
-export type PairedDeviceInfo = {
-  name: string;
-  added_ms: number;
-};
-
 export type GitTransferProgressPhase = "idle" | "receiving" | "indexing" | "pushing";
 
 export type GitTransferProgress = {
@@ -114,14 +86,6 @@ export type GitTransferProgress = {
   objects_total: number;
   bytes: number;
   remote_text: string;
-};
-
-export type DiscoveredServer = {
-  name: string;
-  host: string;
-  port: number;
-  url: string;
-  branch: string;
 };
 
 export type GitCommitHistorySyncState = "synced" | "local";
@@ -144,9 +108,6 @@ export type NotesProfile = {
   settings: ProfileSettings;
 };
 
-/** Which backend the desktop queues recordings to. */
-export type TranscriptionProvider = "whisper" | "assemblyai";
-
 export type AppConfig = {
   assemblyai_api_key: string;
   whisper_model: string;
@@ -158,12 +119,6 @@ export type AppConfig = {
   huggingface_api_key: string;
   huggingface_model: string;
   note_file_name_format: string;
-};
-
-export type NotesProfileSnapshot = {
-  activeProfileId: string;
-  profiles: NotesProfile[];
-  appConfig: AppConfig;
 };
 
 export type ProfilesBackupArchive = {
@@ -207,13 +162,6 @@ export type RecordingTranscriptionQueueResult = {
   queued_paths?: string[];
 };
 
-export type HandwritingOcrQueueResult = {
-  scanned: number;
-  queued: number;
-  skipped: number;
-  in_flight: number;
-};
-
 export type TranscriptionProgress = {
   processed_seconds: number;
   total_seconds: number;
@@ -225,13 +173,6 @@ export type RecordingQueueSnapshot = {
   pending: string[];
   in_flight: number;
   progress: TranscriptionProgress | null;
-};
-
-export type HandwritingOcrQueueSnapshot = {
-  running: boolean;
-  current_note: string | null;
-  pending: string[];
-  in_flight: number;
 };
 
 export type RecordingListItem = {
@@ -246,25 +187,9 @@ export type RecordingListItem = {
   is_processing: boolean;
 };
 
-export type HandwritingOcrListItem = {
-  note_path: string;
-  folder_path: string;
-  attachment_path: string | null;
-  status: string;
-  error: string | null;
-  updated_ms: number | null;
-  is_queued: boolean;
-  is_processing: boolean;
-};
-
 export type RecordingsListResult = {
   queue: RecordingQueueSnapshot;
   recordings: RecordingListItem[];
-};
-
-export type HandwritingOcrListResult = {
-  queue: HandwritingOcrQueueSnapshot;
-  jobs: HandwritingOcrListItem[];
 };
 
 export type RecordingAudioPayload = {
@@ -282,32 +207,11 @@ export type MobileAudioPruneResult = {
   waiting_for_git_migration: number;
 };
 
-export type WhisperStatusResult = {
-  available: boolean;
-  python_found: boolean;
-  error: string | null;
-};
-
-export type LocalOcrStatusResult = {
-  available: boolean;
-  python_found: boolean;
-  model_path: string;
-  error: string | null;
-};
-
-export type NativeRecorderCapabilities = {
-  supported: boolean;
-  recording: boolean;
-  started_ms: number | null;
-};
-
 export type SetOrderArgs = {
   parent: string;
   folderOrder: string[];
   noteOrder: string[];
 };
-
-export type SetNoteTagsArgs = { path: string; tags: string[] };
 
 export type SetNoteMarkersArgs = {
   path: string;
@@ -315,32 +219,10 @@ export type SetNoteMarkersArgs = {
   reviewed?: boolean | null;
 };
 
-export type AppMode = "notes" | "settings";
-export type PaneId = "folders" | "middle" | "right";
-export type GitSyncAction =
-  | "idle"
-  | "refresh"
-  | "connect"
-  | "pull"
-  | "commit"
-  | "push"
-  | "sync";
 export type NoteFileNameFormat =
   | "utc_timestamp_slug"
   | "uuid_v7"
   | "uuid_v7_prefix_slug";
-
-export type VisibleNavigationItem =
-  | {
-      type: "folder";
-      id: string;
-      parentId: string | null;
-    }
-  | {
-      type: "note";
-      id: string;
-      parentId: string;
-    };
 
 // Where recordings made in a working folder get transcribed. Stored in the
 // folder's own .type/settings.json, so it syncs across devices. Absent means
@@ -372,27 +254,6 @@ export const effectiveTranscriptionMode = (
   settings.transcription_mode ??
   (settings.mobile_auto_transcription_enabled ? "assemblyai" : "desktop");
 
-export type ProfileSyncSettings = {
-  gitRemoteUrl: string;
-  gitBranch: string;
-  gitUsername: string;
-  gitPassword: string;
-  gitCommitMessage: string;
-  lastSuccessfulSyncAt: string;
-  noteFileNameFormat: NoteFileNameFormat;
-  assemblyAiApiKey: string;
-  mobileAutoTranscriptionEnabled: boolean;
-  whisperModel: string;
-  transcriptionProvider: TranscriptionProvider;
-  handwritingOcrProvider: "local" | "openai" | "huggingface";
-  localOcrModelPath: string;
-  openAiApiKey: string;
-  openAiModel: string;
-  huggingFaceApiKey: string;
-  huggingFaceModel: string;
-  mobileAutoHandwritingOcrEnabled: boolean;
-};
-
 export type SecurityState = {
   encryption_enabled: boolean;
   locked: boolean;
@@ -407,8 +268,8 @@ export type SecurityUnlockResult = {
 };
 
 // ── FFI / IPC argument shapes ──────────────────────────────────────────────────
-// These mirror the serde arg structs in crates/type-core. The desktop Tauri
-// commands and the mobile FFI (crates/type-ffi) both deserialize exactly these.
+// These mirror the serde arg structs in crates/type-core. The mobile FFI
+// (crates/type-ffi) deserializes exactly these.
 
 export type CreateNoteArgs = {
   folder_path?: string | null;
@@ -526,10 +387,6 @@ export type UpdateProfileArgs = {
 export type UpdateProfileSettingsArgs = {
   profile_id: string;
   settings: ProfileSettings;
-};
-
-export type UpdateAppConfigArgs = {
-  config: AppConfig;
 };
 
 export type EnableSecurityArgs = {

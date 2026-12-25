@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
-  DEFAULT_TAG_COLOR, formatTagAttrs, mergeTagAttrs, parseFenceLine, parseLeadingTagRun,
-  parseTagAttrs, stripTagSyntaxFromLine, tagKey, validTagColor, validTagDefinition, validTagName,
+  formatTagAttrs, mergeTagAttrs, parseFenceLine, parseLeadingTagRun,
+  parseTagAttrs, stripTagSyntaxFromLine, tagKey, validTagName,
 } from "./tags";
 
 describe("parseTagAttrs", () => {
@@ -123,17 +123,9 @@ describe("stripTagSyntaxFromLine", () => {
 });
 
 describe("validation and merging", () => {
-  it("guards colours, because they reach an inline style", () => {
-    expect(validTagColor(DEFAULT_TAG_COLOR)).toBe(true);
-    expect(validTagColor("red; position: fixed")).toBe(false);
-    expect(validTagColor("#fff")).toBe(false);
-  });
-
-  it("validates names and registry entries", () => {
+  it("validates names", () => {
     expect(validTagName("skip-ai")).toBe(true);
     expect(validTagName("-bad")).toBe(false);
-    expect(validTagDefinition({ name: "todo", color: "#8b5cf6" })).toBe(true);
-    expect(validTagDefinition({ name: "todo", color: "nope" })).toBe(false);
   });
 
   it("unions attrs without duplicating identities", () => {

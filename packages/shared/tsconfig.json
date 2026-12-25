@@ -1,9 +1,8 @@
 {
   "compilerOptions": {
     "target": "ES2020",
-    // No DOM lib on purpose: this package must stay portable across the Vite
-    // desktop app and React Native (Hermes). Anything needing window/document
-    // belongs in an app's own shared/lib instead.
+    // No DOM lib on purpose: this package runs in React Native (Hermes) and in
+    // Node. Anything needing window/document belongs in the app that needs it.
     "lib": ["ES2020"],
     "module": "ESNext",
     "moduleResolution": "bundler",

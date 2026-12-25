@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "DOM-aware Markdown conversion and body-tag schema shared by desktop and MCP.",
+  "description": "Markdown parsing and the body-tag schema used by the notes MCP.",
   "exports": {
     "./*": "./src/*.ts"
   },
@@ -15,11 +15,9 @@
     "@typenotes/shared": "*",
     "@tiptap/core": "^3.19.0",
     "@tiptap/pm": "^3.19.0",
-    "marked": "^17.0.1",
-    "turndown": "^7.2.2"
+    "marked": "^17.0.1"
   },
   "devDependencies": {
-    "@types/turndown": "^5.0.6",
     "typescript": "~5.8.3",
     "@tiptap/starter-kit": "^3.19.0",
     "jsdom": "^26.1.0",
