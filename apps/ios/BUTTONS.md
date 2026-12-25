@@ -3,8 +3,8 @@
 The paper has three kinds of round buttons: the **menu** button (top left),
 the **record** button (bottom right) and the menu's own **Close** and
 **filter** buttons. All are a 38 pt circle on `secondarySystemBackground` with
-a hairline border, inside a 44 pt target (`iconButton` in
-`Sources/MobileWorkspace/PaperWorkspace.swift`).
+a hairline border, inside a 44 pt target (`PaperIconButton` in
+`Sources/MobileWorkspace/PaperControls.swift`).
 
 The owner is not happy with how the menu button looks as a *button*. The icon
 (`line.3.horizontal`) is fine. Changing one button alone does not settle it:

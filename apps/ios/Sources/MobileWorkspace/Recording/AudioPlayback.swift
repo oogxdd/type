@@ -1,3 +1,6 @@
+// The player for a page's recording. `PaperPage` owns it, `AudioPlayerRow`
+// draws it.
+
 import AVFoundation
 import Observation
 

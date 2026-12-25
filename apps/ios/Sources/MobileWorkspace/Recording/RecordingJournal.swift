@@ -1,3 +1,7 @@
+// Keeps a take readable if the app dies while recording. `CaptureMicrophone`
+// records into the journal and encodes it on Stop; the apps call `recover` or
+// `finalizePending` for takes an earlier run left behind.
+
 import AVFoundation
 
 /// A take is written as linear PCM in CAF beside its destination while it
@@ -5,42 +9,6 @@ import AVFoundation
 /// off by a crash, a force quit or a dead battery stays readable up to the
 /// last written buffer. Stop (or the next launch) encodes it into the AAC
 /// `.m4a` the rest of the app expects and only then removes the journal.
-/// How a new take is sampled (Settings → Recording). The journal is 16-bit
-/// mono PCM, so its size while recording is set by the rate alone.
-public enum RecordingQuality: String, CaseIterable, Identifiable, Sendable {
-    case high, standard, voice
-    public static let storageKey = "recordingQuality"
-    public static var current: RecordingQuality {
-        UserDefaults.standard.string(forKey: storageKey).flatMap(RecordingQuality.init) ?? .high
-    }
-    public var id: String { rawValue }
-    public var title: String {
-        switch self {
-        case .high: "High"
-        case .standard: "Standard"
-        case .voice: "Voice"
-        }
-    }
-    public var sampleRate: Double {
-        switch self {
-        case .high: 44100
-        case .standard: 24000
-        case .voice: 16000
-        }
-    }
-    /// What the encoder accepts at the rate (64 kbit/s is refused at 16 kHz).
-    static func bitRate(for sampleRate: Double) -> Int {
-        sampleRate >= 32000 ? 64000 : sampleRate >= 22050 ? 48000 : 32000
-    }
-    /// While recording, and after Stop, per minute.
-    public var detail: String {
-        let journal = sampleRate * 2 * 60 / 1_000_000
-        let saved = Double(Self.bitRate(for: sampleRate)) / 8 * 60 / 1_000_000
-        return String(format: "%g kHz · %.1f MB/min while recording, %.2f MB/min saved",
-                      sampleRate / 1000, journal, saved)
-    }
-}
-
 public enum RecordingJournal {
     static func url(for destination: URL) -> URL { destination.appendingPathExtension("caf") }
 
@@ -53,11 +21,6 @@ public enum RecordingJournal {
         [AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: format.sampleRate,
          AVNumberOfChannelsKey: format.channelCount,
          AVEncoderBitRateKey: RecordingQuality.bitRate(for: format.sampleRate)]
-    }
-
-    /// True while a take's journal is still waiting to be encoded.
-    public static func pending(for destination: URL) -> Bool {
-        FileManager.default.fileExists(atPath: url(for: destination).path)
     }
 
     /// Encodes a take left behind by an interrupted run into `destination`.

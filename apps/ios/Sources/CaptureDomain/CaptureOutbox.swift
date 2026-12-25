@@ -1,3 +1,7 @@
+// TypeCapture's pages on disk: the one being written (`current`), the filed
+// ones waiting to be sent (`pending`) and those the desktop has just confirmed
+// (`delivered`). Each page is a folder with `page.json` and maybe `audio.m4a`.
+
 import Foundation
 
 public struct CapturePage: Codable, Sendable {

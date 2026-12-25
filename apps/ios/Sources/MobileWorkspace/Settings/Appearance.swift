@@ -1,3 +1,6 @@
+// The note's theme, font and size. `AppearanceSettingsView` edits them and
+// `NoteTheme` reads them for the paper and the panels.
+
 import CoreText
 import SwiftUI
 import UIKit

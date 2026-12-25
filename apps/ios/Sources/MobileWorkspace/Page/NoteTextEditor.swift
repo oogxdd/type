@@ -1,3 +1,6 @@
+// The Markdown text view, on UIKit because pulling past either end of the page
+// opens another one: that needs the scroll view's own rubber-banding.
+
 import SwiftUI
 import UIKit
 
@@ -237,4 +240,9 @@ struct NoteTextEditor: UIViewRepresentable {
             }
         }
     }
+}
+
+/// Puts the note's keyboard away, whoever holds the focus.
+@MainActor func dismissKeyboard() {
+    UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
 }

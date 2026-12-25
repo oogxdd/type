@@ -1,10 +1,10 @@
-import AppIntents
-import SwiftUI
-import WidgetKit
-
 // Start an audio note on a locked phone (`RecordAudioNoteIntent`): neither
 // opens Type, so iOS does not ask for Face ID or the passcode. The take shows
 // on the Lock Screen as the recording Live Activity, whose Stop files it.
+
+import AppIntents
+import SwiftUI
+import WidgetKit
 
 /// iOS 18 control: in place of the flashlight or camera at the bottom of the
 /// Lock Screen, in Control Center, or on the Action Button.

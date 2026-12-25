@@ -1,3 +1,7 @@
+// The sideways swipe that opens and closes the panels (`PaperWorkspace`).
+// A UIKit recognizer, so that it can decide against vertical scrolling once
+// and stop the scroll view under the finger.
+
 import SwiftUI
 import UIKit.UIGestureRecognizerSubclass
 
@@ -11,8 +15,10 @@ struct MenuPan: UIGestureRecognizerRepresentable {
     /// Window rects where a touch belongs to a control that slides itself
     /// (the menu's Stream/Folders tabs): the swipe never starts there.
     var excluded: [CGRect] = []
+    /// The distance so far and the direction the swipe was recognized in.
     var moved: (CGFloat, CGFloat) -> Void
-    var released: (CGFloat, CGFloat, Bool) -> Void
+    /// The speed at the end; false when the system cancelled the swipe.
+    var released: (CGFloat, Bool) -> Void
 
     final class Pan: UIGestureRecognizer {
         var allowsRight = true
@@ -142,7 +148,7 @@ struct MenuPan: UIGestureRecognizerRepresentable {
     func handleUIGestureRecognizerAction(_ pan: Pan, context: Context) {
         switch pan.state {
         case .began, .changed: moved(pan.distance, pan.direction)
-        case .ended, .cancelled: released(pan.distance, pan.speed, pan.state == .ended)
+        case .ended, .cancelled: released(pan.speed, pan.state == .ended)
         default: break
         }
     }

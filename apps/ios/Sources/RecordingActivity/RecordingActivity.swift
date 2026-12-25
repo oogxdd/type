@@ -1,9 +1,11 @@
+// The recording card on the Lock Screen and in the Dynamic Island: its data, its
+// Stop button and the calls that show and end it (`RecordingWidget` draws it).
+// Compiled into each app and its widget extension: ActivityKit matches the
+// attributes by type, and a LiveActivityIntent runs in the app's process.
+
 import ActivityKit
 import AppIntents
 import Foundation
-
-// Compiled into each app and its widget extension: ActivityKit matches the
-// attributes by type, and a LiveActivityIntent runs in the app's process.
 
 /// The Lock Screen and Dynamic Island card while a take records, like Voice Memos.
 struct RecordingActivityAttributes: ActivityAttributes {

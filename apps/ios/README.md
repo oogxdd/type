@@ -349,6 +349,23 @@ curl -fsS "$swift_ota_url/" -o "$swift_release_dir/live-index.html" &&
 Open the installation page in Safari on a registered iPhone and tap
 **Install**.
 
+## Code map
+
+The shared screen and TypeCapture. Every file starts with a few lines on what it
+holds; `Sources/TypeApp`, `TypeDomain` and `TypeCoreAdapter` are under Boundaries.
+
+| Where | What is inside |
+| --- | --- |
+| `Sources/MobileWorkspace/PaperWorkspace.swift` | Start here: the app's inputs, which panel is open, the swipe between them |
+| `MobileWorkspace/Page` | The paper: `PaperPage` (editor, controls, turning the page), the UIKit text view, header, pull hints and gauge |
+| `MobileWorkspace/Menu` | The menu: Stream and Folders lists, folder pages, the filter, sample folders |
+| `MobileWorkspace/Panels` | The sheet's motion (`SheetDrag`, `SheetGeometry`, `MenuPan`) and a saved note's quick actions |
+| `MobileWorkspace/Sync` | The Sync panel and rows, the pairing page, `DesktopConnection` |
+| `MobileWorkspace/Recording` | Microphone, crash-safe journal, Record button, player |
+| `MobileWorkspace/Settings` | Settings pages, theme and font. Experiments are declared beside the view that uses them; `AdditionalAppearanceView` lists them |
+| `Sources/CaptureApp`, `CaptureDomain` | TypeCapture's screen and its queue of pages on disk |
+| `Sources/RecordingActivity`, `RecordingWidget` | The recording Live Activity, compiled into the apps and their widget extensions, and the widgets |
+
 ## Boundaries
 
 - `Sources/CaptureDomain`: durable current page and upload queue, tested independently of UIKit and the network.

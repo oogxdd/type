@@ -1,3 +1,6 @@
+// The player's row: under the date of a saved audio note, or beside the Record
+// button on the page being written.
+
 import SwiftUI
 
 /// Play/Pause, the take's waveform (tap to seek) and its time.
@@ -62,5 +65,4 @@ struct AudioPlayerRow: View {
             }
         }
     }
-
 }

@@ -1,13 +1,11 @@
+// Pairing with a desktop and the Iroh tunnel to it, through the Rust core.
+// TypeCapture also keeps its pairing here (`desktop.json`); Type stores its
+// own in the notes folder's settings.
+
 import Foundation
 import TypeCoreBindings
 
-public enum CaptureFailure: LocalizedError {
-    case message(String)
-    public var errorDescription: String? {
-        switch self { case .message(let text): text }
-    }
-}
-
+/// Reads pairing links and opens the tunnel they describe.
 public struct DesktopConnection: Sendable {
     private struct Pairing: Codable {
         let ticket: String
@@ -131,5 +129,4 @@ public struct DesktopConnection: Sendable {
         let result = try await startIrohSyncClient(argsJson: String(decoding: json, as: UTF8.self))
         return try JSONDecoder().decode(Status.self, from: Data(result.utf8))
     }
-
 }
