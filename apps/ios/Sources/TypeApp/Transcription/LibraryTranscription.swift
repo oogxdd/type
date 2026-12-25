@@ -105,7 +105,7 @@ import UIKit
     func setMode(_ mode: TranscriptionMode) async {
         do {
             let raw = mode.rawValue
-            try await Self.updateProfile { settings, _ in settings["transcription_mode"] = raw }
+            try await ProfileSettings.updateWithConfig { settings, _ in settings["transcription_mode"] = raw }
             setup.mode = mode
             problem = nil
             // The desktop follows the folder's choice after the next sync.
@@ -118,7 +118,7 @@ import UIKit
     func saveKey(_ key: String) async {
         do {
             let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
-            try await Self.updateProfile { _, config in config?["assemblyai_api_key"] = trimmed }
+            try await ProfileSettings.updateWithConfig { _, config in config?["assemblyai_api_key"] = trimmed }
             setup.hasKey = !trimmed.isEmpty
             problem = nil
             pickUpWaiting()
@@ -247,33 +247,6 @@ import UIKit
         let mode = snapshot.profiles.first { $0.id == snapshot.active_profile_id }?.settings.transcription_mode
         let key = snapshot.app_config.assemblyai_api_key?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         return TranscriptionSetup(settingsMode: mode, hasKey: !key.isEmpty)
-    }
-
-    /// Change the working folder's settings (synced) or, when `config` is
-    /// written, this device's app config (never synced). Every other field is
-    /// sent back as core gave it.
-    nonisolated private static func updateProfile(
-        _ change: @Sendable (inout [String: Any], inout [String: Any]?) -> Void
-    ) async throws {
-        let snapshot = try await getProfiles()
-        guard let object = try JSONSerialization.jsonObject(with: Data(snapshot.utf8)) as? [String: Any],
-              let id = object["active_profile_id"] as? String,
-              let profiles = object["profiles"] as? [[String: Any]],
-              var settings = profiles.first(where: { $0["id"] as? String == id })?["settings"] as? [String: Any],
-              let original = object["app_config"] as? [String: Any] else {
-            throw CaptureFailure.message("Could not read working folder settings.")
-        }
-        var config: [String: Any]? = original
-        let before = settings
-        change(&settings, &config)
-        if let config, !NSDictionary(dictionary: config).isEqual(to: original) {
-            let data = try JSONSerialization.data(withJSONObject: ["config": config])
-            _ = try await updateAppConfig(argsJson: String(decoding: data, as: UTF8.self))
-        }
-        if !NSDictionary(dictionary: settings).isEqual(to: before) {
-            let data = try JSONSerialization.data(withJSONObject: ["profile_id": id, "settings": settings])
-            _ = try await updateProfileSettings(argsJson: String(decoding: data, as: UTF8.self))
-        }
     }
 }
 

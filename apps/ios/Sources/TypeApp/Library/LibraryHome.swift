@@ -4,7 +4,12 @@ import SwiftUI
 import TypeCoreBindings
 import TypeDomain
 
+/// Type's one screen: the shared paper (`PaperWorkspace`) connected to the
+/// library. It decides what leaving a page means (import its take, save,
+/// open the next one), when to sync, and who owns the microphone; the paper
+/// draws, `NotesModel` keeps the text and `LibraryListing` fills the menu.
 struct LibraryHome: View {
+    /// A recording note's audio, to notice when another one is opened.
     private struct RecordingSource: Equatable {
         let notePath: String
         let audioPath: String
@@ -31,8 +36,12 @@ struct LibraryHome: View {
     @State private var message: String?
     @State private var discard = false
     @State private var replace = false
+    /// The take of the page being written, until it is imported as a note.
     private var recordingURL: URL { root.appendingPathComponent("pending-recording.m4a") }
 
+    private var listing: LibraryListing { LibraryListing(model: model, transcription: transcription) }
+
+    /// Set when the open note is a recording's.
     private var recordingSource: RecordingSource? {
         guard let notePath = model.openPath,
               let audioPath = model.summaries[notePath]?.meta?.recording_audio_path else { return nil }
@@ -63,14 +72,14 @@ struct LibraryHome: View {
                        sync: { try await sync.syncNow() },
                        pair: pairDesktop,
                        previousPage: { await browse(forward: false) },
-                       hasPrevious: loaded && neighbor(forward: false) != nil,
+                       hasPrevious: loaded && listing.neighbor(forward: false) != nil,
                        nextPage: { await browse(forward: true) },
-                       hasNext: loaded && neighbor(forward: true) != nil,
+                       hasNext: loaded && listing.neighbor(forward: true) != nil,
                        audio: hasAudio ? recordingURL : resolved?.url,
                        audioUnavailable: hasAudio ? nil : resolved?.error,
-                       viewing: browsed || (!hasAudio && source != nil), date: noteDate,
-                       notes: streamNotes, openNote: openListed,
-                       folders: folderLibrary, libraryRevision: model.revision,
+                       viewing: browsed || (!hasAudio && source != nil), date: listing.openNoteDate,
+                       notes: listing.stream, openNote: openListed,
+                       folders: listing.folders, libraryRevision: model.revision,
                        syncInfo: { sync.info }, selectRelay: sync.selectRelay) {
             if let error = model.error {
                 Text(error).font(.footnote).foregroundStyle(.red)
@@ -199,101 +208,16 @@ struct LibraryHome: View {
         browsed = false
     }
 
-    /// The open note's creation time: core's `created_ms`, else its name.
-    /// Reads `openPath`, not `draft`: this body must not depend on the text.
-    private var noteDate: Date? {
-        guard let path = model.openPath else { return nil }
-        return model.summaries[path]?.meta?.created_ms.map { Date(timeIntervalSince1970: Double($0) / 1000) }
-            ?? Self.date(of: path)
-    }
-
-    /// Core names new notes with the time first: a UTC slug
-    /// (`2026-11-27T07-08-45Z-title.md`, the default) or a UUIDv7.
-    static func date(of path: String) -> Date? {
-        let name = (path as NSString).lastPathComponent
-        if let slug = slugTime.date(from: String(name.prefix(20))) { return slug }
-        let hex = name.replacingOccurrences(of: "-", with: "").prefix(12)
-        guard hex.count == 12, let ms = UInt64(hex, radix: 16) else { return nil }
-        return Date(timeIntervalSince1970: Double(ms) / 1000)
-    }
-
-    private static let slugTime: DateFormatter = {
-        let format = DateFormatter()
-        format.locale = Locale(identifier: "en_US_POSIX")
-        format.timeZone = TimeZone(identifier: "UTC")
-        format.dateFormat = "yyyy-MM-dd'T'HH-mm-ss'Z'"
-        return format
-    }()
-
-    /// Stream for the menu, newest first by creation time, as on the desktop.
-    private func streamNotes() -> [NoteListItem] {
-        (model.tree?.find("_system/stream")?.notes ?? []).map(item)
-            .sorted { ($0.date ?? .distantPast) > ($1.date ?? .distantPast) }
-    }
-
-    /// The menu's Folders: the user's folders in core's order (`_system`
-    /// stays out of navigation) and the Archive pinned below them.
-    private func folderLibrary() -> FolderLibrary {
-        guard let tree = model.tree else {
-            return FolderLibrary(root: LibraryFolder(path: "", name: "Notes"), archive: nil)
-        }
-        func folder(_ node: Folder, name: String? = nil) -> LibraryFolder {
-            LibraryFolder(path: node.path, name: name ?? node.name,
-                          folders: node.children.map { folder($0) }, notes: node.notes.map(item))
-        }
-        let root = LibraryFolder(path: tree.path, name: "Notes",
-                                 folders: tree.children.filter { !Self.isSystem($0.path) }.map { folder($0) },
-                                 notes: tree.notes.map(item))
-        return FolderLibrary(root: root, archive: tree.find("_system/archive").map { folder($0, name: "Archive") })
-    }
-
-    private static func isSystem(_ path: String) -> Bool { path == "_system" || path.hasPrefix("_system/") }
-
-    /// A note as the menu lists it, with core's markers for the filter.
-    private func item(_ note: NoteEntry) -> NoteListItem {
-        let summary = model.summaries[note.path]
-        let meta = summary?.meta
-        // A recording without its transcript says where it stands instead.
-        let transcribing = meta?.recording_audio_path == nil ? nil
-            : transcription.setup.statusLine(status: meta?.transcription_status, error: meta?.transcription_error)
-        return NoteListItem(id: note.path, title: summary?.title.isEmpty == false ? summary!.title : "Untitled",
-                            detail: summary?.second_line.isEmpty == false ? summary?.second_line : transcribing,
-                            date: meta?.created_ms.map { Date(timeIntervalSince1970: Double($0) / 1000) }
-                                ?? Self.date(of: note.path),
-                            audio: meta?.recording_audio_path != nil,
-                            current: note.path == model.draft?.path,
-                            archived: meta?.archived_ms != nil, reviewed: meta?.reviewed_ms != nil,
-                            reflection: meta?.reflection == true)
-    }
-
-    /// Any listed note, by path.
-    private func entry(_ path: String) -> NoteEntry? {
-        model.tree?.find((path as NSString).deletingLastPathComponent)?.notes.first { $0.path == path }
-    }
-
-    /// The previous note is listed after this one in its folder (Stream is
-    /// newest first), the next one before it. A page that is not listed yet
-    /// (new) goes back to the top of the list and has no next note.
-    private func neighbor(forward: Bool) -> NoteEntry? {
-        guard let folder = model.openFolder, let notes = model.tree?.find(folder)?.notes else { return nil }
-        let open = model.openPath
-        guard let path = open, let index = notes.firstIndex(where: { $0.path == path }) else {
-            return forward ? nil : notes.first { $0.path != open }
-        }
-        let target = forward ? index - 1 : index + 1
-        return notes.indices.contains(target) ? notes[target] : nil
-    }
-
     /// Pull down, or a short pull up while browsing: save and leave this
     /// page, then open its neighbor.
     private func browse(forward: Bool) async -> Bool {
         // Chosen before leaving: an emptied note is deleted on the way out.
-        await open { neighbor(forward: forward) }
+        await open { listing.neighbor(forward: forward) }
     }
 
     /// From the menu's Stream, Folders or a folder page.
     private func openListed(_ path: String) async -> Bool {
-        await open { entry(path) }
+        await open { listing.entry(path) }
     }
 
     /// Save and leave this page, then open `target` (chosen after the save).

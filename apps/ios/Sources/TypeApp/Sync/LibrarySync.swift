@@ -4,49 +4,32 @@ import Observation
 import TypeCoreBindings
 import TypeDomain
 
-/// AutoSync runs either a single encrypted relay exchange (including uploads)
-/// or a direct Git cycle with a separate desktop recording transfer.
+/// The library's sync: what `AutoSync` runs when it decides a sync is due.
+/// Depending on the user's choice that is either a single encrypted relay
+/// exchange (`RelayMailbox`, uploads included) or a direct Git cycle with
+/// the paired desktop (`DesktopPairing`) and a separate recordings transfer
+/// after it. Holds what the menu and the Sync panel show about it (`info`).
 @MainActor @Observable final class LibrarySync {
-    struct Pairing: Equatable {
-        let remote: String
-        let ticket: String
-        let branch: String
-    }
-
     enum Recordings: Equatable {
         case transferring, transferred(Int), notFinished(String?), notPaired(String?)
     }
 
+    /// When to sync; this class is the work it runs.
     let auto = AutoSync()
-    private var pairing: Pairing?
+    private var pairing: DesktopPairing?
+    /// The relay is the chosen way to sync, not the paired desktop.
     private(set) var relay = false
     private(set) var relayStatusKnown = false
     private var relayConfigured = false
     var connected: Bool { relay || pairing != nil }
 
-    struct RelayStatus: Decodable {
-        let configured: Bool
-        let enabled: Bool
-        let revision: UInt64
-        let applied_changes: Bool
-        let needs_full_sync: Bool?
-        let delivered_recordings: [String]?
-        let prepared_upload: RelayUpload.Prepared?
-    }
-
-    private func mailbox(_ action: String, code: String? = nil) async throws -> RelayStatus {
-        var args = ["action": action]
-        args["secret_code"] = code
-        let data = try JSONEncoder().encode(args)
-        let json = try await mailboxSync(argsJson: String(decoding: data, as: UTF8.self))
-        return try JSONDecoder().decode(RelayStatus.self, from: Data(json.utf8))
-    }
     private(set) var desktop: String?
     /// The running sync's step as shown (each held a moment).
     private(set) var activity: SyncActivity?
     /// Notes the last cycle brought or removed.
     private(set) var updatedNotes = 0
-    /// How the tunnel reached the desktop last: "direct" or "via relay".
+    /// How the tunnel reached the desktop last ("direct" or "P2P via Iroh relay"),
+    /// or the encrypted relay's revision.
     private(set) var route: String?
     private(set) var recordings: Recordings?
     /// While pairing runs. The first one fetches the desktop's notes, which
@@ -58,11 +41,12 @@ import TypeDomain
     @ObservationIgnored var beforeCycle: (@MainActor () async throws -> Void)?
     /// A background wake skips desktop audio and relay downloads. Relay uploads still run.
     @ObservationIgnored var skipsRecordings = false
+    /// When the background time a relay delivery may use runs out.
     @ObservationIgnored var recordingDeadline: ContinuousClock.Instant?
-    @ObservationIgnored private var deliveryAttempt: String?
 
     @ObservationIgnored private let model: NotesModel
     @ObservationIgnored let connection: DesktopConnection
+    @ObservationIgnored private let mailbox = RelayMailbox()
     @ObservationIgnored private var steps: SyncProgress?
     @ObservationIgnored private var cycleRunning = false
     @ObservationIgnored private var watcher: Task<Void, Never>?
@@ -89,7 +73,7 @@ import TypeDomain
     /// `desktop.json` from earlier builds only gives its name, once.
     func load() async {
         do {
-            let status = try await mailbox("status")
+            let status = try await mailbox.call("status")
             relayConfigured = status.configured
             relay = status.enabled
         } catch {
@@ -101,7 +85,7 @@ import TypeDomain
             pairFailure = Self.message(error)
             return
         }
-        pairing = try? await Self.readPairing()
+        pairing = try? await DesktopPairing.saved()
         desktop = relay ? "Encrypted relay" : UserDefaults.standard.string(forKey: Self.desktopKey)
         if relay { return }
         if let legacy = connection.legacyPairing() {
@@ -141,6 +125,7 @@ import TypeDomain
         }
     }
 
+    /// Settings: switch between the relay and the desktop, both already set up.
     func selectRelay(_ useRelay: Bool) async throws {
         guard useRelay != relay else { return }
         guard relayConfigured, pairing != nil else {
@@ -156,7 +141,7 @@ import TypeDomain
 
     private func activate(_ useRelay: Bool) async throws {
         let scope = !useRelay ? try await RecordingOutbox.scope() : nil
-        let status = try await mailbox(useRelay ? "use_relay" : "use_p2p")
+        let status = try await mailbox.call(useRelay ? "use_relay" : "use_p2p")
         relay = status.enabled
         relayStatusKnown = true
         if let scope {
@@ -175,6 +160,7 @@ import TypeDomain
         auto.schedule(.now)
     }
 
+    /// A pairing link or QR: a relay's secret code, or a desktop's address.
     func pair(_ link: String) async throws {
         guard !isPairing, !auto.isRunning, archive == nil else {
             throw CaptureFailure.message("Wait for the current sync or pairing to finish.")
@@ -184,7 +170,7 @@ import TypeDomain
         defer { isPairing = false }
         let code = link.trimmingCharacters(in: .whitespacesAndNewlines)
         if code.hasPrefix("type-peer-v1:") {
-            relay = try await mailbox("configure", code: code).enabled
+            relay = try await mailbox.call("configure", code: code).enabled
             relayConfigured = true
             desktop = "Encrypted relay"
             didChangeRoute()
@@ -199,13 +185,13 @@ import TypeDomain
         }
         do {
             let result = try await connection.pair(link) { @Sendable remote, branch, fingerprint, ticket in
-                try await Self.authorize(remote: remote, branch: branch, fingerprint: fingerprint, ticket: ticket)
+                try await DesktopPairing.authorize(remote: remote, branch: branch, fingerprint: fingerprint, ticket: ticket)
             }
             if shows {
                 cycleRunning = false
                 steps?.notesSynced(at: .now)
             }
-            guard let saved = try await Self.readPairing() else {
+            guard let saved = try await DesktopPairing.saved() else {
                 throw CaptureFailure.message("Desktop pairing was not saved.")
             }
             pairing = saved
@@ -259,7 +245,7 @@ import TypeDomain
             try await model.syncing {
                 auto.cycleBegins()
                 do {
-                    let status = try await deliverRecordings(background: background)
+                    let status = try await mailbox.exchange(background: background, deadline: recordingDeadline)
                     route = "Encrypted relay · revision \(status.revision)"
                     if status.needs_full_sync == true { auto.schedule(.action) }
                     if !status.applied_changes { return SyncChanges() }
@@ -285,7 +271,7 @@ import TypeDomain
             var pushError: String?
             try await model.syncing {
                 auto.cycleBegins()
-                let json = try await gitSyncCycle(argsJson: Self.gitArgs(tunnel.local_remote_url, pairing.branch))
+                let json = try await gitSyncCycle(argsJson: DesktopPairing.gitArgs(tunnel.local_remote_url, pairing.branch))
                 let changes = try JSONDecoder().decode(SyncChanges.self, from: Data(json.utf8))
                 pushError = changes.push_error
                 updatedNotes = changes.notePaths.count
@@ -306,6 +292,8 @@ import TypeDomain
         }
     }
 
+    /// Without the relay nobody confirms a quick recording: the desktop gets
+    /// its audio in the recordings pass, so its outbox entry can go once filed.
     func discardLocalRecordingDeliveries() {
         guard relayStatusKnown, !relay else { return }
         Task {
@@ -316,66 +304,8 @@ import TypeDomain
         }
     }
 
-    private func deliverRecordings(background: Bool) async throws -> RelayStatus {
-        guard RecordingOutbox.hasPending else { return try await mailbox(background ? "background_sync" : "sync") }
-        let scope = try await RecordingOutbox.scope()
-        let recordings = try RecordingOutbox.deliveries(in: scope)
-        guard !recordings.isEmpty else { return try await mailbox(background ? "background_sync" : "sync") }
-        if await RelayUpload.shared.restore(scope: scope) {
-            if !background { return try await mailbox("sync") }
-            throw CaptureFailure.message("Recording delivery is queued with iOS.")
-        }
-        struct Request: Encodable {
-            let action = "deliver_recordings"
-            let attempt_id: String
-            let expected_root: String
-            let recordings: [RecordingOutbox.Delivery]
-            let budget_ms: UInt64
-            let prepare_upload: Bool
-            let retry_upload: Bool
-            let receive_audio: Bool
-        }
-        let timeLeft = recordingDeadline.map { ContinuousClock.now.duration(to: $0) }
-            ?? (background ? BackgroundSave.budget : .seconds(120))
-        let parts = timeLeft.components
-        guard timeLeft > .zero else { throw CancellationError() }
-        let ms = max(1, parts.seconds * 1_000 + parts.attoseconds / 1_000_000_000_000_000)
-        let attempt = UUID().uuidString
-        deliveryAttempt = attempt
-        defer { deliveryAttempt = nil }
-        let request = Request(attempt_id: attempt, expected_root: scope.root, recordings: recordings, budget_ms: UInt64(ms),
-                              prepare_upload: background && RelayUpload.shared.canPrepare,
-                              retry_upload: timeLeft > BackgroundSave.budget, receive_audio: !background)
-        let json: String
-        do {
-            json = try await mailboxSync(argsJson: String(decoding: JSONEncoder().encode(request), as: UTF8.self))
-        } catch {
-            let message = Self.message(error)
-            if message.contains("background upload limit") || message.contains("background upload header limit")
-                || message.contains("Invalid Relay upload URL") {
-                RelayUpload.shared.deferHTTPS()
-            }
-            throw error
-        }
-        let status = try JSONDecoder().decode(RelayStatus.self, from: Data(json.utf8))
-        if let prepared = status.prepared_upload {
-            try RelayUpload.shared.enqueue(prepared, scope: scope)
-        }
-        let ids = Set(status.delivered_recordings ?? [])
-        try RecordingOutbox.finish(ids, in: scope)
-        for id in ids { QuickRecordingLog.add("Relay confirmed revision \(status.revision) (\(id))") }
-        SyncWake.ensureRecordingWake()
-        return status
-    }
-
-    func cancelDelivery() {
-        guard let id = deliveryAttempt else { return }
-        Task {
-            if let bytes = try? JSONEncoder().encode(["action": "cancel_recording_delivery", "id": id]) {
-                _ = try? await mailboxSync(argsJson: String(decoding: bytes, as: UTF8.self))
-            }
-        }
-    }
+    /// Out of background time: stop the relay delivery that is under way.
+    func cancelDelivery() { mailbox.cancelDelivery() }
 
     /// Keeps `activity` current while the steps show: core's transfer
     /// progress is read about every 250 ms during the Git cycle, and held
@@ -407,7 +337,7 @@ import TypeDomain
         steps?.recordingsBegan(at: .now)
         guard archive == nil else { return }
         if recordings != .transferring, paired { recordings = .transferring }
-        let time = BackgroundTime("Send recordings")
+        let time = BackgroundGrace("Send recordings")
         archive = Task {
             defer {
                 time.end()
@@ -460,15 +390,9 @@ import TypeDomain
         if route != next { route = next }
     }
 
-    private struct TunnelStatus: Decodable {
-        let connection: String?
-        let last_error: String?
-    }
-
-    /// Core's `IrohClientStatus`; nil before the tunnel started this session.
-    private func tunnelStatus() async -> TunnelStatus? {
-        guard !relay, let pairing, let json = try? await irohClientStatus(remoteUrl: pairing.remote) else { return nil }
-        return (try? JSONDecoder().decode(TunnelStatus?.self, from: Data(json.utf8))) ?? nil
+    private func tunnelStatus() async -> DesktopPairing.TunnelStatus? {
+        guard !relay, let pairing else { return nil }
+        return await pairing.tunnelStatus()
     }
 
     private func setDesktop(_ name: String) {
@@ -476,33 +400,9 @@ import TypeDomain
         UserDefaults.standard.set(name, forKey: Self.desktopKey)
     }
 
-    /// Register this phone's SSH key with the desktop and save the pairing
-    /// in the working folder's settings.
-    nonisolated private static func authorize(remote: String, branch: String, fingerprint: String?, ticket: String) async throws {
-        guard var url = URLComponents(string: remote), let host = url.host, let fingerprint, !fingerprint.isEmpty else {
-            throw CaptureFailure.message("Copy a fresh pairing link with the desktop SSH fingerprint.")
-        }
-        if try await getSshPublicKey() == nil { _ = try await generateSshKey() }
-        url.user = nil
-        url.password = nil
-        guard let durable = url.string else { throw CaptureFailure.message("Invalid desktop address.") }
-        try await updateSettings { settings in
-            settings["git_trusted_ssh_host"] = host
-            settings["git_trusted_ssh_host_key_sha256"] = fingerprint
-            settings["git_remote_url"] = durable
-            settings["git_iroh_ticket"] = ticket
-            settings["git_branch"] = branch
-        }
-        try await setMobileAudioGitExclusion(enabled: true)
-        // First SSH auth registers this device's key. Replace the temporary
-        // pairing user in origin with the durable URL after that succeeds.
-        for address in [remote, durable] {
-            _ = try await connectGitRepo(argsJson: gitArgs(address, branch))
-        }
-    }
-
     // MARK: Core
 
+    /// An error in core's own words where it has them.
     nonisolated static func message(_ error: Error) -> String {
         if case CoreError.Failure(let message) = error { return message }
         return error.localizedDescription
@@ -511,35 +411,5 @@ import TypeDomain
     nonisolated private static func readTransfer() -> TransferProgress? {
         guard let json = try? getGitSyncProgress() else { return nil }
         return try? JSONDecoder().decode(TransferProgress.self, from: Data(json.utf8))
-    }
-
-    nonisolated private static func activeSettings() async throws -> (id: String, settings: [String: Any]) {
-        let snapshot = try await getProfiles()
-        guard let object = try JSONSerialization.jsonObject(with: Data(snapshot.utf8)) as? [String: Any],
-              let id = object["active_profile_id"] as? String,
-              let profiles = object["profiles"] as? [[String: Any]],
-              let settings = profiles.first(where: { $0["id"] as? String == id })?["settings"] as? [String: Any] else {
-            throw CaptureFailure.message("Could not read working folder settings.")
-        }
-        return (id, settings)
-    }
-
-    nonisolated private static func updateSettings(_ change: @Sendable (inout [String: Any]) -> Void) async throws {
-        var (id, settings) = try await activeSettings()
-        change(&settings)
-        let data = try JSONSerialization.data(withJSONObject: ["profile_id": id, "settings": settings])
-        _ = try await updateProfileSettings(argsJson: String(decoding: data, as: UTF8.self))
-    }
-
-    nonisolated private static func readPairing() async throws -> Pairing? {
-        let settings = try await activeSettings().settings
-        guard let remote = settings["git_remote_url"] as? String, !remote.isEmpty,
-              let ticket = settings["git_iroh_ticket"] as? String, !ticket.isEmpty else { return nil }
-        let branch = (settings["git_branch"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "main"
-        return Pairing(remote: remote, ticket: ticket, branch: branch)
-    }
-
-    nonisolated private static func gitArgs(_ remote: String, _ branch: String) throws -> String {
-        String(decoding: try JSONEncoder().encode(["remote_url": remote, "branch": branch]), as: UTF8.self)
     }
 }

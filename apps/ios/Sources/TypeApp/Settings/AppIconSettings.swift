@@ -2,6 +2,7 @@ import MobileWorkspace
 import SwiftUI
 import UIKit
 
+/// The app's icons: the raw values are the asset names project.yml lists.
 private enum AppIconChoice: String, CaseIterable, Identifiable {
     case paper = "AppIcon"
     case letterpress = "AppIconLetterpress"
@@ -24,6 +25,7 @@ private enum AppIconChoice: String, CaseIterable, Identifiable {
     }
 }
 
+/// Settings → App Icon.
 struct AppIconSettingsSection: View {
     @State private var selection = AppIconChoice.current
 

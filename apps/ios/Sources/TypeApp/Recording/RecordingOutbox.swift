@@ -3,7 +3,13 @@ import TypeCoreBindings
 
 /// Device-local state for a quick recording. Audio stays in the capture journal
 /// until it is filed. An imported entry survives until its relay revision does.
+///
+/// In `folder`, a take `<time>-<id>.m4a` has its audio (first the `.m4a.caf`
+/// journal) and an `Entry` in `.m4a.json`. `delivery` is nil until the take is
+/// filed into Stream, then names the note and audio the relay has to receive.
 @MainActor enum RecordingOutbox {
+    /// The working folder a take belongs to. `localRoot` leaves out the app
+    /// container, whose path changes when the app is updated.
     struct Scope: Equatable, Sendable {
         let profileID: String
         let root: String
@@ -66,6 +72,7 @@ import TypeCoreBindings
         }
     }
 
+    /// Every take in the folder, newest first, by the `.m4a` it has or will have.
     static func destinations() throws -> [URL] {
         let names: [String]
         do {
@@ -81,6 +88,8 @@ import TypeCoreBindings
         }).sorted(by: >).map { folder.appendingPathComponent($0) }
     }
 
+    /// Something waits here besides the take now recording. An
+    /// unreadable folder counts as waiting.
     static var hasPending: Bool {
         do { return try destinations().contains { $0.path != QuickRecording.activePath } }
         catch { return true }

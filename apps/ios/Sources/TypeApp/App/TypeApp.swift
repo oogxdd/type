@@ -1,8 +1,9 @@
-import MobileWorkspace
 import SwiftUI
 import TypeDomain
-import TypeCoreAdapter
+import UIKit
 
+/// The app: one window with the library, opened once per process (`Library`),
+/// saved and synced as the scene comes and goes.
 @main struct TypeApp: App {
     @UIApplicationDelegateAdaptor(TypeAppDelegate.self) private var appDelegate
     @Environment(\.scenePhase) private var scenePhase
@@ -62,32 +63,8 @@ import TypeCoreAdapter
     }
 }
 
-/// The one library of this process, shared by the window and a background
-/// wake (which can launch Type without one).
-@MainActor enum Library {
-    static let root = URL.applicationSupportDirectory.appendingPathComponent("TypeSwift")
-    typealias Opened = (model: NotesModel, sync: LibrarySync, transcription: LibraryTranscription)
-    private static var opened: Opened?
-    /// The page's Record and a take started from the Lock Screen
-    /// (`QuickRecording`) share it: there is one microphone.
-    static let microphone = CaptureMicrophone()
-
-    static func open() throws -> Opened {
-        if let opened { return opened }
-        let documents = try FileManager.default.url(for: .documentDirectory, in: .userDomainMask,
-                                                    appropriateFor: nil, create: true)
-        let repository = try RustNotesRepository(appData: root, documents: documents)
-        let notes = NotesModel(repository: repository,
-                               recovery: FileDraftRecovery(url: root.appendingPathComponent("draft.json")),
-                               snapshots: FileLibrarySnapshots(url: URL.cachesDirectory
-                                   .appendingPathComponent("TypeSwift/library-list.json")))
-        let sync = LibrarySync(model: notes, root: root)
-        let library = (model: notes, sync: sync, transcription: LibraryTranscription(model: notes, sync: sync))
-        opened = library
-        return library
-    }
-}
-
+/// What must be set up before launch ends or outside any window: background
+/// task handlers, Stop on the Live Activity card, and iOS finishing an upload.
 final class TypeAppDelegate: NSObject, UIApplicationDelegate {
     func applicationProtectedDataDidBecomeAvailable(_ application: UIApplication) {
         guard RecordingOutbox.hasPending else { return }

@@ -1,4 +1,5 @@
-import UIKit
+import Foundation
+import MobileWorkspace
 import TypeDomain
 
 /// Leaving the foreground: save the open note and, on the way to the
@@ -8,7 +9,7 @@ import TypeDomain
 /// extra time, before a save that may wait for a running sync.
 /// What is still owed after that asks iOS for a later wake (`SyncWake`).
 @MainActor final class BackgroundSave {
-    private var time: BackgroundTime?
+    private var time: BackgroundGrace?
     private var running = false
     static let budget: Duration = .seconds(25)
 
@@ -24,7 +25,7 @@ import TypeDomain
         }
         guard !running else { return }
         running = true
-        time = BackgroundTime("Save and sync")
+        time = BackgroundGrace("Save and sync")
         Task {
             await model.preserveDraft()
             await model.flush()
@@ -57,24 +58,6 @@ import TypeDomain
         } onCancel: {
             done.fire()
         }
-    }
-}
-
-/// Extra time from iOS after the app leaves the foreground (about 30 s),
-/// given back when the work ends or iOS runs out of it.
-@MainActor final class BackgroundTime {
-    private var token: UIBackgroundTaskIdentifier = .invalid
-
-    init(_ name: String) {
-        token = UIApplication.shared.beginBackgroundTask(withName: name) { [weak self] in
-            MainActor.assumeIsolated { self?.end() }
-        }
-    }
-
-    func end() {
-        guard token != .invalid else { return }
-        UIApplication.shared.endBackgroundTask(token)
-        token = .invalid
     }
 }
 
