@@ -1,5 +1,14 @@
 # GPUI migration — handoff / live status
 
+## Clean-up on `refactor/clean-core` (2026-12-25)
+
+- Removed the Tauri app, its scripts and its release workflow. The Mac icon moved
+  to `apps/gpui/assets/icon.icns`; an app bundle has not been built since.
+- `type-core` has an explicit interface. GPUI source is otherwise unchanged:
+  splitting its large files is the next step, see the
+  [hand-over](architecture/12-modular-core-handoff.md).
+- Passed: 51 + 73 GPUI, 127 core, 8 note, 5 sync-peer and 1 FFI test.
+
 ## Encrypted relay for GPUI and Swift Type (2026-12-20)
 
 - Adapted the Iroh store and encrypted Git/audio exchange from

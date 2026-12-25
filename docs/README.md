@@ -82,7 +82,8 @@ AI voice call:
 
 - [Overview](architecture/README.md)
 - [Splitting the core into small crates](architecture/12-modular-core.md) and
-  [its journal](architecture/12-modular-core-journal.md)
+  [its journal](architecture/12-modular-core-journal.md);
+  to continue the work, [start here](architecture/12-modular-core-handoff.md)
 - Research: [a server that cannot read notes](architecture/10-zero-knowledge-sync-peer.md),
   [sync without Git](architecture/11-filesystem-sync-without-git.md)
 

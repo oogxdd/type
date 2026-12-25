@@ -33,7 +33,8 @@ One root Cargo workspace/lock/target; npm workspaces for TypeScript packages.
 
 The core is being split into small crates, following
 `docs/architecture/12-modular-core.md`. Progress and decisions are logged in
-`docs/architecture/12-modular-core-journal.md`; append to it.
+`docs/architecture/12-modular-core-journal.md`; append to it. To continue the
+work, start with `docs/architecture/12-modular-core-handoff.md`.
 
 - A crate's `lib.rs` is its interface: module declarations, an explicit
   re-export list and docs. No glob re-exports at a crate root.

@@ -197,7 +197,9 @@ holds the note, and a changed file on disk becomes `incoming`, never lost.
 
 ## 2026-12-25 — Paused here
 
-Continue on `refactor/clean-core`. Nothing is pushed or merged elsewhere.
+Continue on `refactor/clean-core`. Nothing is pushed or merged elsewhere. How to
+start, where to cut each large file and what to watch for:
+[hand-over](12-modular-core-handoff.md).
 
 **Open branches.** `feat/ai-call-voices` merges cleanly. `feat/gpui-chat`
 conflicts only in `docs/GPUI_MIGRATION_STATUS.md`, but it had uncommitted
