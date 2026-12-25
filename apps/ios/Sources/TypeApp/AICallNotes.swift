@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import os
 import TypeCoreBindings
 
 /// What the model knows when the call starts: the time, the agent's short
@@ -13,23 +14,32 @@ struct AICallContext: Sendable {
     /// A free conversation: the caller thinks aloud and pauses. Providers
     /// wait longer before they take a pause for the end of his turn.
     var patient = false
+    /// What a free conversation begins with; nil: the assistant.
+    var talk: AICallTalkContext?
 
-    static func load() async -> AICallContext {
+    /// `notes`: nil when the working folder could not be opened.
+    static func load(_ mode: AICallMode = .assistant, opening: String? = nil, notes: AICallNotes?) -> AICallContext {
         let now = Date.now.formatted(.dateTime.weekday(.wide).day().month(.wide).year().hour().minute()
             .locale(Locale(identifier: "ru_RU"))) + " (\(TimeZone.current.identifier))"
-        guard let notes = try? await AICallNotes.open() else {
-            return AICallContext(now: now, profile: "", review: "", reviewName: "")
+        let profile = notes?.text(of: "_system/me/summaries/short.md", limit: 8_000) ?? ""
+        guard mode == .assistant else {
+            // No review: it would steer him to last week's topics.
+            return AICallContext(now: now, profile: profile, review: "", reviewName: "", patient: true,
+                                 talk: notes.map { AICallTalkContext.load($0, opening: opening) } ?? AICallTalkContext())
         }
-        let review = notes.latestReview(weekly: true)
-        return AICallContext(now: now, profile: notes.text(of: "_system/me/summaries/short.md", limit: 8_000) ?? "",
-                             review: review?.text ?? "", reviewName: review?.name ?? "")
+        let review = notes?.latestReview(weekly: true)
+        return AICallContext(now: now, profile: profile, review: review?.text ?? "", reviewName: review?.name ?? "")
     }
 }
 
 /// The working folder's notes, read straight from its files (the core's
 /// active profile root): fast enough to search thousands in a moment.
+/// Everything read here goes to the model's vendor, so all of it passes
+/// through `AICallPrivacy` (`projected`).
 struct AICallNotes: Sendable {
     let root: URL
+    /// The core's ID of the profile it belongs to.
+    var profile: String?
 
     static func open() async throws -> AICallNotes {
         struct Profile: Decodable { let id: String; let notes_root: String }
@@ -38,7 +48,7 @@ struct AICallNotes: Sendable {
         guard let root = profiles.profiles.first(where: { $0.id == profiles.active_profile_id })?.notes_root else {
             throw AICallFailure(message: "No working folder on this phone.")
         }
-        return AICallNotes(root: URL(fileURLWithPath: root, isDirectory: true))
+        return AICallNotes(root: URL(fileURLWithPath: root, isDirectory: true), profile: profiles.active_profile_id)
     }
 
     struct Note {
@@ -49,6 +59,17 @@ struct AICallNotes: Sendable {
 
     /// Folders of media and internals, not notes.
     private static let skipped: Set<String> = ["_attachments", "_handwriting", "_recordings", "node_modules"]
+    /// The agent's internals, which may hold copies of notes (as in the MCP).
+    private static let internals: Set<String> = ["history", "state", "observer-state", "memory-updates"]
+    private static let agentFolders: Set<String> = ["agent", "me", "reviews"]
+    private static let largest = 400_000
+
+    private static func excluded(_ parts: [Substring]) -> Bool {
+        let parts = parts.map { $0.precomposedStringWithCanonicalMapping.lowercased() }
+        if parts.contains(where: { $0.hasPrefix(".") || skipped.contains($0) }) { return true }
+        return parts.count > 2 && parts[0] == "_system" && agentFolders.contains(parts[1])
+            && parts[2...].contains(where: internals.contains)
+    }
 
     func notes(under folder: String = "") -> [Note] {
         let base = folder.isEmpty ? root : root.appendingPathComponent(folder, isDirectory: true)
@@ -58,13 +79,16 @@ struct AICallNotes: Sendable {
         let prefix = root.standardizedFileURL.path + "/"
         var notes: [Note] = []
         for case let url as URL in walk {
-            if Self.skipped.contains(url.lastPathComponent) {
+            let note = url.pathExtension == "md"
+            // Only folders and notes are worth a longer look.
+            guard note || url.pathExtension.isEmpty else { continue }
+            let path = String(url.standardizedFileURL.path.dropFirst(prefix.count))
+            if Self.excluded(path.split(separator: "/")) {
                 walk.skipDescendants()
                 continue
             }
-            guard url.pathExtension == "md", let values = try? url.resourceValues(forKeys: Set(keys)),
-                  values.isRegularFile == true, (values.fileSize ?? 0) < 400_000 else { continue }
-            let path = String(url.standardizedFileURL.path.dropFirst(prefix.count))
+            guard note, let values = try? url.resourceValues(forKeys: Set(keys)), values.isRegularFile == true,
+                  (values.fileSize ?? 0) < Self.largest else { continue }
             notes.append(Note(path: path, url: url,
                               date: Self.date(fromName: url.lastPathComponent) ?? values.contentModificationDate ?? .distantPast))
         }
@@ -74,33 +98,56 @@ struct AICallNotes: Sendable {
     /// Stream notes are named by when they were written:
     /// `2026-12-05T12-37-21Z-note-….md`.
     static func date(fromName name: String) -> Date? {
-        guard name.count >= 20 else { return nil }
-        let stamp = String(name.prefix(20)).replacingOccurrences(of: "T", with: " ")
-        let format = DateFormatter()
-        format.locale = Locale(identifier: "en_US_POSIX")
-        format.timeZone = TimeZone(identifier: "UTC")
-        format.dateFormat = "yyyy-MM-dd HH-mm-ss'Z'"
-        return format.date(from: stamp)
+        let text = Array(name.utf8.prefix(20))
+        guard text.count == 20, text[4] == 45, text[7] == 45, text[10] == 84, text[13] == 45, text[16] == 45, text[19] == 90
+        else { return nil }
+        func number(_ range: Range<Int>) -> Int32? { Int32(String(decoding: text[range], as: UTF8.self)) }
+        guard let year = number(0..<4), let month = number(5..<7), let day = number(8..<10),
+              let hour = number(11..<13), let minute = number(14..<16), let second = number(17..<19) else { return nil }
+        var parts = tm(tm_sec: second, tm_min: minute, tm_hour: hour, tm_mday: day, tm_mon: month - 1, tm_year: year - 1_900,
+                       tm_wday: 0, tm_yday: 0, tm_isdst: 0, tm_gmtoff: 0, tm_zone: nil)
+        return Date(timeIntervalSince1970: TimeInterval(timegm(&parts)))
+    }
+
+    /// What the model may see of a note: nil when it is missing, withheld,
+    /// or has nothing left to show. The interview files keep only the parts
+    /// meant for the voice model.
+    func projected(_ path: String) -> AICallPrivacy.Projection? {
+        guard let url = resolve(path), let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
+              values.isRegularFile == true, (values.fileSize ?? 0) < Self.largest else { return nil }
+        // Not through a link to somewhere else.
+        guard url.resolvingSymlinksInPath().path.hasPrefix(root.resolvingSymlinksInPath().path + "/") else { return nil }
+        // By the file's own path: `path` may be spelled in many ways.
+        return Self.projected(url, String(url.path.dropFirst(root.standardizedFileURL.path.count + 1)))
+    }
+
+    fileprivate static func projected(_ url: URL, _ path: String) -> AICallPrivacy.Projection? {
+        guard let data = try? Data(contentsOf: url), var note = AICallPrivacy.project([UInt8](data)) else { return nil }
+        if AICallInterview.holds(path) { note.text = AICallInterview(note.text).visible }
+        return note.text.isEmpty ? nil : note
     }
 
     /// The text without its front matter, at most `limit` characters.
-    func text(of path: String, limit: Int) -> String? {
-        guard let url = resolve(path), let raw = try? String(contentsOf: url, encoding: .utf8) else { return nil }
-        return Self.clip(Self.body(raw), limit)
+    func text(of path: String, limit: Int) -> String? { projected(path).map { Self.clip($0.text, limit) } }
+
+    /// A call's transcript that is already in Stream.
+    func filed(_ call: AICallRecord.Saved) -> String? {
+        let folder = "_system/stream"
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: root.appendingPathComponent(folder).path)) ?? []
+        return names.first { name in
+            guard let date = Self.date(fromName: name), abs(date.timeIntervalSince(call.started)) < 1.5,
+                  let text = try? String(contentsOf: root.appendingPathComponent("\(folder)/\(name)"), encoding: .utf8)
+            else { return false }
+            return text.contains(call.title)
+        }.map { "\(folder)/\($0)" }
     }
 
+    /// A note's file by its path; nil for anything that is not a note the
+    /// model may ask for.
     func resolve(_ path: String) -> URL? {
-        let clean = path.trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
-        guard !clean.isEmpty, !clean.split(separator: "/").contains("..") else { return nil }
-        let url = root.appendingPathComponent(clean).standardizedFileURL
-        guard url.path.hasPrefix(root.standardizedFileURL.path + "/") else { return nil }
-        return url
-    }
-
-    static func body(_ raw: String) -> String {
-        guard raw.hasPrefix("---\n"), let end = raw.range(of: "\n---", range: raw.index(raw.startIndex, offsetBy: 4)..<raw.endIndex)
-        else { return raw.trimmingCharacters(in: .whitespacesAndNewlines) }
-        return String(raw[end.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
+        let parts = path.trimmingCharacters(in: .whitespaces).split(separator: "/").filter { $0 != "." }
+        guard let name = parts.last, name.lowercased().hasSuffix(".md"), !Self.excluded(parts) else { return nil }
+        return root.appendingPathComponent(parts.joined(separator: "/")).standardizedFileURL
     }
 
     static func clip(_ text: String, _ limit: Int) -> String {
@@ -117,22 +164,24 @@ struct AICallNotes: Sendable {
         let folder = weekly ? "_system/reviews/weekly" : "_system/reviews/monthly"
         let names = ((try? FileManager.default.contentsOfDirectory(atPath: root.appendingPathComponent(folder).path))
             ?? []).filter { $0.hasSuffix(".md") }.sorted()
-        var pick = names.last
+        var picks = names
         if let date, !date.isEmpty {
             // review-week-2026-11-30.md starts its week; review-month-2026-11.md.
             func stamp(_ name: String) -> String {
                 name.replacingOccurrences(of: "review-week-", with: "").replacingOccurrences(of: "review-month-", with: "")
                     .replacingOccurrences(of: ".md", with: "")
             }
-            pick = weekly ? names.last { stamp($0) <= date } : names.last { date.hasPrefix(stamp($0)) }
+            picks = (weekly ? names.last { stamp($0) <= date } : names.last { date.hasPrefix(stamp($0)) }).map { [$0] } ?? []
         }
-        guard let pick, let text = text(of: "\(folder)/\(pick)", limit: 12_000) else { return nil }
-        return (pick.replacingOccurrences(of: ".md", with: ""), text)
+        for pick in picks.reversed() {
+            if let text = text(of: "\(folder)/\(pick)", limit: 12_000) { return (pick.replacingOccurrences(of: ".md", with: ""), text) }
+        }
+        return nil
     }
 }
 
-/// The functions the model can call during a call. All read only, except
-/// `end_call`.
+/// The functions the model can call during a call. Those for the notes only
+/// read; `remember` and `do_not_record` change the call's own record.
 enum AICallTools {
     struct Definition {
         let name: String
@@ -142,6 +191,63 @@ enum AICallTools {
     }
 
     static var definitions: [Definition] {
+        let conversation = AICallRecord.current?.mode == .conversation
+        return reading + (conversation ? [remember] : []) + [doNotRecord, changeVoiceTool, endCall]
+    }
+
+    /// Only in a free conversation: the assistant's calls leave no memory.
+    private static var remember: Definition {
+        Definition(
+            name: "remember",
+            description: "Запомнить тему для следующих разговоров. Коротко и по-человечески: эту память он может читать. "
+                + "Вызывай, когда тема сложилась или сменилась и когда он прощается, не после каждой реплики. Не "
+                + "запоминай того, что он просил не записывать.",
+            parameters: object([
+                "topic": string("Название темы в одно-три слова, например «Пекарня». Если тема уже есть в памяти — то же название"),
+                "text": string("Две-три фразы: что он рассказал. Заменяет прежний текст темы, поэтому сохрани из него важное"),
+                "open": string("К чему можно вернуться, если есть"),
+                "stopped": string("На чём остановился разговор, одной фразой; когда он прощается"),
+                "opening": string("Название захода, которого коснулись"),
+                "opening_done": ["type": "boolean", "description": "Заход уже проговорён, больше не предлагать"] as [String: Any],
+                "forget": string("Название темы, которую он просит забыть: она удалится из памяти"),
+            ], required: []))
+    }
+
+    private static var doNotRecord: Definition {
+        Definition(
+            name: "do_not_record",
+            description: "Он просит что-то не записывать, забыть или убрать из записи. Вызывай сразу, до ответа: это не "
+                + "попадёт ни в расшифровку, ни в память.",
+            parameters: object([
+                "what": ["type": "string", "enum": ["last", "next", "since", "all", "pause", "resume", "undo"],
+                         "description": "last — то, что он только что рассказал; next — то, что сейчас расскажет; since — всё "
+                            + "начиная с места, где прозвучали words, или за последние minutes минут; all — весь разговор; "
+                            + "pause — не записывать, пока он не разрешит; resume — снова можно; undo — он передумал или ты "
+                            + "ошибся"] as [String: Any],
+                "words": string("Для since: несколько его слов с того места"),
+                "minutes": ["type": "number", "description": "Для since: сколько последних минут убрать"] as [String: Any],
+            ], required: ["what"]))
+    }
+
+    private static var changeVoiceTool: Definition {
+        Definition(
+            name: "change_voice",
+            description: changeVoice,
+            parameters: object(["voice": string("Имя голоса из списка; пусто — не менять"),
+                                "speed": ["type": "number", "description": "Скорость речи, 1 — обычная"] as [String: Any],
+                                "style": string("Манера речи своими словами, например «тише и медленнее»")],
+                               required: []))
+    }
+
+    private static var endCall: Definition {
+        Definition(
+            name: "end_call",
+            description: "Завершить звонок. Вызывай, когда владелец прощается или просит закончить, "
+                + "после короткого прощания.",
+            parameters: object([:], required: []))
+    }
+
+    private static var reading: [Definition] {
         [
             Definition(
                 name: "search_notes",
@@ -177,18 +283,6 @@ enum AICallTools {
                 parameters: object(["size": ["type": "string", "enum": ["short", "medium", "large"],
                                              "description": "short, medium или large"] as [String: Any]],
                                    required: ["size"])),
-            Definition(
-                name: "change_voice",
-                description: changeVoice,
-                parameters: object(["voice": string("Имя голоса из списка; пусто — не менять"),
-                                    "speed": ["type": "number", "description": "Скорость речи, 1 — обычная"] as [String: Any],
-                                    "style": string("Манера речи своими словами, например «тише и медленнее»")],
-                                   required: [])),
-            Definition(
-                name: "end_call",
-                description: "Завершить звонок. Вызывай, когда владелец прощается или просит закончить, "
-                    + "после короткого прощания.",
-                parameters: object([:], required: [])),
         ]
     }
 
@@ -232,48 +326,73 @@ enum AICallTools {
     }
 
     static func run(_ name: String, _ arguments: String) async -> String {
+        var result = await answer(name, arguments)
+        // The app's own word to the model, where the provider has no other
+        // way to pass it.
+        if let word = AICallRecord.current?.takeWord() { result["app_note"] = word }
+        return json(result)
+    }
+
+    private static func answer(_ name: String, _ arguments: String) async -> [String: Any] {
         let args = (try? JSONSerialization.jsonObject(with: Data(arguments.utf8))) as? [String: Any] ?? [:]
         func int(_ key: String) -> Int? { (args[key] as? NSNumber)?.intValue ?? (args[key] as? String).flatMap { Int($0) } }
-        let result: Any
+        func text(_ key: String) -> String? {
+            (args[key] as? String).map(AICallMemory.plain).flatMap { $0.isEmpty ? nil : String($0.prefix(1_200)) }
+        }
         do {
             if name == "end_call" {
                 // The model may still say goodbye: it hangs up once that has played.
                 Task { await AICall.endSoon() }
-                return json(["ok": true, "note": "Звонок завершится, когда договоришь."])
+                return ["ok": true, "note": "Звонок завершится, когда договоришь."]
             }
             if name == "change_voice" {
-                return json(await AICall.changeVoice(name: args["voice"] as? String ?? "",
-                                                     speed: (args["speed"] as? NSNumber)?.doubleValue,
-                                                     style: args["style"] as? String))
+                return await AICall.changeVoice(name: args["voice"] as? String ?? "",
+                                                speed: (args["speed"] as? NSNumber)?.doubleValue,
+                                                style: args["style"] as? String)
+            }
+            if name == "remember" || name == "do_not_record" {
+                guard let record = AICallRecord.current else { return ["error": "Звонка нет"] }
+                if name == "remember" {
+                    let topic = text("topic")
+                    return record.remember(AICallRecord.Memory(
+                        topic: topic, text: topic == nil ? nil : text("text"), open: text("open"), opening: text("opening"),
+                        openingDone: args["opening_done"] as? Bool, stopped: text("stopped"), forget: text("forget")))
+                }
+                let minutes = (args["minutes"] as? NSNumber)?.doubleValue
+                return record.leaveOut(AICallTranscript.Request(args["what"] as? String ?? "last", words: text("words"),
+                                                                minutes: minutes))
             }
             let notes = try await AICallNotes.open()
             switch name {
             case "search_notes":
-                result = await AICallIndex.shared(notes)
+                return await AICallIndex.shared(notes)
                     .search(args["query"] as? String ?? "", limit: min(max(int("limit") ?? 8, 1), 20))
             case "read_note":
                 let path = args["path"] as? String ?? ""
-                result = notes.text(of: path, limit: 15_000).map { ["path": path, "text": $0] }
-                    ?? ["error": "Нет такой заметки: \(path)"]
+                if let text = notes.text(of: path, limit: 15_000) { return ["path": path, "text": text] }
+                // A note with something hidden goes by another name.
+                if let real = await AICallIndex.shared(notes).names[path], let text = notes.text(of: real, limit: 15_000) {
+                    return ["path": path, "text": text]
+                }
+                return ["error": "Нет такой заметки: \(path)"]
             case "recent_notes":
-                result = await AICallIndex.shared(notes).recent(
+                return await AICallIndex.shared(notes).recent(
                     days: min(max(int("days") ?? 3, 1), 31),
                     folder: (args["folder"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "_system/stream")
             case "read_review":
                 let weekly = (args["period"] as? String) != "month"
-                result = notes.latestReview(weekly: weekly, on: args["date"] as? String)
+                return notes.latestReview(weekly: weekly, on: args["date"] as? String)
                     .map { ["name": $0.name, "text": $0.text] } ?? ["error": "Такого обзора нет"]
             case "read_profile":
                 let size = ["short", "medium", "large"].contains(args["size"] as? String ?? "") ? args["size"] as! String : "short"
-                result = notes.text(of: "_system/me/summaries/\(size).md", limit: 20_000).map { ["text": $0] }
+                return notes.text(of: "_system/me/summaries/\(size).md", limit: 20_000).map { ["text": $0] }
                     ?? ["error": "Сводки нет"]
             default:
-                result = ["error": "Неизвестная функция \(name)"]
+                return ["error": "Неизвестная функция \(name)"]
             }
         } catch {
-            result = ["error": error.localizedDescription]
+            return ["error": error.localizedDescription]
         }
-        return json(result)
     }
 
     private static func json(_ value: Any) -> String {
@@ -297,14 +416,70 @@ final class AICallIndex: Sendable {
     }
 
     let entries: [Entry]
+    /// The files of notes shown under another name.
+    let names: [String: String]
 
     private init(_ notes: AICallNotes) {
-        entries = notes.notes().compactMap { note in
-            guard let raw = try? String(contentsOf: note.url, encoding: .utf8) else { return nil }
-            let body = AICallNotes.body(raw)
-            return Entry(path: note.path, date: note.date, text: Array(body.lowercased().utf8),
-                         start: String(body.prefix(400)).split(whereSeparator: \.isNewline).joined(separator: " "))
+        let files = notes.notes()
+        // On every core: the first search waits for it.
+        let found = OSAllocatedUnfairLock(initialState: [(entry: Entry, path: String)]())
+        let share = 64
+        DispatchQueue.concurrentPerform(iterations: (files.count + share - 1) / share) { part in
+            let some = files[(part * share)..<min((part + 1) * share, files.count)].compactMap(Self.read)
+            found.withLock { $0 += some }
         }
+        let all = found.withLock { $0 }
+        entries = all.map(\.entry)
+        names = Dictionary(all.filter { $0.entry.path != $0.path }.map { ($0.entry.path, $0.path) }, uniquingKeysWith: { first, _ in first })
+    }
+
+    private static func read(_ note: AICallNotes.Note) -> (entry: Entry, path: String)? {
+        guard let visible = AICallNotes.projected(note.url, note.path) else { return nil }
+        let start = String(visible.text.prefix(400)).split(whereSeparator: \.isNewline).joined(separator: " ")
+        return (Entry(path: visible.marked ? alias(note) : note.path, date: note.date, text: lowercased(visible.text),
+                      start: start), note.path)
+    }
+
+    /// A Stream note is named after its first words, which may be the hidden
+    /// ones. The agent's files have names of their own.
+    private static func alias(_ note: AICallNotes.Note) -> String {
+        if ["_system/agent/", "_system/me/", "_system/reviews/"].contains(where: note.path.hasPrefix) { return note.path }
+        var hash: UInt64 = 0xcbf2_9ce4_8422_2325
+        for byte in note.path.utf8 { hash = (hash ^ UInt64(byte)) &* 0x100_0000_01b3 }
+        let folder = note.path.split(separator: "/").dropLast().map { $0 + "/" }.joined()
+        let name = note.url.lastPathComponent
+        return folder + (AICallNotes.date(fromName: name) == nil ? "" : name.prefix(20) + "-") + "note-" + String(hash, radix: 16) + ".md"
+    }
+
+    /// Latin and Russian letters at once, which is nearly every note;
+    /// `String.lowercased` for the rest.
+    private static func lowercased(_ text: String) -> [UInt8] {
+        var bytes = Array(text.utf8)
+        var index = 0
+        while index < bytes.count {
+            let byte = bytes[index]
+            switch byte {
+            case 65...90: bytes[index] = byte + 32
+            case 0..<0x80: break
+            case 0xD0 where index + 1 < bytes.count:
+                let next = bytes[index + 1]
+                switch next {
+                case 0x90...0x9F: bytes[index + 1] = next + 0x20 // А–П
+                case 0xA0...0xAF: bytes[index] = 0xD1; bytes[index + 1] = next - 0x20 // Р–Я
+                case 0x81: bytes[index] = 0xD1; bytes[index + 1] = 0x91 // Ё
+                case 0xB0...0xBF: break
+                default: return Array(text.lowercased().utf8)
+                }
+                index += 1
+            case 0xD1 where index + 1 < bytes.count && bytes[index + 1] <= 0x9F: index += 1
+            case 0xE2 where index + 2 < bytes.count && bytes[index + 1] == 0x80: index += 2 // — … «smart» quotes
+            case 0xC2: index += 1 // « » and no-break spaces
+            case 0xF0: index += 3 // Emoji.
+            default: return Array(text.lowercased().utf8)
+            }
+            index += 1
+        }
+        return bytes
     }
 
     private actor Cache {
@@ -426,7 +601,8 @@ final class AICallIndex: Sendable {
 /// What the models are told, in Russian: the owner speaks Russian.
 enum AICallPrompt {
     static func greeting(_ context: AICallContext) -> String {
-        "Звонок только начался. Сразу коротко поздоровайся по-русски (например: «Привет, слушаю»), "
+        if let talk = context.talk { return AICallTalkPrompt.greeting(talk) }
+        return "Звонок только начался. Сразу коротко поздоровайся по-русски (например: «Привет, слушаю»), "
             + "потом замолчи и слушай."
     }
 
@@ -456,12 +632,14 @@ enum AICallPrompt {
 
     /// GPT-Live's voice model: conversation, and when to ask the backend.
     static func live(_ context: AICallContext) -> String {
-        """
+        if let talk = context.talk { return AICallTalkPrompt.live(context, talk) }
+        return """
         \(style)
 
         Ты ведёшь разговор, а бэкенд умеет искать и читать его заметки, обзоры недель и месяцев и профиль, \
         а также завершать звонок. Передавай задачу бэкенду, когда нужен факт из заметок, что было в какой-то \
-        период или что он писал о ком-то или о чём-то, и когда он прощается (чтобы бэкенд завершил звонок). \
+        период или что он писал о ком-то или о чём-то, когда он просит что-то не записывать и когда он прощается \
+        (чтобы бэкенд завершил звонок). \
         Пока бэкенд работает, можно коротко сказать, что смотришь.
 
         Сейчас: \(context.now).
@@ -473,11 +651,15 @@ enum AICallPrompt {
     /// app's own brain, which reads the transcript instead of being handed
     /// the conversation.
     static func backend(_ context: AICallContext, client: Bool = false) -> String {
-        """
+        if let talk = context.talk {
+            return AICallTalkPrompt.backend(context, talk) + (client ? "\n\n" + voice : "") + "\n\n" + folders
+        }
+        return """
         Ты — бэкенд голосового звонка владельца заметок с ИИ. Голосовая модель передаёт тебе задачи из \
         разговора; ты ищешь и читаешь его заметки инструментами и отвечаешь коротко, по существу, на русском, \
         так, чтобы это можно было пересказать вслух в двух-трёх фразах (с датами, если они важны). \
-        Не выдумывай: если в заметках нет — так и скажи. Когда он прощается или просит закончить — вызови end_call.
+        Не выдумывай: если в заметках нет — так и скажи. Просит что-то не записывать — сразу вызови \
+        do_not_record. Когда он прощается или просит закончить — вызови end_call.
         \(client ? "\n" + voice : "")
         \(folders)
 
@@ -504,13 +686,15 @@ enum AICallPrompt {
 
     /// Grok and Gemini: one model talks and calls the tools.
     static func single(_ context: AICallContext) -> String {
-        """
+        if let talk = context.talk { return AICallTalkPrompt.single(context, talk) + "\n\n" + folders }
+        return """
         \(style)
 
         У тебя есть функции для его заметок: search_notes, read_note, recent_notes, read_review, read_profile. \
         Пользуйся ими, когда нужен факт из заметок, что было в какой-то период или что он писал о ком-то или \
         о чём-то. Пока ищешь, можно коротко сказать, что смотришь. Когда он прощается или просит закончить — \
-        коротко попрощайся и вызови end_call. В начале звонка коротко поздоровайся и слушай.
+        коротко попрощайся и вызови end_call. Просит что-то не записывать — сразу вызови do_not_record. В начале \
+        звонка коротко поздоровайся и слушай.
 
         \(folders)
 
