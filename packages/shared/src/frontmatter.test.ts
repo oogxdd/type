@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
   readFrontmatterScalar,
-  removeFrontmatterScalar,
   splitFrontmatter,
   stripFrontmatter,
   upsertFrontmatterScalar,
@@ -66,22 +65,5 @@ describe("upsertFrontmatterScalar", () => {
   it("round-trips with readFrontmatterScalar", () => {
     const next = upsertFrontmatterScalar("body", "status", "done");
     expect(readFrontmatterScalar(next, "status")).toBe("done");
-  });
-});
-
-describe("removeFrontmatterScalar", () => {
-  it("removes one key while keeping the others", () => {
-    expect(removeFrontmatterScalar("---\nid: 1\ntype: note\n---\nx", "id")).toBe(
-      "---\ntype: note\n---\nx"
-    );
-  });
-
-  it("collapses to the plain body when the last key is removed", () => {
-    expect(removeFrontmatterScalar("---\nid: 1\n---\nhello", "id")).toBe("hello");
-  });
-
-  it("is a no-op when the key is absent", () => {
-    const input = "---\nid: 1\n---\nhello";
-    expect(removeFrontmatterScalar(input, "missing")).toBe(input);
   });
 });

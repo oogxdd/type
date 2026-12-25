@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "Platform-free TypeScript shared by the desktop (Tauri) and mobile (React Native) apps: domain types, frontmatter and note-preview parsing, annotation metadata, job-queue helpers.",
+  "description": "Platform-free TypeScript shared by the mobile app and the notes MCP: wire types, frontmatter, tags, note previews, note references and sync links.",
   "exports": {
     "./*": "./src/*.ts"
   },

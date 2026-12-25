@@ -1,10 +1,8 @@
+// Turns note content and metadata into the text the mobile app shows: list
+// previews, date labels, recording states and sync progress or error hints.
+
 import { stripTagSyntaxFromLine } from "./tags";
-import type {
-  GitTransferProgress,
-  HandwritingOcrListItem,
-  NoteMeta,
-  RecordingListItem,
-} from "./types";
+import type { GitTransferProgress, NoteMeta } from "./types";
 import { stripFrontmatter } from "./frontmatter";
 import { stripInlineAnnotationMetadata } from "./annotation-metadata";
 
@@ -37,21 +35,21 @@ export const isRecordingNoteType = (
 ) =>
   noteType === RECORDING_NOTE_TYPE || Boolean(recordingAudioPath && recordingAudioPath.trim());
 
-export const isHandwritingNoteType = (
+const isHandwritingNoteType = (
   noteType: string | null | undefined,
   handwritingAttachmentPath: string | null | undefined
 ) =>
   noteType === HANDWRITING_NOTE_TYPE ||
   Boolean(handwritingAttachmentPath && handwritingAttachmentPath.trim());
 
-export const isRecordingTranscriptionCompleted = (
+const isRecordingTranscriptionCompleted = (
   status: string | null | undefined
 ) => (status || "").trim().toLowerCase() === "completed";
 
-export const isHandwritingOcrCompleted = (status: string | null | undefined) =>
+const isHandwritingOcrCompleted = (status: string | null | undefined) =>
   (status || "").trim().toLowerCase() === "completed";
 
-export const sanitizeRecordingEditorContent = (
+const sanitizeRecordingEditorContent = (
   content: string,
   transcriptionStatus: string | null | undefined
 ) => {
@@ -110,8 +108,7 @@ export type NotePreview = {
 // Intl formatter — on the phone's Hermes that is a platform formatter per
 // note, which made loading thousands of previews spend most of its time here.
 // Each label is a pure function of a few local calendar fields, so it is
-// formatted once per distinct value and cached by them (as feed-tree-model
-// does for the desktop feed).
+// formatted once per distinct value and cached by them.
 const noteTimeLabels = new Map<number, string>();
 const noteWeekdayLabels = new Map<number, string>();
 const noteDayMonthLabels = new Map<number, string>();
@@ -264,57 +261,6 @@ export const parseNotePreview = (
     transcriptionStatus,
     ocrStatus,
   };
-};
-
-export const getNextNoteFileName = (existingNames: string[]) => {
-  const used = new Set(existingNames.map((name) => name.toLowerCase()));
-  let index = 1;
-  while (true) {
-    const candidate = index === 1 ? "New note.md" : `New note ${index}.md`;
-    if (!used.has(candidate.toLowerCase())) {
-      return candidate;
-    }
-    index += 1;
-  }
-};
-
-export const formatRecordingStatus = (item: RecordingListItem) => {
-  if (item.is_processing) {
-    return "processing";
-  }
-  if (item.is_queued) {
-    return "queued";
-  }
-  return item.status;
-};
-
-export const formatHandwritingStatus = (item: HandwritingOcrListItem) => {
-  if (item.is_processing) {
-    return "processing";
-  }
-  if (item.is_queued) {
-    return "queued";
-  }
-  return item.status;
-};
-
-export const formatUpdatedAt = (updatedMs: number | null) => {
-  if (!updatedMs) {
-    return "never";
-  }
-  const date = new Date(updatedMs);
-  if (Number.isNaN(date.getTime())) {
-    return "never";
-  }
-  return date.toLocaleString();
-};
-
-export const formatHistoryTime = (value: string) => {
-  const parsed = new Date(value);
-  if (Number.isNaN(parsed.getTime())) {
-    return value;
-  }
-  return parsed.toLocaleString();
 };
 
 export const formatGitCommitTime = (value: number | null) => {
