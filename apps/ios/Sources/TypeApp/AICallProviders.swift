@@ -28,6 +28,11 @@ protocol AICallProvider: AnyObject, Sendable {
     static var controls: AICallVoiceControls { get }
     /// The vendor's current list (the account's own and cloned voices too).
     static func loadVoices(key: String) async throws -> [AICallVoice]
+    /// Makes a voice from a recording (`controls.cloning`); it stays in the
+    /// vendor's account and `loadVoices` lists it from then on.
+    static func cloneVoice(key: String, name: String, recording: URL) async throws -> AICallVoice
+    /// Deletes a voice made by `cloneVoice` from the vendor's account.
+    static func deleteVoice(key: String, id: String) async throws
 
     init(key: String, model: String, voice: AICallVoiceChoice)
 
@@ -47,6 +52,12 @@ protocol AICallProvider: AnyObject, Sendable {
 
 extension AICallProvider {
     static func loadVoices(key: String) async throws -> [AICallVoice] { voices }
+    static func cloneVoice(key: String, name: String, recording: URL) async throws -> AICallVoice {
+        throw AICallFailure(message: "This vendor does not copy voices.")
+    }
+    static func deleteVoice(key: String, id: String) async throws {
+        throw AICallFailure(message: "This vendor does not copy voices.")
+    }
     func change(_ voice: AICallVoiceChoice) -> Bool { false }
 }
 
@@ -58,6 +69,8 @@ struct AICallVoice: Identifiable, Hashable, Codable, Sendable {
     let name: String
     /// How it sounds, in a few words ("женский, спокойный").
     var detail = ""
+    /// Made by the owner from a recording; can be deleted.
+    var cloned: Bool?
 
     /// By ID or name, else by the beginning of the name.
     static func match(_ name: String, in voices: [AICallVoice]) -> AICallVoice? {
@@ -76,6 +89,17 @@ struct AICallVoiceControls: Sendable {
     var style = false
     /// `change(_:)` works during a call.
     var midCall = false
+    /// nil: no voices from a recording.
+    var cloning: AICallCloning?
+}
+
+/// What a vendor needs to copy a voice from a recording.
+struct AICallCloning: Sendable {
+    /// What to give it, for the owner ("10–30 s of clean speech").
+    var advice: String
+    /// File extensions it takes.
+    var formats: [String] = ["wav", "mp3", "m4a"]
+    var maxBytes = 10 << 20
 }
 
 /// The owner's voice for one model, remembered on this phone.

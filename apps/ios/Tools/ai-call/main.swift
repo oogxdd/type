@@ -33,6 +33,8 @@ struct Options {
     var output = URL(fileURLWithPath: "reply.wav")
     var change: (at: Double, name: String)?
     var listVoices = false
+    var clone: (name: String, file: URL)?
+    var deleteVoice: String?
 }
 
 func options() -> Options {
@@ -62,6 +64,11 @@ func options() -> Options {
         case "--mic": options.microphone = true
         case "--echo-cancellation": options.echoCancellation = true
         case "--voices": options.listVoices = true
+        case "--clone":
+            let parts = next(flag).split(separator: "=", maxSplits: 1).map(String.init)
+            guard parts.count == 2 else { fail("--clone NAME=FILE") }
+            options.clone = (parts[0], URL(fileURLWithPath: parts[1]))
+        case "--delete-voice": options.deleteVoice = next(flag)
         case "--change":
             let parts = next(flag).split(separator: "=", maxSplits: 1).map(String.init)
             guard parts.count == 2, let at = Double(parts[0]) else { fail("--change SECONDS=VOICE") }
@@ -183,6 +190,17 @@ if chosen.listVoices {
         for voice in try await chosen.model.type.loadVoices(key: secret) { print("\(voice.id)\t\(voice.name)\t\(voice.detail)") }
         exit(0)
     } catch { fail(error.localizedDescription) }
+}
+
+if let clone = chosen.clone {
+    do {
+        let voice = try await chosen.model.type.cloneVoice(key: secret, name: clone.name, recording: clone.file)
+        print("\(voice.id)\t\(voice.name)")
+        exit(0)
+    } catch { fail(error.localizedDescription) }
+}
+if let id = chosen.deleteVoice {
+    do { try await chosen.model.type.deleteVoice(key: secret, id: id); exit(0) } catch { fail(error.localizedDescription) }
 }
 
 chosen.model.voice = chosen.voice!
