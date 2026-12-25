@@ -13,18 +13,23 @@ Code: `GPTLiveCall.swift`, `AICallBrain.swift` (the ChatGPT-plan brain). Mock: `
 
 - 48 built-in voices ([table](https://developers.openai.com/api/docs/guides/live-conversations.md#voice-options)), none Russian by origin.
   The descriptions of the ten older ones (Marin to Ballad) are not from the docs; judge by ear.
-- **Own voices.** From a text description: open to every API customer, free to make, up to 100, GPT-Live only, and
-  `script_hint` may be Russian text, so this is the likeliest way to a voice without an accent
-  ([guide](https://developers.openai.com/api/docs/guides/custom-voices.md)). From a recording: approved customers only, and
-  on GPT-Live 1.1 documented for English accents. To make one:
+- **Copying a voice from a recording is closed** to an ordinary account: "Only eligible customers can create custom
+  voices from recordings. Contact Sales"
+  ([guide](https://developers.openai.com/api/docs/guides/custom-voices.md#create-a-voice-from-a-recording)). So `controls.cloning` is
+  nil. `/v1/live` itself accepts such a voice, as `{"id": "voice_…"}`, but for GPT-Live 1.1 the guide documents English
+  accents only. With access it takes a recording of the speaker reading OpenAI's consent phrase (there is a Russian one)
+  and a sample of the same person, 10–60 s, under 10 MiB; at most 20 voices.
+- **A voice from a text description** is open to every API customer, free to make, up to 100, GPT-Live only. `script_hint`
+  may be Russian text, so it is the likeliest way to a voice without an accent; it is not a copy of anyone, and the guide
+  forbids asking for a named person. To make one, then add the returned `voice_…` ID in Settings → AI call:
 
   ```sh
   curl https://api.openai.com/v1/audio/voices -H "Authorization: Bearer $OPENAI_API_KEY" -H "Content-Type: application/json" \
     -d '{"type":"prompt","name":"Тихий","prompt":"A calm adult male voice, native Russian speaker, low pitch, unhurried.","script_hint":"Русский текст на несколько предложений…"}'
   ```
 
-  The app takes the returned `voice_…` ID as a voice. OpenAI documents no way to list voices; `loadVoices` tries
-  `GET /v1/audio/voices` and falls back to the built-in list.
+  OpenAI documents no way to list voices; `loadVoices` tries `GET /v1/audio/voices` and falls back to the built-in list.
+  `DELETE /v1/audio/voices/{id}` deletes one.
 
 ## The call
 

@@ -24,14 +24,14 @@ enum GPTLiveBackend: String, CaseIterable, Identifiable, Sendable {
     private static let modelKey = "aiCallChatGPTModel"
 
     static var current: GPTLiveBackend {
-        get { UserDefaults.standard.string(forKey: key).flatMap(GPTLiveBackend.init) ?? .api }
-        set { UserDefaults.standard.set(newValue.rawValue, forKey: key) }
+        get { AICallServer.defaults.string(forKey: key).flatMap(GPTLiveBackend.init) ?? .api }
+        set { AICallServer.defaults.set(newValue.rawValue, forKey: key) }
     }
 
     /// The ChatGPT account's model that thinks (a slug from its catalog).
     static var chatGPTModel: String? {
-        get { UserDefaults.standard.string(forKey: modelKey) }
-        set { UserDefaults.standard.set(newValue, forKey: modelKey) }
+        get { AICallServer.defaults.string(forKey: modelKey) }
+        set { AICallServer.defaults.set(newValue, forKey: modelKey) }
     }
 }
 
