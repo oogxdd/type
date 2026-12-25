@@ -294,7 +294,9 @@ public struct PaperWorkspace<MenuRows: View>: View {
             // From the paper at rest, the first direction picks the
             // panel; a caught sheet keeps the one it shows.
             if !panelOpen && !sheetDrag.active { side = direction > 0 ? .menu : page.viewing ? .actions : .sync }
-            sheetDrag.grab(base: sheetBase(width: width, strip: strip), showing: showingSide)
+            // Going back a folder leaves the sheet at rest: once grabbed, it
+            // would keep the menu from taking taps until the next swipe.
+            if !draggingFolder { sheetDrag.grab(base: sheetBase(width: width, strip: strip), showing: showingSide) }
             // As in React Native: the keyboard goes as the swipe starts.
             dismissKeyboard()
         }
