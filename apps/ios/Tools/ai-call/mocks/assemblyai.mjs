@@ -12,6 +12,9 @@
 //   bad-key | no-money | no-model | no-selena   refusals
 //   llm-503     the first two requests to the model fail
 //   whole       the stream says nothing, the answer comes in one piece
+//   no-terms    a copied voice, the account has not accepted the terms for it
+//   quiet-tools the model uses the tools without a word before
+//   voice       he asks for another voice, the model uses change_voice
 //   bye         he says goodbye, the model hangs up
 import { createRequire } from "node:module"
 import http from "node:http"
@@ -33,7 +36,7 @@ const badKey = request => scenario === "bad-key" || !request.headers.authorizati
 // MARK: speech-to-text
 const said = {
   talk: ["Что я писал про хлеб?"], barge: ["Расскажи подробно.", "Подожди, я не про это."], nod: ["Расскажи подробно.", "Угу."],
-  early: ["Я тут подумал", "что надо печь чаще."], "tool-barge": ["Что я писал про хлеб?", "Стой, лучше скажи иначе."], bye: ["Ладно, пока."],
+  early: ["Я тут подумал", "что надо печь чаще."], "tool-barge": ["Что я писал про хлеб?", "Стой, лучше скажи иначе."], bye: ["Ладно, пока."], voice: ["Говори голосом Селены."],
 }[scenario] ?? ["Что я писал про хлеб?", "А ещё?"]
 let turn = 0
 function ear(ws, request, query) {
@@ -45,7 +48,7 @@ function ear(ws, request, query) {
   if (JSON.parse(query.get("language_codes"))[0] !== "ru") print("BAD language")
   const send = e => ws.readyState === 1 && ws.send(JSON.stringify(e))
   const opened = Date.now()
-  let audio = 0, speaking = false, quiet = 0, silent = false
+  let voiced = 0, audio = 0, speaking = false, quiet = 0, silent = false
   setTimeout(() => send({ type: "Begin", id: "mock", expires_at: 0, configuration: { model: query.get("speech_model") } }), 50)
   const beat = setInterval(() => silent || send({ type: "Heartbeat", total_audio_received_ms: audio / 32 }), 5000)
   if (scenario === "ear-drop" && id === 1) setTimeout(() => refuse(ws, 3005, "Session Cancelled: An error occurred"), 7000)
@@ -70,6 +73,7 @@ function ear(ws, request, query) {
     const text = said[Math.min(turn, said.length - 1)]
     if (peak > 500) {
       quiet = 0
+      voiced = audio / 32
       if (!speaking) {
         speaking = true
         send({ type: "SpeechStarted", timestamp: audio / 32, confidence: 0.98 })
@@ -77,7 +81,7 @@ function ear(ws, request, query) {
       }
     } else if (speaking && (quiet += ms) >= min) {
       speaking = false
-      send({ type: "Turn", turn_order: turn, end_of_turn: true, turn_is_formatted: true, transcript: text })
+      send({ type: "Turn", turn_order: turn, end_of_turn: true, turn_is_formatted: true, transcript: text, words: [{ text, start: 0, end: voiced }] })
       print(`ear ${id} -> final «${text}»`)
       turn++
     }
@@ -92,11 +96,12 @@ function mouth(ws, request, query) {
   if (badKey(request)) return refuse(ws, 1008, "Unauthorized: Invalid API key", { error_type: "unauthorized", retryable: false, param: null })
   const voice = query.get("voice_id")
   if (voice === "aai-nobody" || (scenario === "no-selena" && voice === "aai-selena")) return refuse(ws, 3012, "The requested voice was not found.", { error_type: "voice_not_found", param: "voice_id" })
+  if (scenario === "no-terms" && voice === "my-copy") return refuse(ws, 3006, "This account has not accepted the biometric data terms.", { error_type: "biometric_terms_not_accepted", param: "voice_id" })
   if (query.get("language") !== "russian") print("BAD language")
   const send = e => ws.readyState === 1 && ws.send(JSON.stringify(e))
   let buffer = "", flush = 0, epoch = 0, broken = false
   let work = Promise.resolve()
-  setTimeout(() => send({ type: "Begin", id: "mock", expires_at: 0, configuration: { voice_id: voice, sample_rate: 24000 } }), 80)
+  setTimeout(() => send({ type: "Begin", id: "mock", expires_at: 0, configuration: { voice_id: voice, sample_rate: 24000, voice_expires_at: voice.startsWith("aai-") ? null : 1798761600 } }), 80)
   // Three times faster than it plays, 14 characters a second.
   const speak = async (text, number, at) => {
     const seconds = text.length / 14
@@ -142,9 +147,12 @@ function check(messages) {
     if (m.role === "tool") { if (owed.shift() !== m.tool_call_id) print("BAD tool result out of place", m.tool_call_id) }
     else if (owed.length) { print("BAD tool call without a result", owed); owed = [] }
     if (m.role === "assistant" && !m.content && !m.tool_calls) print("BAD empty assistant message")
-    for (const c of m.tool_calls ?? []) { JSON.parse(c.function.arguments); owed.push(c.id) }
+    for (const c of m.tool_calls ?? []) {
+      JSON.parse(c.function.arguments)
+      if (c.extra_content?.signature !== "signed " + c.id) print("BAD tool call changed", JSON.stringify(c))
+      owed.push(c.id)
+    }
   }
-  if (messages.filter(m => m.cache_control).length > 4) print("BAD too many cache marks")
 }
 async function think(request, response) {
   let raw = ""
@@ -152,7 +160,7 @@ async function think(request, response) {
   const number = ++thoughts
   const fail = (status, message, more = {}) => { response.writeHead(status, { "Content-Type": "application/json" }); response.end(JSON.stringify({ code: status, message, request_id: "mock", ...more })) }
   if (badKey(request)) { response.writeHead(401); return response.end(JSON.stringify({ error: "Authentication error, API token missing/invalid", status: "error" })) }
-  if (scenario === "no-model") return fail(400, "invalid request body", { metadata: { errors: ["model claude-sonnet-4-6 is not supported"] } })
+  if (scenario === "no-model") return fail(400, "invalid request body", { metadata: { errors: ["model gemini-3.5-flash-lite is not supported"] } })
   if (scenario === "llm-503" && number <= 2) { print("think", number, "503"); return fail(503, "upstream unavailable") }
   const body = JSON.parse(raw), messages = body.messages
   check(messages)
@@ -161,12 +169,14 @@ async function think(request, response) {
   const last = messages.at(-1)
   let text = "", calls = []
   if (messages.length === 2) text = "Привет, слушаю."
+  else if (last.role === "tool" && scenario === "voice") text = "Теперь я говорю так."
   else if (last.role === "tool") text = "Двадцать второго декабря ты писал про ржаной хлеб. Он поднялся."
   else if (last.content.includes("пока")) { text = "Пока, до связи!"; calls = [["end_call", "{}"]] }
+  else if (last.content.includes("Говори голосом")) calls = [["change_voice", '{"voice":"Selena"}']]
   else if (last.content.includes("подробно")) text = long
-  else if (last.content.includes("хлеб")) { text = "Сейчас посмотрю."; calls = [["search_notes", '{"query":"хлеб"}'], ["recent_notes", '{"days":3}']] }
+  else if (last.content.includes("хлеб")) { text = scenario === "quiet-tools" ? "" : "Сейчас посмотрю."; calls = [["search_notes", '{"query":"хлеб"}'], ["recent_notes", '{"days":3}']] }
   else text = "Понял тебя, продолжай."
-  const tools = calls.map(([name, args], index) => ({ index, id: `call_${number}_${index}`, type: "function", function: { name, arguments: args } }))
+  const tools = calls.map(([name, args], index) => ({ index, id: `call_${number}_${index}`, type: "function", function: { name, arguments: args }, extra_content: { signature: `signed call_${number}_${index}` } }))
   if (!body.stream) {
     response.writeHead(200, { "Content-Type": "application/json" })
     return response.end(JSON.stringify({ choices: [{ message: { role: "assistant", content: text, tool_calls: tools }, finish_reason: "stop" }] }))
@@ -175,7 +185,7 @@ async function think(request, response) {
   const chunk = delta => response.write(`data: ${JSON.stringify({ choices: [{ index: 0, delta }] })}\n\n`)
   await wait(number > 1 && scenario === "early" ? 2500 : 400)
   if (scenario !== "whole") {
-    for (const piece of text.match(/.{1,9}/gs)) { chunk({ content: piece }); await wait(15) }
+    for (const piece of text.match(/.{1,9}/gs) ?? []) { chunk({ content: piece }); await wait(15) }
     for (const tool of tools) {
       const half = tool.function.arguments.length >> 1
       chunk({ tool_calls: [{ ...tool, function: { name: tool.function.name, arguments: tool.function.arguments.slice(0, half) } }] })
@@ -186,7 +196,7 @@ async function think(request, response) {
 }
 
 const sockets = new WebSocketServer({ noServer: true })
-http.createServer((request, response) => request.url === "/v1/chat/completions" ? think(request, response) : (response.writeHead(404), response.end()))
+http.createServer((request, response) => request.method === "DELETE" ? (print("DELETE", request.url), badKey(request) ? response.writeHead(401) : response.writeHead(request.url === "/v1/voices/my-copy" ? 204 : 404), response.end()) : request.url === "/v1/chat/completions" ? think(request, response) : (response.writeHead(404), response.end()))
   .on("upgrade", (request, socket, head) => {
     const url = new URL(request.url, "http://mock")
     const serve = { "/v3/ws": ear, "/v1/ws": mouth }[url.pathname]

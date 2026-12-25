@@ -24,7 +24,21 @@ final class AssemblyAICall: AICallProvider, @unchecked Sendable {
     ]
     /// The API has no speed or manner. A voice belongs to a speech session:
     /// another one is opened, and the conversation goes on.
+    ///
+    /// No `cloning`: a copy speaks here like any other voice, but only the
+    /// dashboard makes one, where the owner also gives the speaker's consent.
     static let controls = AICallVoiceControls(midCall: true)
+
+    static func deleteVoice(key: String, id: String) async throws {
+        guard let id = id.addingPercentEncoding(withAllowedCharacters: .alphanumerics.union(["-", "_"])) else { return }
+        var request = URLRequest(url: AICallServer.url("https://tts.eu.assemblyai.com/v1/voices/\(id)"))
+        request.httpMethod = "DELETE"
+        request.setValue(key, forHTTPHeaderField: "Authorization")
+        let (data, response) = try await URLSession.shared.data(for: request)
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        guard status != 204 else { return }
+        throw AssemblyTrouble(status: status, data).failure("deleting the voice")
+    }
 
     let inputRate = 16_000.0
     let outputRate = 24_000.0
@@ -67,6 +81,7 @@ final class AssemblyAICall: AICallProvider, @unchecked Sendable {
             }
             guard link.unsent.count >= 1_600 else { return nil }
             defer { link.unsent = Data() }
+            link.sent += link.unsent.count
             return (ear, link.unsent)
         }) else { return }
         var rest = audio
@@ -101,6 +116,8 @@ private struct AssemblyLink {
     /// The speech-to-text session, once it takes audio.
     var ear: AssemblySocket?
     var unsent = Data()
+    /// Bytes sent in this session.
+    var sent = 0
     var started = false
     var closing = false
 }
@@ -110,9 +127,9 @@ private struct AssemblyLink {
 private enum AssemblyEvent: Sendable {
     case earOpen(Int)
     case earAlive(Int)
-    case turn(Int, text: String, final: Bool)
+    case turn(Int, text: String, final: Bool, end: Double?)
     case earLost(Int, AssemblyTrouble)
-    case mouthOpen(Int)
+    case mouthOpen(Int, expires: Double?)
     case audio(Int, Data)
     case lineDone(Int)
     case cancelled(Int)
@@ -127,9 +144,12 @@ private enum AssemblyEvent: Sendable {
 }
 
 private struct AssemblyToolCall: Sendable {
-    var id = ""
-    var name = ""
-    var arguments = ""
+    let id: String
+    let name: String
+    let arguments: String
+    /// The whole call as it came: it goes back unchanged, with whatever else
+    /// the model put there (Gemini signs its calls).
+    let json: Data
 }
 
 /// Why a connection or a request ended: a WebSocket close code or an HTTP
@@ -153,6 +173,16 @@ private struct AssemblyTrouble: Error {
         param = jsonString(frame["param"]) ?? ""
     }
 
+    /// An HTTP answer other than success.
+    init(status: Int, _ data: Data) {
+        let answer = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+        code = status
+        text = jsonString(answer?["message"]) ?? jsonString(answer?["error"])
+            ?? jsonString((answer?["error"] as? [String: Any])?["message"]) ?? String(decoding: data.prefix(300), as: UTF8.self)
+        if let details = (answer?["metadata"] as? [String: Any])?["errors"] as? [String] { text += ": " + details.joined(separator: ", ") }
+        if text.isEmpty { text = "HTTP \(status)" }
+    }
+
     var tooManySessions: Bool { code == 3009 || text.contains("Too many concurrent sessions") }
     /// The key or the account: trying again changes nothing.
     var refused: Bool { [1008, 401, 402, 403].contains(code) && !tooManySessions }
@@ -173,11 +203,13 @@ private struct AssemblyTrouble: Error {
 /// The conversation: what was said, what is being said and thought. Lives in
 /// `run`'s loop, so nothing here needs a lock.
 private final class AssemblyTalk {
-    /// The model that thinks. Of those the EU zone has, the quickest to its
-    /// first word that is also good at tools and Russian; any other from
-    /// https://llm-gateway.assemblyai.com/v1/models with `stream` and `tools` works.
-    private static let brain = "claude-sonnet-4-6"
-    private static let spareBrain = "claude-haiku-5-5"
+    /// The model that thinks: of those in the EU zone, the quickest to its
+    /// first word (0.5 s by AssemblyAI's own measurements) with room for the
+    /// notes. Any other from https://llm-gateway.assemblyai.com/v1/models
+    /// with `stream` and `tools` works.
+    private static let brain = "gemini-3.5-flash-lite"
+    /// From another vendor, in case that one is down.
+    private static let spareBrain = "claude-sonnet-4-6"
 
     /// One sentence on its way to the loudspeaker.
     private final class Line {
@@ -192,6 +224,18 @@ private final class AssemblyTalk {
             self.text = text
             self.round = round
         }
+    }
+
+    /// Where the time goes before one round of the model is heard, for the log.
+    private struct Wait {
+        /// Since his last word, or since the tools began.
+        var since: Double
+        var parts: [String] = []
+        var asked = 0.0
+        var firstWord: Double?
+        var firstLine: Double?
+
+        mutating func add(_ stage: String, _ seconds: Double) { parts.append(stage + String(format: " %.2f", seconds)) }
     }
 
     private struct Message {
@@ -227,6 +271,8 @@ private final class AssemblyTalk {
     private var voice = ""
     /// The last voice that opened a session.
     private var goodVoice: String?
+    /// Why the chosen voice did not start, for the greeting.
+    private var voiceNote = ""
     /// `Cancel`s not answered yet: until then any audio is of the old reply.
     private var cancels = 0
 
@@ -240,7 +286,12 @@ private final class AssemblyTalk {
     private var unsaid = ""
     /// The tools of this round are running, and what to do after them.
     private var toolRound: Int?
+    private var toolsBegan = 0.0
     private var thinkAfterTools = false
+
+    private var waits: [Int: Wait] = [:]
+    /// Of the round to come.
+    private var nextWait: Wait?
 
     private var lines: [Line] = []
     /// When everything received so far will have been played.
@@ -278,11 +329,17 @@ private final class AssemblyTalk {
         switch event {
         case .earOpen(let id) where id == earID: earStarted()
         case .earAlive(let id) where id == earID: earSeen = now
-        case .turn(let id, let text, let final) where id == earID:
+        case .turn(let id, let text, let final, let end) where id == earID:
             earSeen = now
+            // How long ago his last word ended, on the clock of the audio sent.
+            if final {
+                let pause = end.map { max(link.withLock { Double($0.sent) } / 32_000 - $0, 0) } ?? 0
+                nextWait = Wait(since: now - pause)
+                nextWait?.add("end of turn", pause)
+            }
             heard(text, final: final)
         case .earLost(let id, let trouble) where id == earID: try earLost(trouble)
-        case .mouthOpen(let id) where id == mouthID: mouthStarted()
+        case .mouthOpen(let id, let expires) where id == mouthID: mouthStarted(expires)
         case .audio(let id, let pcm) where id == mouthID: speak(pcm)
         case .lineDone(let id) where id == mouthID: lineDone()
         case .cancelled(let id) where id == mouthID:
@@ -300,7 +357,7 @@ private final class AssemblyTalk {
         if !greeted, earReady, mouthReady {
             greeted = true
             hooks.log("Session started")
-            messages = [Message(json: ["role": "user", "content": AICallPrompt.greeting(context)])]
+            messages = [Message(json: ["role": "user", "content": AICallPrompt.greeting(context) + (voiceNote.isEmpty ? "" : "\n" + voiceNote)])]
             think()
         }
         changeVoice()
@@ -344,7 +401,7 @@ private final class AssemblyTalk {
 
     private func closing(_ event: AssemblyEvent) -> Bool {
         switch event {
-        case .turn(let id, let text, true) where id == earID && !text.isEmpty: hooks.heard(.caller, text + " ")
+        case .turn(let id, let text, true, _) where id == earID && !text.isEmpty: hooks.heard(.caller, text + " ")
         case .earLost(let id, _) where id == earID: return true
         case .tick: return now >= closeBy ?? 0
         default: break
@@ -382,7 +439,9 @@ private final class AssemblyTalk {
                     case "Begin": post.yield(.earOpen(id))
                     case "Turn":
                         let text = (jsonString(frame["transcript"]) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                        post.yield(.turn(id, text: text, final: frame["end_of_turn"] as? Bool ?? false))
+                        let last = (frame["words"] as? [[String: Any]])?.last?["end"] as? NSNumber
+                        post.yield(.turn(id, text: text, final: frame["end_of_turn"] as? Bool ?? false,
+                                         end: last.map { $0.doubleValue / 1_000 }))
                     case "Error": return _ = post.yield(.earLost(id, AssemblyTrouble(frame)))
                     case "Termination": return _ = post.yield(.earLost(id, AssemblyTrouble(text: "The session ended")))
                     default: post.yield(.earAlive(id))
@@ -399,6 +458,7 @@ private final class AssemblyTalk {
         if greeted { hooks.log("Hearing again") }
         link.withLock { [ear] link in
             link.ear = ear
+            link.sent = 0
             link.started = true
         }
         // A new session knows nothing of the conversation.
@@ -523,6 +583,11 @@ private final class AssemblyTalk {
         round += 1
         roundText = ""
         unsaid = ""
+        var wait = nextWait ?? Wait(since: now)
+        wait.asked = now
+        nextWait = nil
+        waits = waits.filter { $0.key == round - 1 }
+        waits[round] = wait
         shorten()
         let (from, post, key) = (round, post, key)
         let bodies = [true, false].map { stream in
@@ -551,17 +616,12 @@ private final class AssemblyTalk {
     }
 
     private func request(stream: Bool) -> [String: Any] {
-        // The prompt and the conversation so far are read from the cache, at
-        // a tenth of the price.
-        let cached = ["type": "ephemeral"]
-        var talk = messages.map(\.json)
-        talk[talk.count - 1]["cache_control"] = cached
-        return [
+        [
             "model": Self.brain,
             "fallbacks": [["model": Self.spareBrain]],
             "max_tokens": 800,
             "stream": stream,
-            "messages": [["role": "system", "content": prompt, "cache_control": cached] as [String: Any]] + talk,
+            "messages": [["role": "system", "content": prompt]] + messages.map(\.json),
             "tools": AICallTools.definitions.map {
                 ["type": "function",
                  "function": ["name": $0.name, "description": $0.description, "parameters": $0.parameters] as [String: Any]]
@@ -597,6 +657,10 @@ private final class AssemblyTalk {
 
     /// Text goes to the voice sentence by sentence, as it is written.
     private func say(_ text: String) {
+        if let wait = waits[round], wait.firstWord == nil {
+            waits[round]?.firstWord = now
+            waits[round]?.add("model's first word", now - wait.asked)
+        }
         roundText += text
         unsaid += text
         while let end = Self.sentenceEnd(unsaid) {
@@ -634,13 +698,18 @@ private final class AssemblyTalk {
         guard !roundText.isEmpty || !calls.isEmpty else { return hooks.log("The model said nothing") }
         var message: [String: Any] = ["role": "assistant", "content": roundText]
         if !calls.isEmpty {
-            message["tool_calls"] = calls.map {
-                ["id": $0.id, "type": "function", "function": ["name": $0.name, "arguments": $0.arguments]] as [String: Any]
-            }
+            message["tool_calls"] = calls.compactMap { try? JSONSerialization.jsonObject(with: $0.json) as? [String: Any] }
         }
         messages.append(Message(json: message, round: round))
         guard !calls.isEmpty else { return }
         toolRound = round
+        toolsBegan = now
+        // A round without words is a part of the wait for the next one.
+        nextWait = roundText.isEmpty ? waits.removeValue(forKey: round) : Wait(since: now)
+        if roundText.isEmpty, let asked = nextWait?.asked {
+            nextWait?.add("choosing tools", now - asked)
+            nextWait?.firstWord = nil
+        }
         // After a goodbye with `end_call` there is nothing to add.
         thinkAfterTools = !(calls.contains { $0.name == "end_call" } && !roundText.isEmpty)
         let (tool, log, post) = (hooks.tool, hooks.log, post)
@@ -659,6 +728,7 @@ private final class AssemblyTalk {
         guard let from = toolRound,
               let index = messages.lastIndex(where: { $0.round == from && $0.json["tool_calls"] != nil }) else { return }
         toolRound = nil
+        nextWait?.add("tools", now - toolsBegan)
         let calls = messages[index].json["tool_calls"] as? [[String: Any]] ?? []
         messages.insert(contentsOf: zip(calls, outputs).map { call, output in
             Message(json: ["role": "tool", "tool_call_id": jsonString(call["id"]) ?? "", "content": output])
@@ -704,7 +774,9 @@ private final class AssemblyTalk {
                 while true {
                     let frame = try await socket.receive()
                     switch jsonString(frame["type"]) {
-                    case "Begin": post.yield(.mouthOpen(id))
+                    case "Begin":
+                        let expires = (frame["configuration"] as? [String: Any])?["voice_expires_at"] as? NSNumber
+                        post.yield(.mouthOpen(id, expires: expires?.doubleValue))
                     case "Audio":
                         if let pcm = jsonString(frame["audio"]).flatMap({ Data(base64Encoded: $0) }) { post.yield(.audio(id, pcm)) }
                     case "FlushDone": post.yield(.lineDone(id))
@@ -717,12 +789,17 @@ private final class AssemblyTalk {
         }
     }
 
-    private func mouthStarted() {
+    private func mouthStarted(_ expires: Double?) {
         mouthReady = true
         mouthSeen = now
         mouthOpened = now
         goodVoice = voice
         hooks.log("Speaking as \(voice)")
+        // A copy lapses 60 days after consent. Renewing it is a statement
+        // about the speaker, which is not this app's to make.
+        if let expires {
+            hooks.log("This copied voice works until \(Date(timeIntervalSince1970: expires).formatted(.iso8601.year().month().day()))")
+        }
     }
 
     private func mouthLost(_ trouble: AssemblyTrouble) throws {
@@ -735,10 +812,9 @@ private final class AssemblyTalk {
         for line in lines where line.state == .sent { line.state = line.start == nil ? .waiting : .done }
         if trouble.voice, mouthTries <= 4, let spare = [goodVoice, AssemblyAICall.voices[0].id].compactMap({ $0 }).first(where: { $0 != voice }) {
             hooks.log("No voice \(voice), going on as \(spare): \(trouble.text)")
-            if greeted {
-                messages.append(Message(json: ["role": "user", "content":
-                    "(Служебное: голос \(voice) не включился, ты говоришь прежним. Скажи ему об этом при случае.)"]))
-            }
+            let note = "(Служебное: голос \(voice) не включился, ты говоришь голосом \(spare). Скажи ему об этом. "
+                + "Причина: \(trouble.text))"
+            if greeted { messages.append(Message(json: ["role": "user", "content": note])) } else { voiceNote = note }
             link.withLock { [voice] in if $0.voice == voice { $0.voice = spare } }
             return openMouth()
         }
@@ -764,6 +840,10 @@ private final class AssemblyTalk {
               let line = lines.first(where: { $0.state == .waiting }) {
             if !lines.contains(where: { $0.state == .sent }) { mouthSeen = now }
             line.state = .sent
+            if let wait = waits[line.round], wait.firstLine == nil {
+                waits[line.round]?.firstLine = now
+                waits[line.round]?.add("first sentence", now - (wait.firstWord ?? now))
+            }
             mouth?.send(["type": "Generate", "text": line.text])
             mouth?.send(["type": "Flush"])
         }
@@ -772,6 +852,10 @@ private final class AssemblyTalk {
     private func speak(_ pcm: Data) {
         mouthSeen = now
         guard cancels == 0, let line = lines.first(where: { $0.state == .sent }) else { return }
+        if var wait = waits.removeValue(forKey: line.round) {
+            wait.add("voice", now - (wait.firstLine ?? now))
+            hooks.log("Latency, s: " + wait.parts.joined(separator: ", ") + String(format: "; %.2f in all", now - wait.since))
+        }
         playedBy = max(playedBy, now)
         if line.start == nil { line.start = playedBy }
         playedBy += Double(pcm.count) / 48_000
@@ -823,15 +907,15 @@ private enum AssemblyBrain {
         guard status == 200 else {
             var data = Data()
             for try await byte in bytes.prefix(4_000) { data.append(byte) }
-            throw trouble(status, data)
+            throw AssemblyTrouble(status: status, data)
         }
-        var calls: [AssemblyToolCall] = []
+        var calls: [[String: Any]] = []
         for try await line in bytes.lines {
             guard line.hasPrefix("data:") else { continue }
             let data = Data(line.dropFirst(5).trimmingCharacters(in: .whitespaces).utf8)
             guard let chunk = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { continue } // [DONE]
             guard let choices = chunk["choices"] as? [[String: Any]] else {
-                if chunk["error"] != nil || chunk["message"] != nil { throw trouble(500, data) }
+                if chunk["error"] != nil || chunk["message"] != nil { throw AssemblyTrouble(status: 500, data) }
                 continue
             }
             for choice in choices {
@@ -847,10 +931,10 @@ private enum AssemblyBrain {
         let (data, response) = try await URLSession.shared.data(for: request(body, key: key))
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         guard status == 200, let answer = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-            throw trouble(status, data)
+            throw AssemblyTrouble(status: status, data)
         }
         var text = ""
-        var calls: [AssemblyToolCall] = []
+        var calls: [[String: Any]] = []
         for choice in answer["choices"] as? [[String: Any]] ?? [] {
             let message = choice["message"] as? [String: Any] ?? [:]
             text += jsonString(message["content"]) ?? ""
@@ -860,27 +944,32 @@ private enum AssemblyBrain {
     }
 
     /// A part with an ID of its own begins a call; the others continue it.
-    private static func add(_ part: [String: Any], to calls: inout [AssemblyToolCall]) {
-        let function = part["function"] as? [String: Any] ?? [:]
-        if let id = jsonString(part["id"]), !id.isEmpty, calls.last?.id != id { calls.append(AssemblyToolCall(id: id)) }
-        guard !calls.isEmpty else { return }
-        if let name = jsonString(function["name"]), !name.isEmpty { calls[calls.count - 1].name = name }
-        calls[calls.count - 1].arguments += jsonString(function["arguments"]) ?? ""
+    private static func add(_ part: [String: Any], to calls: inout [[String: Any]]) {
+        var function = part["function"] as? [String: Any] ?? [:]
+        var call = part.filter { $0.key != "index" && !($0.value is NSNull) }
+        if let id = jsonString(part["id"]), !id.isEmpty, jsonString(calls.last?["id"]) != id {
+            call["type"] = "function"
+        } else {
+            guard let begun = calls.popLast() else { return }
+            let earlier = begun["function"] as? [String: Any] ?? [:]
+            function["arguments"] = (jsonString(earlier["arguments"]) ?? "") + (jsonString(function["arguments"]) ?? "")
+            function = earlier.merging(function) { old, new in jsonString(new)?.isEmpty == false ? new : old }
+            call = begun.merging(call) { old, new in jsonString(new) == "" ? old : new }
+        }
+        call["function"] = function
+        calls.append(call)
     }
 
     /// The arguments go back with the conversation: they have to be JSON.
-    private static func checked(_ call: AssemblyToolCall) -> AssemblyToolCall {
+    private static func checked(_ call: [String: Any]) -> AssemblyToolCall {
         var call = call
-        if (try? JSONSerialization.jsonObject(with: Data(call.arguments.utf8))) as? [String: Any] == nil { call.arguments = "{}" }
-        return call
-    }
-
-    private static func trouble(_ status: Int, _ data: Data) -> AssemblyTrouble {
-        let answer = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
-        var text = jsonString(answer?["message"]) ?? jsonString(answer?["error"])
-            ?? jsonString((answer?["error"] as? [String: Any])?["message"]) ?? String(decoding: data.prefix(300), as: UTF8.self)
-        if let details = (answer?["metadata"] as? [String: Any])?["errors"] as? [String] { text += ": " + details.joined(separator: ", ") }
-        return AssemblyTrouble(code: status, text: text.isEmpty ? "HTTP \(status)" : text)
+        var function = call["function"] as? [String: Any] ?? [:]
+        var arguments = jsonString(function["arguments"]) ?? ""
+        if (try? JSONSerialization.jsonObject(with: Data(arguments.utf8))) as? [String: Any] == nil { arguments = "{}" }
+        function["arguments"] = arguments
+        call["function"] = function
+        return AssemblyToolCall(id: jsonString(call["id"]) ?? "", name: jsonString(function["name"]) ?? "",
+                                arguments: arguments, json: (try? JSONSerialization.data(withJSONObject: call)) ?? Data())
     }
 }
 
