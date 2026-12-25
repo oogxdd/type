@@ -134,3 +134,34 @@ continue here and not on the old branch.
 - `scripts/test-rust.sh` runs all Rust test binaries at the same time.
 - Tests after the merge, all green: core 127, note 8, sync-peer 4 + 1, FFI 1,
   GPUI 51 + 73.
+
+**Tauri app removed**
+
+- Deleted `apps/desktop` with its npm aliases, Linux build packages and
+  `release.yml` (the `desktop-v*` release workflow). The Mac icon now lives in
+  `apps/gpui/assets`. History is in git before `7961d2f`.
+- Also deleted: `experiments/gpui-demo` (the prototype GPUI grew out of),
+  `output/architecture` (a generated audit of the Tauri app),
+  `sweep.timestamp`, the unused root `tsconfig.json`.
+- `packages/shared` and `packages/note-document` keep only what the mobile app
+  and the notes MCP use.
+- `docs/README.md` indexes every document by topic; finished ones moved to
+  `docs/archive`.
+- Checked: typecheck, 348 npm tests, 19 release-script tests, workflows parse.
+  Not run: CI itself on GitHub.
+
+**Swift: TypeApp and TypeDomain**
+
+- `Sources/TypeApp` is grouped by feature: Account, App, Avatar, Library,
+  Recording, Settings, Sync, Transcription. Mixed files were split
+  (`LibrarySync`, `LibraryHome`, `ChatGPTAccount`, `BackgroundSync`).
+- `AICall*.swift` stay at the top and were not touched: `feat/ai-call-voices`
+  is rewriting them. That branch merges with this one without conflicts
+  (checked at `b2aa3ca`). Group them into a folder after it lands.
+
+**Found, not fixed**
+
+- `LibrarySync.load()` never sets `relayStatusKnown = true`; only switching
+  between P2P and relay does. Until then, `discardLocalRecordingDeliveries()`
+  returns early in P2P mode, so filed quick recordings stay in the outbox.
+  Probably a one-line fix; it needs a check on a device.
