@@ -17,5 +17,5 @@ for file in "$app"/*Call.swift "$app"/AICall*.swift; do
   esac
 done
 swiftc -swift-version 6 -target arm64-apple-macos15.0 -D AICALL_MAC -module-name AICallTool \
-  -I build -L build -lTypeCoreBindings -Onone -o build/ai-call main.swift Stubs.swift "${files[@]}"
+  -I build -L build -lTypeCoreBindings "${AI_CALL_OPTIMIZE:--Onone}" -o build/ai-call main.swift TalkTests.swift Stubs.swift "${files[@]}"
 echo "build/ai-call"

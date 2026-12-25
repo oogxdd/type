@@ -33,6 +33,36 @@ struct Options {
     var output = URL(fileURLWithPath: "reply.wav")
     var change: (at: Double, name: String)?
     var listVoices = false
+    var mode = AICallMode.assistant
+    var opening: String?
+    /// A new scratch copy of the notes, without earlier conversations.
+    var fresh = false
+}
+
+/// The call writes (transcripts, the memory), so it never gets the notes
+/// themselves: a copy, kept between runs, so that one conversation can go on
+/// from another. Copies of other folders than the made-up one do not stay in
+/// the repository.
+func scratchNotes(fresh: Bool) -> URL {
+    let files = FileManager.default
+    let environment = ProcessInfo.processInfo.environment
+    guard let source = environment["AI_CALL_NOTES"] else { fail("AI_CALL_NOTES is not set. Run ./ai-call.") }
+    let original = URL(fileURLWithPath: source, isDirectory: true).standardizedFileURL
+    let made = original.path.hasSuffix("/Tools/ai-call/notes")
+    let scratch = environment["AI_CALL_SCRATCH"].map { URL(fileURLWithPath: $0, isDirectory: true) }
+        ?? (made ? original.deletingLastPathComponent().appendingPathComponent("build/scratch")
+            : files.temporaryDirectory.appendingPathComponent("ai-call-scratch"))
+    let copy = scratch.appendingPathComponent("notes")
+    do {
+        if fresh || !files.fileExists(atPath: copy.path) {
+            try? files.removeItem(at: scratch)
+            try files.createDirectory(at: scratch, withIntermediateDirectories: true)
+            try files.copyItem(at: original, to: copy)
+        }
+    } catch { fail("Could not copy the notes: \(error.localizedDescription)") }
+    setenv("AI_CALL_NOTES", copy.path, 1)
+    setenv("AI_CALL_STATE", scratch.appendingPathComponent("calls").path, 1)
+    return copy
 }
 
 func options() -> Options {
@@ -62,6 +92,11 @@ func options() -> Options {
         case "--mic": options.microphone = true
         case "--echo-cancellation": options.echoCancellation = true
         case "--voices": options.listVoices = true
+        case "--talk": options.mode = .conversation
+        case "--opening":
+            options.opening = next(flag)
+            options.mode = .conversation
+        case "--fresh": options.fresh = true
         case "--change":
             let parts = next(flag).split(separator: "=", maxSplits: 1).map(String.init)
             guard parts.count == 2, let at = Double(parts[0]) else { fail("--change SECONDS=VOICE") }
@@ -170,6 +205,7 @@ final class Sound: @unchecked Sendable {
     func flush() { player.stop(); player.play() }
 }
 
+if CommandLine.arguments.dropFirst().first == "--test" { await runTalkTests() }
 let chosen = options()
 AICallModel.current = chosen.model
 let vendor = chosen.model.vendor
@@ -189,7 +225,11 @@ chosen.model.voice = chosen.voice!
 let provider = chosen.model.provider(key: secret)
 AICall.provider = provider
 let sound = chosen.microphone ? Sound(rate: provider.outputRate) : nil
-let transcript = AICallTranscript()
+let scratch = scratchNotes(fresh: chosen.fresh)
+let left = await AICallFiling.recover()
+if !left.log.isEmpty { note("An earlier call: \(left.log.joined(separator: "; "))") }
+let record = AICallRecord(mode: chosen.mode, model: chosen.model.title)
+let transcript = record.transcript
 
 struct Heard {
     var reply = Data()
@@ -220,7 +260,13 @@ let hooks = AICallHooks(
     log: { note($0) })
 
 AICallIndex.prepare()
-let context = await AICallContext.load()
+let notes = try await AICallNotes.open()
+let context = AICallContext.load(chosen.mode, opening: chosen.opening, notes: notes)
+if let name = chosen.opening, context.talk?.chosen == nil {
+    fail("No opening \(name). There are: " + AICallInterview.load(notes).openings.map(\.name).joined(separator: ", "))
+}
+record.begin(profile: notes.profile, memory: AICallMemory(notes.projected(AICallMemory.path)?.text ?? ""),
+             opening: context.talk?.chosen?.name)
 note("Calling \(chosen.model.title), voice \(chosen.voice!.voice)")
 
 if let sound {
@@ -263,7 +309,7 @@ if let change = chosen.change {
         note("change_voice → \(AICall.changeVoice(name: change.name, speed: nil, style: nil))")
     }
 }
-let limit = chosen.microphone && chosen.limit == 40 ? 1_800 : chosen.limit
+let limit = chosen.microphone && chosen.limit == 40 ? Double(chosen.mode.limit.components.seconds) : chosen.limit
 let timeout = Task {
     try await Task.sleep(for: .seconds(limit))
     note("Time is up")
@@ -281,5 +327,10 @@ if sound == nil {
     try wav(reply, rate: provider.outputRate).write(to: chosen.output)
     note("Speech in \(chosen.output.path)")
 }
-for turn in transcript.turns { print("\(turn.speaker == .caller ? "Я" : "ИИ"): \(turn.text)") }
+for turn in transcript.kept {
+    print(turn.out ? "(left out)" : "\(turn.speaker == .caller ? "Я" : "ИИ"): \(turn.text)")
+}
+let filed = await AICallFiling.file(record.close())
+note(filed.log.joined(separator: "; "))
+for path in filed.paths { note("Filed: \(scratch.appendingPathComponent(path).path)") }
 exit(failed ? 1 : 0)
