@@ -1,3 +1,7 @@
+// The microphone behind the Record button, the Lock Screen control and the
+// widgets. The class is what the UI observes; the actor does the slow audio
+// work off the main thread.
+
 import AVFoundation
 import Observation
 import UIKit
@@ -59,25 +63,7 @@ private actor RecordingDevice {
     }
 }
 
-/// Background time for work that must finish after the audio session ends
-/// (a Lock Screen Stop or an interruption leaves the app in the background).
-@MainActor public final class BackgroundGrace {
-    private var token = UIBackgroundTaskIdentifier.invalid
-    public init(_ name: String, onExpiration: @escaping @MainActor () -> Void = {}) {
-        token = UIApplication.shared.beginBackgroundTask(withName: name) { [weak self] in
-            MainActor.assumeIsolated {
-                self?.end()
-                onExpiration()
-            }
-        }
-    }
-    public func end() {
-        guard token != .invalid else { return }
-        UIApplication.shared.endBackgroundTask(token)
-        token = .invalid
-    }
-}
-
+/// Records one take at a time into a file the caller names.
 @Observable @MainActor public final class CaptureMicrophone {
     public init() {}
     public private(set) var recording = false

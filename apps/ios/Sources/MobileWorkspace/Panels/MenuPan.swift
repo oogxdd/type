@@ -1,3 +1,7 @@
+// The sideways swipe that opens and closes the panels (`PaperWorkspace`).
+// A UIKit recognizer, so that it can decide against vertical scrolling once
+// and stop the scroll view under the finger.
+
 import SwiftUI
 import UIKit.UIGestureRecognizerSubclass
 

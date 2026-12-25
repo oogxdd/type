@@ -1,3 +1,6 @@
+// The Markdown text view, on UIKit because pulling past either end of the page
+// opens another one: that needs the scroll view's own rubber-banding.
+
 import SwiftUI
 import UIKit
 

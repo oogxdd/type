@@ -1,3 +1,5 @@
+// The timings of a page being filed when it is pulled up (`PaperPage.filePage`).
+
 import Foundation
 
 /// Pull-up filing presets, both based on React Native's "pause" transition
