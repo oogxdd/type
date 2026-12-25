@@ -10,6 +10,7 @@ protocol can be checked in seconds without a phone. It reads made-up notes
 say -v Milena -o build/q.aiff "Что я писал про ржаной хлеб?"
 ./ai-call --model grok-voice-latest --say build/q.aiff --seconds 25 --out build/reply.wav
 ./ai-call --model gemini-4-live --voices     # the account's voices
+./ai-call --model elevenlabs --clone Мой=voice.m4a   # a voice from a recording; prints its ID
 ./ai-call --model elevenlabs --mic           # talk (headphones, or --echo-cancellation)
 ```
 
