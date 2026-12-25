@@ -1,6 +1,8 @@
 # 12. Modular core (after Wirth)
 
-Status: proposal, 2026-12-04. Nothing here is implemented yet.
+Status, 2026-12-25: approved by the maintainer. Steps 0-2 are done on
+`refactor/clean-core`; steps 3-8 are paused. Progress and decisions are in
+[12-modular-core-journal.md](12-modular-core-journal.md).
 
 ## Why
 

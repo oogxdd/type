@@ -107,3 +107,30 @@ interface):
 Also noticed: `ports/security.rs` defines two traits for the same thing.
 `SecurityService` with its own `SecurityState`/`UnlockResult` looks unused
 next to `SecurityGateway`. To verify and remove in this step.
+
+## 2026-12-25 — Clean-up resumed, then scoped down
+
+Branch `refactor/clean-core`, worktree `.worktrees/clean-core`, based on
+`feat/ios-ai-call` at `976f7fe`. `refactor/modular-core` is merged into it, so
+continue here and not on the old branch.
+
+**Maintainer decisions**
+
+- Clean up the Rust core, the GPUI app and the Swift app. The Tauri app is no
+  longer supported. React Native keeps working but is not refactored.
+- All steps of the plan are approved, including the store/crypto cut
+  proposed in step 3 above.
+- Leave comments that help a human find their way in the code.
+- Later the same day: finish what is already running (Tauri removal, Swift),
+  then pause. The Rust core and GPUI wait for a later session.
+
+**Merge**
+
+- Conflicts were small: `Cargo.lock`, core's `Cargo.toml`, `domain/mod.rs`.
+- The relay work had landed since. `type-sync-peer` is registered in
+  `check-layers.py` as a low layer (20). The core root now also exports
+  `MailboxAdapter`, `mailbox_configured` and `mailbox_enabled`, because GPUI
+  and FFI used them through the now private `adapters` module.
+- `scripts/test-rust.sh` runs all Rust test binaries at the same time.
+- Tests after the merge, all green: core 127, note 8, sync-peer 4 + 1, FFI 1,
+  GPUI 51 + 73.
