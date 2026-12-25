@@ -48,7 +48,9 @@ final class GeminiLiveCall: AICallProvider, @unchecked Sendable {
         AICallVoice(id: "Sadachbia", name: "Sadachbia", detail: "мужской, оживлённый"),
         AICallVoice(id: "Fenrir", name: "Fenrir", detail: "мужской, взволнованный"),
     ]
-    /// The API has no speed; the manner goes into the instructions.
+    /// The API has no speed; the manner goes into the instructions. No
+    /// `cloning`: Google wants a second recording, of the speaker reading a
+    /// consent phrase, and allows copies in a call only from its $1,000 tier.
     static let controls = AICallVoiceControls(style: true, midCall: true)
 
     let inputRate = 16_000.0
@@ -132,10 +134,9 @@ final class GeminiLiveCall: AICallProvider, @unchecked Sendable {
                 }
                 if closing { return finish(hooks) }
                 if leaving { continue }
-                let known = Self.explain(socket.failure(error), model)
-                let failure = known ?? socket.failure(error)
-                if known == nil, readySince == nil, voice.voice != accepted.voice {
-                    hooks.log("Voice \(voice.voice) did not work, back to \(accepted.voice): \(failure.message)")
+                let failure = Self.explain(socket.failure(error), model)
+                if readySince == nil, voice.voice != accepted.voice { // Perhaps the voice was refused.
+                    hooks.log("Voice \(voice.voice) did not connect, trying \(accepted.voice): \(failure.message)")
                     state.withLock { [accepted] in $0.voice = accepted }
                     continue
                 }
@@ -320,15 +321,15 @@ final class GeminiLiveCall: AICallProvider, @unchecked Sendable {
         if usage.prompt > 0 { hooks.log("Tokens, all turns together: \(usage.prompt) in, \(usage.response) out") }
     }
 
-    /// The common refusals in plain words; nil for anything else.
-    private static func explain(_ failure: AICallFailure, _ model: String) -> AICallFailure? {
+    /// The common refusals in plain words.
+    private static func explain(_ failure: AICallFailure, _ model: String) -> AICallFailure {
         let text = failure.message.lowercased()
         func has(_ words: String...) -> Bool { words.contains { text.contains($0) } }
         let reason = if has("api key", "unauthenticated", "[http 401]") { "Google did not accept the key" }
             else if has("quota", "exhausted", "billing", "credit") { "Google: no quota or credit left on this key's project" }
             else if has("not found", "permission", "[http 403]") { "This key has no access to \(model)" }
             else { "" }
-        return reason.isEmpty ? nil : AICallFailure(message: "\(reason): \(failure.message)")
+        return reason.isEmpty ? failure : AICallFailure(message: "\(reason): \(failure.message)")
     }
 
     // MARK: Setup
@@ -420,21 +421,40 @@ final class GeminiLiveCall: AICallProvider, @unchecked Sendable {
 
     // MARK: Voices
 
-    /// The account's own voices and Google's Russian ones, then the 30 above.
-    /// Gemini 4 only: 3.8 has no others.
+    /// The account's own voices (copied in Google AI Studio) and Google's
+    /// Russian ones, then the 30 above. Gemini 4 only: 3.8 has no others.
     static func loadVoices(key: String) async throws -> [AICallVoice] {
         guard AICallModel.current != .gemini38 else { return voices }
         async let own = list("type=replicated", key: key)
         async let russian = list("type=prebuilt&language_code=ru-RU&language_code=ru", key: key)
         let known = Set(voices.map(\.id))
-        // Own voices are for paid projects of the highest tier; without them the rest still counts.
+        // Copies are for paid projects; without them the rest still counts.
         return try await ((try? own) ?? []) + russian.filter { !known.contains($0.id) } + voices
+    }
+
+    static func deleteVoice(key: String, id: String) async throws {
+        _ = try await request("voices/\(id)", method: "DELETE", key: key)
+    }
+
+    private static func request(_ path: String, method: String = "GET", key: String) async throws -> Data {
+        var request = URLRequest(url: AICallServer.url("https://generativelanguage.googleapis.com/v1beta/\(path)"))
+        request.httpMethod = method
+        request.setValue(key, forHTTPHeaderField: "x-goog-api-key")
+        let (data, response) = try await URLSession.shared.data(for: request)
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        guard status == 200 else {
+            let error = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["error"] as? [String: Any]
+            let failure = AICallFailure(message: "\(jsonString(error?["message"]) ?? "") [HTTP \(status)]")
+            throw status == 404 ? failure : explain(failure, "the voices")
+        }
+        return data
     }
 
     private static func list(_ filter: String, key: String) async throws -> [AICallVoice] {
         struct Page: Decodable {
             struct Voice: Decodable {
                 let id: String?
+                let type: String?
                 let display_name: String?
                 let gender: String?
                 let pitch: String?
@@ -446,24 +466,16 @@ final class GeminiLiveCall: AICallProvider, @unchecked Sendable {
         var result: [AICallVoice] = []
         var token = ""
         repeat {
-            var request = URLRequest(url: AICallServer.url(
-                "https://generativelanguage.googleapis.com/v1beta/voices?page_size=1000&\(filter)"
-                    + (token.isEmpty ? "" : "&page_token=\(token)")))
-            request.setValue(key, forHTTPHeaderField: "x-goog-api-key")
-            let (data, response) = try await URLSession.shared.data(for: request)
-            let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-            guard status == 200 else {
-                let error = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["error"] as? [String: Any]
-                let failure = AICallFailure(message: "\(jsonString(error?["message"]) ?? "") [HTTP \(status)]")
-                throw explain(failure, "the voices") ?? failure
-            }
+            let data = try await request("voices?page_size=1000&\(filter)" + (token.isEmpty ? "" : "&page_token=\(token)"),
+                                         key: key)
             let page = try JSONDecoder().decode(Page.self, from: data)
             for voice in page.voices ?? [] {
                 guard let id = voice.id else { continue }
                 let gender = ["female": "женский", "male": "мужской"][voice.gender?.lowercased() ?? ""]
                 let pitch = ["low": "низкий", "medium": "средний", "high": "высокий"][voice.pitch?.lowercased() ?? ""]
                 result.append(AICallVoice(id: id, name: voice.display_name ?? id,
-                                          detail: [gender, pitch, voice.persona].compactMap(\.self).joined(separator: ", ")))
+                                          detail: [gender, pitch, voice.persona].compactMap(\.self).joined(separator: ", "),
+                                          cloned: voice.type == "replicated" ? true : nil))
             }
             token = page.next_page_token?.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? ""
         } while !token.isEmpty

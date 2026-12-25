@@ -8,7 +8,7 @@
 //   goaway=S:L   the first connection says goAway after S seconds, L left
 //   drop=S       the first connection breaks after S seconds
 //   droptool     the first connection breaks while a tool runs
-//   refuse=NAME  that voice is refused
+//   refuse=NAME  that voice is refused (a copied one: "permission denied")
 //   stall        the second connection is never set up
 //   quota        the session ends with "quota exceeded"
 //   record=FILE  writes what it gets (one JSON per line, audio cut)
@@ -36,7 +36,13 @@ let connections = 0, questions = 0, audioBytes = 0, firstAudio = 0
 
 const http = createServer((request, response) => {
   const url = new URL(request.url, "http://mock")
-  log("GET", request.url)
+  log(request.method, request.url)
+  if (request.method === "DELETE") {
+    const at = listed.findIndex(v => v.type === "replicated" && url.pathname === `/v1beta/voices/${v.id}`)
+    if (at < 0) response.writeHead(404)
+    else listed.splice(at, 1)
+    return response.end(at < 0 ? '{"error":{"message":"Voice not found."}}' : "{}")
+  }
   const types = url.searchParams.getAll("type"), languages = url.searchParams.getAll("language_code")
   const found = listed.filter(v => types.includes(v.type) && (!languages.length || languages.includes(v.language_code)))
   const at = Number(url.searchParams.get("page_token") ?? 0) // Two to a page.
@@ -115,6 +121,7 @@ new WebSocketServer({ server: http }).on("connection", (ws, request) => {
       if (options.quota) return ws.close(1011, "You exceeded your current quota, please check your plan and billing details.")
       if (!["models/gemini-3.8-live", "models/gemini-4-live"].includes(s.model)) return ws.close(1008, `${s.model} is not found for API version v1beta`)
       if (s.model.includes("3.8") && !studio.includes(name)) return refuse(`voice ${name} is not available for this model`)
+      if (name === options.refuse && voice.voice) return ws.close(1008, "Permission denied: voice replication needs Tier 3")
       if (name === options.refuse) return refuse(`voice ${name} is not available`)
       if (s.proactivity || s.enableAffectiveDialog || s.generationConfig.thinkingConfig) return refuse("unsupported setting")
       setup = s

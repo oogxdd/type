@@ -36,11 +36,30 @@ would keep the conversation, audio included, for up to 24 more hours. Gemini 4 m
 
 - 30 voices in both models, all multilingual; default Sulafat (warm, female). Character from Google's
   [list](https://ai.google.dev/gemini-api/docs/speech-generation#voices), gender from [Cloud TTS](https://docs.cloud.google.com/text-to-speech/docs/chirp3-hd).
-- Gemini 4 also takes the extended library (2,000+) and the account's replicated voices (Tier 3 projects). `loadVoices` lists the own ones and
+- Gemini 4 also takes the extended library (2,000+) and the account's copied voices (below). `loadVoices` lists the copies and
   the Russian ones (`GET /v1beta/voices`).
 - `languageCode: ru-RU` is set: without it the voices are conditioned for American English.
 - **During a call:** voice and manner, by moving to a new connection. No speed setting; "slower" is a manner, sent as an instruction.
 - A voice the server refuses: the call goes on with the last one that worked, or the default.
+
+## A voice copied from a recording
+
+[Voice replication](https://ai.google.dev/gemini-api/docs/voice-replication) works in the Live API on an AI Studio key, without an allowlist, but
+two conditions keep it out of the app (`controls.cloning` is nil):
+
+- **Tier 3:** copies speak in a live call only on Gemini 4 Live and Live 1, and only in a Tier 3 project:
+  [$1,000 added to the Prepay balance, or $1,000 paid plus 30 days](https://ai.google.dev/gemini-api/docs/rate-limits#usage-tiers).
+  Tier 1 is enough for Google's separate text-to-speech, not for a call. Gemini 3.8 Live takes no copies.
+- **A second recording:** the same adult reads a consent phrase, in Russian: «Я являюсь владельцем этого голоса и даю согласие Google на
+  использование этого голоса для создания модели синтетического голоса.» Google compares the speakers. A file of somebody's voice alone is not
+  enough, and synthetic speech is refused (so `say` cannot test it).
+
+The reference is 10–30 s of clean speech, best as 24 kHz mono WAV. Google does not say how close the copy is, nor name a price for making one, nor
+promise Russian for a copy in a call (the live models speak it, and the consent phrase exists in it). It keeps the voice's features, not the whole
+consent recording, until deletion or a year without use.
+
+With a Tier 3 project a copy can be made in [AI Studio](https://aistudio.google.com/generate-speech): the app then lists it for Gemini 4, uses it in the call
+and can delete it (`deleteVoice`). A copy that Google refuses in a call falls back to the default voice, and the log says so.
 
 ## Price
 
@@ -54,7 +73,7 @@ The log's last line, "Tokens, all turns together", gives the real figure.
 - **Real server, invalid key:** the connection opens, the refusal reads "Google did not accept the key"; the same for the voice list.
 - **Mock** (`mocks/gemini.mjs`), both models between them: greeting, tool call, barge-in, voice change by the model and from outside, `goAway` in
   silence and in the middle of a sentence, a dropped line (also while a tool runs), a connection that never opens, a server that stays away, hang-up
-  while reconnecting, a refused voice, no quota, a 1.5 s pause with and without `patient`. No microphone audio was lost in the planned moves.
+  while reconnecting, a refused voice, a copied voice (listed, used, refused, deleted), no quota, a 1.5 s pause with and without `patient`. No microphone audio was lost in the planned moves.
 - Every message sent in those runs fits Google's machine-readable v1beta schema.
 
 **Not verified:** anything that needs a real model: Russian by ear, how the models take a conversation handed over as text and whether they stay
