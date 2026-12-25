@@ -10,6 +10,9 @@ struct AICallContext: Sendable {
     let profile: String
     let review: String
     let reviewName: String
+    /// A free conversation: the caller thinks aloud and pauses. Providers
+    /// wait longer before they take a pause for the end of his turn.
+    var patient = false
 
     static func load() async -> AICallContext {
         let now = Date.now.formatted(.dateTime.weekday(.wide).day().month(.wide).year().hour().minute()
@@ -175,11 +178,27 @@ enum AICallTools {
                                              "description": "short, medium или large"] as [String: Any]],
                                    required: ["size"])),
             Definition(
+                name: "change_voice",
+                description: changeVoice,
+                parameters: object(["voice": string("Имя голоса из списка; пусто — не менять"),
+                                    "speed": ["type": "number", "description": "Скорость речи, 1 — обычная"] as [String: Any],
+                                    "style": string("Манера речи своими словами, например «тише и медленнее»")],
+                                   required: [])),
+            Definition(
                 name: "end_call",
                 description: "Завершить звонок. Вызывай, когда владелец прощается или просит закончить, "
                     + "после короткого прощания.",
                 parameters: object([:], required: [])),
         ]
+    }
+
+    /// Names the current model's voices, so the model can match "давай
+    /// женский" to one of them.
+    private static var changeVoice: String {
+        let model = AICallModel.current
+        let names = model.voices.prefix(40).map { $0.detail.isEmpty ? $0.name : "\($0.name) (\($0.detail))" }
+        return "Сменить голос, скорость или манеру речи, когда владелец об этом просит. Голоса: "
+            + names.joined(separator: ", ") + "."
     }
 
     private static func object(_ properties: [String: Any], required: [String]) -> [String: Any] {
@@ -221,6 +240,11 @@ enum AICallTools {
                 // The model may still say goodbye: it hangs up once that has played.
                 Task { await AICall.endSoon() }
                 return json(["ok": true, "note": "Звонок завершится, когда договоришь."])
+            }
+            if name == "change_voice" {
+                return json(await AICall.changeVoice(name: args["voice"] as? String ?? "",
+                                                     speed: (args["speed"] as? NSNumber)?.doubleValue,
+                                                     style: args["style"] as? String))
             }
             let notes = try await AICallNotes.open()
             switch name {
@@ -401,8 +425,10 @@ final class AICallIndex: Sendable {
 
 /// What the models are told, in Russian: the owner speaks Russian.
 enum AICallPrompt {
-    static let greeting = "Звонок только начался. Сразу коротко поздоровайся по-русски (например: «Привет, слушаю»), "
-        + "потом замолчи и слушай."
+    static func greeting(_ context: AICallContext) -> String {
+        "Звонок только начался. Сразу коротко поздоровайся по-русски (например: «Привет, слушаю»), "
+            + "потом замолчи и слушай."
+    }
 
     private static let style = """
         Ты — голосовой собеседник владельца этого телефона и его заметок в приложении Type. Он позвонил тебе \

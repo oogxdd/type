@@ -1,0 +1,5 @@
+#!/bin/bash
+# The built tool with the made-up notes, unless AI_CALL_NOTES names others.
+here="$(cd "$(dirname "$0")" && pwd)"
+export AI_CALL_NOTES="${AI_CALL_NOTES:-$here/notes}"
+exec "$here/build/ai-call" "$@"

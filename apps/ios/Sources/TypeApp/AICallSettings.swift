@@ -64,6 +64,8 @@ struct AICallSettingsSection: View {
 
 private struct AICallSettingsView: View {
     @State private var model = AICallModel.current
+    @State private var voices = AICallModel.current.voices
+    @State private var voice = AICallModel.current.voice
     @State private var backend = GPTLiveBackend.current
     @State private var account = ChatGPTAccount.saved
     @State private var chatGPTModel = GPTLiveBackend.chatGPTModel
@@ -82,6 +84,8 @@ private struct AICallSettingsView: View {
                     Button {
                         model = choice
                         AICallModel.current = choice
+                        voices = choice.voices
+                        voice = choice.voice
                     } label: {
                         HStack {
                             VStack(alignment: .leading, spacing: 2) {
@@ -96,8 +100,7 @@ private struct AICallSettingsView: View {
             } header: {
                 Text("Model")
             } footer: {
-                Text("All three hear and speak themselves (speech to speech). They read the notes on this phone: "
-                     + "search, recent notes, reviews, the profile.")
+                Text("They read the notes on this phone: search, recent notes, reviews, the profile.")
             }
 
             if model == .gptLive {
@@ -105,7 +108,9 @@ private struct AICallSettingsView: View {
                 if backend == .chatGPT { accountSection }
             }
 
-            ForEach(AICallVendor.allCases) { vendor in
+            voiceSection
+
+            ForEach([model.vendor]) { vendor in
                 Section {
                     SecureField(saved.contains(vendor) ? "Saved on this phone" : "API key",
                                 text: Binding(get: { keys[vendor] ?? "" }, set: { keys[vendor] = $0 }))
@@ -119,9 +124,7 @@ private struct AICallSettingsView: View {
                 } header: {
                     Text("\(vendor.name) API key")
                 } footer: {
-                    if vendor == AICallVendor.allCases.last {
-                        Text("Stored in this phone's Keychain only, never synced.")
-                    }
+                    Text("Stored in this phone's Keychain only, never synced.")
                 }
             }
 
@@ -164,6 +167,46 @@ private struct AICallSettingsView: View {
         .fullScreenCover(isPresented: $showingFace) { AICallScreen() }
         .onAppear { saved = Set(AICallVendor.allCases.filter { AICallKeys.read($0) != nil }) }
         .task(id: account?.client_id) { await loadCatalog() }
+        .task(id: model) { await loadVoices() }
+        .onChange(of: voice) { _, new in model.voice = new }
+    }
+
+    private var voiceSection: some View {
+        let controls = model.type.controls
+        return Section {
+            Picker("Voice", selection: $voice.voice) {
+                if !voices.contains(where: { $0.id == voice.voice }) { Text(voice.voice).tag(voice.voice) }
+                ForEach(voices) { Text($0.detail.isEmpty ? $0.name : "\($0.name) — \($0.detail)").tag($0.id) }
+            }
+            if let range = controls.speed {
+                LabeledContent("Speed \(voice.speed, format: .number.precision(.fractionLength(1)))×") {
+                    Slider(value: $voice.speed, in: range, step: 0.1)
+                }
+            }
+            if controls.style {
+                TextField("Manner, e.g. slower and softer", text: $voice.style, axis: .vertical)
+            }
+        } header: {
+            Text("Voice")
+        } footer: {
+            Text(controls.midCall ? "You can also ask for another voice during the call."
+                 : "A new voice starts with the next call.")
+        }
+    }
+
+    /// The account's own list, once there is a key; the built-in one until then.
+    private func loadVoices() async {
+        let model = model
+        guard let key = AICallKeys.read(model.vendor) else { return }
+        do {
+            let list = try await model.type.loadVoices(key: key)
+            guard !list.isEmpty else { return }
+            model.voices = list
+            if model == self.model { voices = list }
+        } catch is CancellationError {
+        } catch {
+            AICallLog.add("\(model.title) voices: \(error.localizedDescription)")
+        }
     }
 
     private var brainSection: some View {
@@ -273,6 +316,10 @@ private struct AICallSettingsView: View {
         case .grok: "xAI."
         case .gemini38: "Google."
         case .gemini4: "Google, newer."
+        case .elevenLabs: "The widest choice of voices."
+        case .mistral: "Voxtral hears and speaks, a Mistral model thinks."
+        case .assemblyAI: "One key for hearing, thinking and speaking."
+        case .inworld: "Expressive voices."
         }
     }
 

@@ -29,13 +29,13 @@ import UIKit
 
     @MainActor private final class Running {
         let model: AICallModel
-        let provider: AICallProvider
+        let provider: any AICallProvider
         let audio: AICallAudio
         let transcript = AICallTranscript()
         let started = Date.now
         var ending = false
 
-        init(model: AICallModel, provider: AICallProvider, audio: AICallAudio) {
+        init(model: AICallModel, provider: any AICallProvider, audio: AICallAudio) {
             self.model = model
             self.provider = provider
             self.audio = audio
@@ -169,6 +169,13 @@ import UIKit
         running.provider.close()
     }
 
+    /// `change_voice`: saved for this model, and used at once where the
+    /// vendor allows it.
+    static func changeVoice(name: String, speed: Double?, style: String?) -> [String: String] {
+        guard let running = call else { return ["error": "Звонка нет"] }
+        return running.model.change(running.provider, name: name, speed: speed, style: style) { AICallLog.add($0) }
+    }
+
     /// `end_call`: after the goodbye has played.
     static func endSoon() async {
         guard let running = call, !running.ending else { return }
@@ -226,42 +233,4 @@ import UIKit
 @Observable @MainActor final class AICallStatus {
     static let shared = AICallStatus()
     var active = false
-}
-
-/// Who said what, merged into turns as the fragments arrive.
-final class AICallTranscript: @unchecked Sendable {
-    struct Turn {
-        let speaker: AICallSpeaker
-        var text: String
-    }
-
-    private let lock = OSAllocatedUnfairLock(initialState: [Turn]())
-
-    func add(_ speaker: AICallSpeaker, _ fragment: String) {
-        guard !fragment.isEmpty else { return }
-        lock.withLock { turns in
-            if turns.last?.speaker == speaker { turns[turns.count - 1].text += fragment }
-            else { turns.append(Turn(speaker: speaker, text: fragment)) }
-        }
-    }
-
-    var turns: [Turn] {
-        lock.withLock { $0 }.compactMap { turn in
-            let text = turn.text.trimmingCharacters(in: .whitespacesAndNewlines)
-            return text.isEmpty ? nil : Turn(speaker: turn.speaker, text: text)
-        }
-    }
-
-    /// The last turns as "Я:/ИИ:" lines, at most `limit` characters.
-    func text(limit: Int) -> String {
-        var lines: [String] = []
-        var count = 0
-        for turn in turns.reversed() {
-            let line = "\(turn.speaker == .caller ? "Я" : "ИИ"): \(turn.text)"
-            count += line.count + 1
-            if count > limit, !lines.isEmpty { break }
-            lines.append(line)
-        }
-        return lines.reversed().joined(separator: "\n")
-    }
 }
