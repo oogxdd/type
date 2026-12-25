@@ -1,3 +1,6 @@
+// Type's Home Screen widget: one Record button. It opens the app, so a locked
+// phone asks to unlock (`RecordLockScreen.swift` has the ones that do not).
+
 import SwiftUI
 import WidgetKit
 

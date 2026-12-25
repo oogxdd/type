@@ -1,3 +1,6 @@
+// The widget extension of both apps. Everyone gets the recording Live Activity;
+// Type adds its Home Screen widget, Lock Screen widget and control.
+
 import ActivityKit
 import AppIntents
 import SwiftUI
