@@ -1,3 +1,4 @@
+import AVFoundation
 import Foundation
 import os
 
@@ -22,7 +23,10 @@ final class MistralCall: AICallProvider, @unchecked Sendable {
     ]
     /// Pace and emotion tags exist, but Mistral does not name Russian among
     /// their languages, and free style instructions are not available yet.
-    static let controls = AICallVoiceControls(midCall: true)
+    static let controls = AICallVoiceControls(midCall: true, cloning: AICallCloning(
+        advice: "10–25 s of one person speaking Russian, clearly and with some life, no noise or music (only the "
+            + "first 25 s are used; Mistral's voices are preview models, and its terms let it train on what they get)",
+        formats: ["m4a", "mp3", "wav", "aac", "aiff", "aif", "caf", "flac"], maxBytes: 200 << 20))
     let inputRate = 16_000.0
     let outputRate = 24_000.0
 
@@ -178,7 +182,78 @@ final class MistralCall: AICallProvider, @unchecked Sendable {
         socket?.close()
     }
 
-    /// Presets and the account's own voices: Russian first, then his own.
+    /// Saved in the account by Mistral ("instant" cloning, no training);
+    /// calls then use it by its ID like any preset.
+    static func cloneVoice(key: String, name: String, recording: URL) async throws -> AICallVoice {
+        struct Made: Decodable { let id: String; let name: String }
+        var request = MistralAPI.request("https://api.mistral.ai/v1/audio/voices", key: key)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONSerialization.data(withJSONObject: [
+            "name": String(name.prefix(128)),
+            "sample_audio": try sample(of: recording).base64EncodedString(),
+            "sample_filename": "voice.wav",
+            // Mistral does not find the language out by itself.
+            "languages": ["ru"],
+            // Once deleted, erased after a day rather than after thirty.
+            "retention_notice": 1,
+        ] as [String: Any])
+        let made = try JSONDecoder().decode(Made.self, from: try await MistralAPI.data(for: request))
+        return AICallVoice(id: made.id, name: made.name, detail: "свой", cloned: true)
+    }
+
+    static func deleteVoice(key: String, id: String) async throws {
+        var request = MistralAPI.request("https://api.mistral.ai/v1/audio/voices/\(id)", key: key)
+        request.httpMethod = "DELETE"
+        _ = try await MistralAPI.data(for: request, gone: true)
+    }
+
+    /// The first 25 s of speech as a WAV file: Mistral takes only WAV and MP3
+    /// of at most 30 s, and a phone records M4A of any length.
+    private static func sample(of recording: URL) throws -> Data {
+        let rate = 24_000
+        let file: AVAudioFile
+        do { file = try AVAudioFile(forReading: recording) } catch {
+            throw AICallFailure(message: "This file cannot be read as sound.")
+        }
+        let source = file.processingFormat
+        let format = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: Double(rate), channels: 1, interleaved: true)!
+        // A minute: the recording may begin with silence.
+        let frames = AVAudioFrameCount(min(Double(file.length), source.sampleRate * 60))
+        guard frames > 0, let input = AVAudioPCMBuffer(pcmFormat: source, frameCapacity: frames),
+              let output = AVAudioPCMBuffer(pcmFormat: format, frameCapacity:
+                AVAudioFrameCount(Double(frames) * Double(rate) / source.sampleRate) + 4_096),
+              let converter = AVAudioConverter(from: source, to: format) else {
+            throw AICallFailure(message: "This file cannot be read as sound.")
+        }
+        converter.downmix = true
+        try file.read(into: input, frameCount: frames)
+        nonisolated(unsafe) var given = false
+        nonisolated(unsafe) let read = input
+        var failure: NSError?
+        converter.convert(to: output, error: &failure) { _, status in
+            status.pointee = given ? .endOfStream : .haveData
+            defer { given = true }
+            return given ? nil : read
+        }
+        if let failure { throw failure }
+        let all = UnsafeBufferPointer(start: output.int16ChannelData![0], count: Int(output.frameLength))
+        let loudest = all.reduce(0) { max($0, abs(Int($1))) }
+        let begin = max(0, (all.firstIndex { abs(Int($0)) * 10 > loudest } ?? 0) - rate / 10)
+        let speech = all[begin...].prefix(25 * rate)
+        guard loudest > 300, speech.count >= 3 * rate else {
+            throw AICallFailure(message: "The recording needs at least 3 seconds of speech, better 10–25.")
+        }
+        var wav = Data()
+        func put<T: FixedWidthInteger>(_ value: T) { withUnsafeBytes(of: value.littleEndian) { wav.append(contentsOf: $0) } }
+        wav.append(Data("RIFF".utf8)); put(UInt32(36 + speech.count * 2)); wav.append(Data("WAVEfmt ".utf8))
+        put(UInt32(16)); put(UInt16(1)); put(UInt16(1)); put(UInt32(rate)); put(UInt32(rate * 2)); put(UInt16(2)); put(UInt16(16))
+        wav.append(Data("data".utf8)); put(UInt32(speech.count * 2))
+        speech.forEach { put($0) }
+        return wav
+    }
+
+    /// Presets and the account's own voices: Russian presets, then his own.
     static func loadVoices(key: String) async throws -> [AICallVoice] {
         struct Page: Decodable { let data: [Voice]; let next_page_token: String? }
         struct Voice: Decodable {
@@ -190,18 +265,14 @@ final class MistralCall: AICallProvider, @unchecked Sendable {
             var parts = URLComponents(string: "https://api.mistral.ai/v2/audio/voices")!
             parts.queryItems = [URLQueryItem(name: "page_size", value: "100")]
                 + (token.map { [URLQueryItem(name: "page_token", value: $0)] } ?? [])
-            let (data, response) = try await URLSession.shared.data(for: MistralAPI.request(parts.string!, key: key))
-            let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-            guard status == 200 else {
-                throw AICallFailure(message: MistralAPI.trouble(status, String(decoding: data, as: UTF8.self)).message)
-            }
-            let page = try JSONDecoder().decode(Page.self, from: data)
+            let page = try JSONDecoder().decode(Page.self, from: try await MistralAPI.data(
+                for: MistralAPI.request(parts.string!, key: key)))
             found += page.data
             token = page.next_page_token
         } while token != nil && found.count < 1_000
         func rank(_ voice: Voice) -> Int {
-            if voice.languages?.contains(where: { $0.hasPrefix("ru") }) == true { return 0 }
-            return voice.type == "custom" ? 1 : 2
+            if voice.type == "custom" { return 1 }
+            return voice.languages?.contains { $0.hasPrefix("ru") } == true ? 0 : 2
         }
         let russian = Locale(identifier: "ru_RU")
         return (0...2).flatMap { place in found.filter { rank($0) == place } }.map { voice in
@@ -209,7 +280,8 @@ final class MistralCall: AICallProvider, @unchecked Sendable {
             let languages = (voice.languages ?? []).compactMap { russian.localizedString(forIdentifier: $0) }
             return AICallVoice(id: voice.slug ?? voice.id, name: voice.name,
                                detail: ([gender, voice.type == "custom" ? "свой" : nil].compactMap { $0 } + languages)
-                                   .joined(separator: ", "))
+                                   .joined(separator: ", "),
+                               cloned: voice.type == "custom" ? true : nil)
         }
     }
 }
@@ -233,6 +305,16 @@ private enum MistralAPI {
         var request = URLRequest(url: AICallServer.url(address))
         request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
         return request
+    }
+
+    /// `gone`: a missing thing is as good as done.
+    static func data(for request: URLRequest, gone: Bool = false) async throws -> Data {
+        let (data, response) = try await URLSession.shared.data(for: request)
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        guard (200..<300).contains(status) || (gone && status == 404) else {
+            throw AICallFailure(message: trouble(status, String(decoding: data, as: UTF8.self)).message)
+        }
+        return data
     }
 
     static func trouble(_ status: Int, _ body: String) -> Trouble {
@@ -294,6 +376,8 @@ private actor MistralTalk {
     private var mouthSettings = ""
     private var mouthUsed = ContinuousClock.now
     private var generating = false
+    /// Sentences in a row that could not be spoken; nil before the first one.
+    private var misses: Int?
 
     private struct Sentence {
         let round: Int
@@ -662,7 +746,14 @@ private actor MistralTalk {
                 // The connection had died while idle: once more on a new one.
                 guard !trouble.fatal, spoken[index].begins == nil else { throw trouble }
                 hooks.log("Voice lost (\(trouble.message)), trying again")
-                try await speak(text, index, id)
+                do { try await speak(text, index, id) } catch {
+                    guard id == reply else { return }
+                    closeMouth()
+                    // Mistral may refuse one text and speak the next.
+                    guard let missed = misses, missed < 2 else { throw error }
+                    misses = missed + 1
+                    hooks.log("Not spoken: \(MistralAPI.readable(error).message)")
+                }
             }
         }
     }
@@ -724,6 +815,7 @@ private actor MistralTalk {
                 hooks.play(pcm)
             case "speech.audio.done":
                 spoken[index].whole = true
+                misses = 0
                 return
             case "error": throw Self.failure(event)
             default: break

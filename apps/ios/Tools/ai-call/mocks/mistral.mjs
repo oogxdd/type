@@ -6,8 +6,11 @@
 // environment: STATUS=401 (refuse everything), CHAT=429 (refuse the first two
 // answers), CHAT=402 (refuse every answer after the greeting), DROP=8 (cut the
 // hearing once, 8 s in), MUTE=1 (cut the voice after its first sentence),
-// NOFLUSH=1 (never confirm a flush). HISTORY=1 prints the messages.
+// NOFLUSH=1 (never confirm a flush). HISTORY=1 prints the messages. A turn
+// with "запрет" gets an answer whose second sentence the voice refuses.
+// Copied voices live as long as the server; SAMPLE=file keeps the recording.
 import { createRequire } from "node:module"
+import { writeFileSync } from "node:fs"
 import http from "node:http"
 const require = createRequire(import.meta.url)
 const { WebSocketServer } = require("ws")
@@ -19,6 +22,7 @@ const log = (...a) => console.log(((Date.now() - started) / 1000).toFixed(2), ..
 const sleep = ms => new Promise(r => setTimeout(r, ms))
 let busy = CHAT === "429" ? 2 : 0, dropped = false, muted = false, turn = 0
 
+const voices = new Map([["voice_3132", "Tatiana"], ["voice_3156", "Dmitri"], ["voice_447", "Margaret"]])
 const only = (o, keys) => Object.keys(o).filter(k => !keys.includes(k))
 
 function hear(ws) {
@@ -96,6 +100,7 @@ function speak(ws) {
       log("voice", JSON.stringify(e.session))
       const extra = only(e.session, ["voice", "ref_audio", "language", "voice_locale", "streaming_mode", "response_format", "expressiveness", "phoneme_hints"])
       if (running || text || extra.length) return send({ type: "error", error: { message: running || text ? "update during a generation" : "Extra inputs: " + extra, code: 3000 } })
+      if (!voices.has(e.session.voice)) return send({ type: "error", error: { message: `Voice '${e.session.voice}' not found`, code: 404 } })
       Object.assign(session, e.session)
       return send({ type: "session.updated", session })
     }
@@ -103,6 +108,11 @@ function speak(ws) {
     if (e.type !== "input_text.flush") return log("voice: unknown", e.type)
     const say = text
     text = ""
+    if (say.includes("запрещённое")) {
+      log("refuses", say)
+      send({ type: "error", error: { message: "Content refused by moderation", code: 403 } })
+      return ws.close(1011)
+    }
     running++
     log("says", session.voice, session.language, say)
     if (session.response_format !== "pcm") log("NOT PCM")
@@ -145,6 +155,7 @@ function reply(body) {
   if (said.includes("хлеб")) return { text: "Сейчас посмотрю.", calls: [call("search_notes", { query: "хлеб закваск" })] }
   if (said.includes("голос")) return { calls: [call("change_voice", { voice: "Dmitri" })] }
   if (said.includes("пока")) return { text: "Пока, хорошего вечера!", calls: [call("end_call", {})] }
+  if (said.includes("запрет")) return { text: "Первое предложение вполне обычное, длиннее пятидесяти знаков. Вот второе, запрещённое, тоже длиннее пятидесяти знаков. А третье снова звучит." }
   if (said.includes("подробно")) return { text: "Начнём с муки. " + "Это длинное предложение номер один, в котором много слов про тесто. ".repeat(6) }
   return { text: `Понял тебя, ты сказал: ${said.slice(0, 60)}. Что дальше?` }
 }
@@ -160,8 +171,26 @@ const server = http.createServer(async (request, response) => {
     const second = url.searchParams.get("page_token")
     const voice = (id, name, slug, languages, gender, type) => ({ id, name, slug, languages, gender, type, created_at: "2026-01-01T00:00:00Z", user_id: null })
     return end(200, second
-      ? { data: [voice("u2", "Tatiana", "voice_3132", ["ru"], "female", "preset"), voice("u3", "My voice", null, [], null, "custom")], next_page_token: null }
+      ? { data: [voice("u2", "Tatiana", "voice_3132", ["ru"], "female", "preset"), ...[...voices].filter(([id]) => id.includes("-")).map(([id, name]) => voice(id, name, null, [], null, "custom"))], next_page_token: null }
       : { data: [voice("u1", "Margaret", "voice_447", ["en-US"], "female", "preset")], next_page_token: "2" })
+  }
+  if (url.pathname === "/v1/audio/voices" && request.method === "POST") {
+    const v = JSON.parse(raw)
+    const wav = Buffer.from(v.sample_audio ?? "", "base64")
+    const seconds = (wav.length - 44) / wav.readUInt32LE(28)
+    log("copies", JSON.stringify({ ...v, sample_audio: undefined }), wav.toString("latin1", 0, 4), wav.readUInt32LE(24), "Hz", seconds.toFixed(2), "s")
+    const extra = only(v, ["name", "languages", "gender", "age", "tags", "color", "description", "retention_notice", "sample_audio", "sample_filename"])
+    if (extra.length || !v.name || v.name.length > 128) return end(422, { detail: [{ msg: "Extra inputs are not permitted" }] })
+    if (wav.toString("latin1", 0, 4) !== "RIFF" || seconds > 30) return end(400, { message: "Failed to load audio file. Verify that the given file is valid mp3 or wav" })
+    if (process.env.SAMPLE) writeFileSync(process.env.SAMPLE, wav)
+    const id = "0b7e1c1e-0000-4000-8000-00000000000" + voices.size
+    voices.set(id, v.name)
+    return end(200, { id, name: v.name, slug: null, languages: [], gender: null, type: "custom", kind: "ivc", created_at: "2026-12-25T00:00:00Z", user_id: "u", retention_notice: v.retention_notice ?? 30 })
+  }
+  if (request.method === "DELETE") {
+    const id = url.pathname.split("/").at(-1)
+    log("deletes", id, voices.has(id))
+    return voices.delete(id) ? end(200, { id }) : end(404, { detail: "Voice not found" })
   }
   const body = JSON.parse(raw)
   const problem = refused(body)

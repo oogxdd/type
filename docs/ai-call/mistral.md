@@ -27,15 +27,30 @@ audio goes over LiveKit (WebRTC), which would need a third-party package. So `Mi
 ## Voices
 
 Russian presets: **Tatiana** (`voice_3132`, default) and **Dmitri** (`voice_3156`). The others would read Russian with an accent.
-Settings loads all presets and the account's own voices (`GET /v2/audio/voices`). A voice can be cloned from up to 30 s of
-sound in Mistral Studio; tag it `ru` there to list it first. The voice changes in mid-call, from the next sentence.
+Settings loads all presets and the account's own voices (`GET /v2/audio/voices`). The voice changes in mid-call, from the next sentence.
 Speed and manner are off: pace and emotion [tags](https://docs.mistral.ai/studio/audio/text-to-speech/emotion-tags) are listed for
 English and six other languages, not Russian; free style instructions are "not available at launch".
+
+## A voice copied from a file
+
+- **In a live call**: yes. The copy is [saved in the account](https://docs.mistral.ai/studio/audio/text-to-speech/voice-cloning)
+  (`POST /v1/audio/voices`) and the call's own speech socket takes its ID like a preset's. (`ref_audio` can instead send the recording
+  with each session; not used: it would upload it again on every reconnect.)
+- **In Russian**: yes by the documents, with Voxtral TTS 3 and 3.1: Russian is among their
+  [languages](https://docs.mistral.ai/studio/audio/specs-and-limits/languages), and a copy is not tied to the recording's language, but
+  a recording in another language may bring its accent. The first Voxtral TTS (2603) speaks 9 languages, Russian not among them.
+- **Recording**: one speaker, quiet, lively: the copy takes over mood, pace, noise and microphone. Mistral takes WAV or MP3 up to 30 s
+  (an older page advises 3–25 s), so the phone takes any usual file, skips silence at the start and sends the first 25 s as WAV.
+- **Consent**: the API asks for no statement. The [terms](https://legal.mistral.ai/terms/additional-terms) (11) forbid copying a voice
+  without its owner's explicit consent.
+- **Deleting**: `DELETE /v1/audio/voices/{id}`; erased after `retention_notice` days (default 30, here 1).
+- **Training**: see Retention. Professional copies (30 min–3 h of sound) are made in Mistral Studio and then appear in the list.
 
 ## Price
 
 $0.008/min of call (hearing) + $13 per 1M characters (≈ $0.011 per minute the model speaks) + $0.15/$0.60 per 1M tokens
 (≈ $0.002–0.003 an answer). About **$0.02 a minute** (estimate).
+No separate price for copying a voice or for speaking with it is listed.
 
 ## Limits
 
@@ -46,18 +61,22 @@ $0.008/min of call (hearing) + $13 per 1M characters (≈ $0.011 per minute the 
 
 ## Retention
 
-No request field controls it. [Zero data retention](https://docs.mistral.ai/admin/monitor-comply/zero-data-retention) is granted on request, and
-does **not** cover Public Preview models, which both Voxtral 3.1 models are. Third parties report 30 days for abuse monitoring.
-Training opt-out is a setting of the account: check it there.
+No request field controls it. Mistral keeps API input and output for 30 days
+([privacy policy](https://legal.mistral.ai/terms/privacy-policy)). Both Voxtral 3.1 models, like 3.0, are **Public Preview**:
+[zero data retention and the training opt-out do not apply](https://docs.mistral.ai/inference/model-lifecycle), and the
+[terms](https://legal.mistral.ai/terms/commercial-terms-of-service) (4.3) let Mistral train on what they get and restrict them to
+professional use. That covers the call's sound and every sentence spoken, notes included, and by the wording probably the recording of a
+copied voice. No Mistral voice that speaks Russian is out of preview. Mistral Small 4 is, so the opt-out in the account covers the chat.
 
 ## Tested, on the mock
 
 Greeting, tool call, voice change in mid-call, goodbye; interruption; "ага" over a long answer; a turn continued before the answer;
 hearing cut mid-sentence; voice cut; no flush confirmation; 429, 401, 402 at the start and mid-call; patient mode; renewal
-(with 3 s instead of 25 min); voice list. The log shows each answer's stages: pause, last words, model, voice.
+(with 3 s instead of 25 min); voice list; a voice copied from M4A, FLAC, CAF, WAV and AIFF, a call with it, its deletion, a call with a
+deleted voice; a sentence the voice refuses (skipped, the call goes on). The log shows each answer's stages: pause, last words, model, voice.
 
 ## Not verified
 
-Whether Mistral accepts these requests; how the Russian voices sound; real latency; whether `languages` works together with
+Whether Mistral accepts these requests; how the Russian voices and a copy sound; real latency; whether `languages` works together with
 `turn_detection`; float32; echo on the phone's speaker; how often real pauses are taken for the end of a turn; trimming
 of old tool results in a very long call (never exercised).
