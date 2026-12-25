@@ -15,4 +15,4 @@ The QR pairs the phone's app-managed SSH key with the desktop, pins the desktop
 host key, and saves an `ssh://pair-...@<desktop-ip>:9418/<repo>` remote. macOS
 Remote Login and `~/.ssh/authorized_keys` are not required.
 
-For contributor-level architecture details, see [LOCAL_SYNC.md](./LOCAL_SYNC.md).
+For contributor-level architecture details, see [LOCAL_SYNC.md](../LOCAL_SYNC.md).

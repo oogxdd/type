@@ -59,7 +59,8 @@ examples, not a substitute for checking the current machine and repository.
    promote**. Close only the synthetic process and detach its DMG afterward.
 8. Promote using `gpui-promote.yml` and verify completion, not just dispatch.
    Verify both the downloaded and public-URL signed live feed, version/enclosure
-   and rollout interval. Preserve legacy Tauri Latest. Document the source,
+   and rollout interval. Leave GitHub's Latest release as it is (see **Test and
+   promote**). Document the source,
    candidate/promotion run IDs, checks and manual-review limits. Do not restart
    the user's production app just to publish an update.
 
@@ -80,15 +81,14 @@ remains universal for CI and earlier releases.
 [Type 0.4.14 universal DMG](https://github.com/oogxdd/type/releases/download/gpui-v0.4.14/Type-0.4.14-universal.dmg)
 is published, signed and notarized for Apple Silicon and Intel Macs (macOS 12+). Quit Type normally, open the DMG and drag
 `Type.app` to Applications. Launch that installed app. This first installation
-is manual when coming from `Type GPUI Dev` or the previous Tauri shell.
-The Dev bundle has no updater, and Tauri does not install native GPUI releases.
+is manual when coming from `Type GPUI Dev` or the retired Tauri app (0.8.1 and
+earlier). The Dev bundle has no updater, and the Tauri app cannot install native
+releases.
 
-To keep the old Tauri installation, install the signed native bundle as
-`/Applications/Type GPUI.app` instead, leaving `/Applications/Type.app` intact.
-Renaming the outer `.app` folder does not alter its signed contents. Launch the
-GPUI app by that exact path; its Sparkle updater updates the running host bundle.
-This is the maintainer's installation on 2026-10-01. GPUI Dev was closed
-normally and retained as a hidden backup; legacy Type 0.8.1 was left unchanged.
+The app may also live under another name, such as `/Applications/Type GPUI.app`:
+renaming the outer `.app` folder does not alter its signed contents, and Sparkle
+updates the running bundle in place. The maintainer's Mac was set up this way on
+2026-10-01.
 
 After installing the signed native build, use **Settings → Updates → Check for
 updates** for subsequent GPUI releases. The production feed is already live;
@@ -105,13 +105,13 @@ Gatekeeper, checksum and both-architecture inspection. Signed app launch, Unicod
 editing/save, normal quit and reopen passed on an Apple Silicon Mac with a
 synthetic profile. UI/feel, production updater installation and physical Intel
 execution remain for user review. The completed
-[0.4.14 handoff](HANDOFF_GPUI_0.4.14.md) records artifacts, checks and CI runs.
+[0.4.14 handoff](archive/HANDOFF_GPUI_0.4.14.md) records artifacts, checks and CI runs.
 
 ## One-time configuration
 
 The public GitHub repository is `oogxdd/type`. The native feed lives at
 `https://github.com/oogxdd/type/releases/download/gpui-updates/appcast.xml`,
-independent of GitHub's latest release and the old Tauri `latest.json`.
+independent of GitHub's latest release.
 Do not change the feed URL or signing key casually after shipping.
 
 Repository secrets already configured (names checked on 2026-10-01):
@@ -129,8 +129,7 @@ On 2026-10-01, `SPARKLE_PRIVATE_KEY` and the repository variable
 `SPARKLE_PUBLIC_KEY` were configured using a dedicated `type-gpui` key in the
 maintainer's macOS Keychain. Environments `gpui-release` and `gpui-production`
 restrict deployment sources to `gpui-v*` tags and the `main` branch respectively.
-Never reuse the Tauri updater key or put the private key
-in this repository, a bundle, release assets or the synced notes root.
+Never put the private key in this repository, a bundle, release assets or the synced notes root.
 
 Generate the key once on your Mac using the pinned distribution:
 
@@ -530,10 +529,10 @@ offer the update immediately; they bypass phased rollout by Sparkle design.
 Set interval `0` for immediate availability to everyone.
 See [Sparkle phased rollouts](https://sparkle-project.org/documentation/publishing/#phased-group-rollouts).
 
-`gpui-v*` installers and the `gpui-updates` feed are marked `latest=false` so
-legacy Tauri clients keep their existing latest.json endpoint. The first GPUI
-installation is manual; native updates only begin after that installation.
-The old `desktop-v*` workflow remains explicitly labeled Legacy Tauri.
+`gpui-v*` installers and the `gpui-updates` feed are marked `latest=false`.
+GitHub's Latest release stays `desktop-v0.8.1`, the last one of the retired Tauri
+app: copies still installed read their update feed (`latest.json`) from Latest.
+That app is no longer built, and there is no workflow for `desktop-v*` tags.
 
 ## Diagnose a stalled release; keep both build paths available
 

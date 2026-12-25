@@ -114,7 +114,7 @@ absent. The user asked for a wider search instead of re-entering credentials.
 
 **A working existing team App Store Connect API key was found**, at the path
 and with the key/issuer identifiers already documented in
-[mobile local TestFlight instructions](../apps/mobile/LOCAL_TESTFLIGHT.md).
+[mobile local TestFlight instructions](../../apps/mobile/LOCAL_TESTFLIGHT.md).
 The key is also present under `~/private_keys/`. Do not print its contents.
 
 `notarytool history --key … --key-id … --issuer …` succeeded and listed the
@@ -126,7 +126,7 @@ was entered, rotated, printed, committed or uploaded.
 
 Keep CI as the sole producer for the current universal candidate; do not start a
 competing build/draft. The restored local profile is useful for monitoring and
-future/recovery work. [RELEASING.md](RELEASING.md) now records this recovery path.
+future/recovery work. [RELEASING.md](../RELEASING.md) now records this recovery path.
 
 ## How to monitor without claiming a job is healthy from its status
 
@@ -222,7 +222,7 @@ gh run view 42541710814 --repo oogxdd/type --log > /private/tmp/type-gpui-0.4.14
 
 ## Local files / caveats
 
-- Current release notes: [gpui-v0.4.14.md](releases/gpui-v0.4.14.md).
+- Current release notes: [gpui-v0.4.14.md](../releases/gpui-v0.4.14.md).
 - Local build log: project `.cargo-release-0.4.14.log` (ignored).
 - Failed local intermediate `/private/tmp/type-release-0.4.14/type-gpui-release`
   and the non-notarized local `target/bundle/Type.app` were removed for space.

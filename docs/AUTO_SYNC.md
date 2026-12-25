@@ -182,7 +182,7 @@ application/ports/commands surface, and the mobile sync store).
   keeping a base manifest). This is the bulk of the effort.
 - **Wiring**: a new adapter behind a sync gateway port, parallel to git; new
   credential storage alongside `.type/device.json`; then plumb through
-  application → commands (Tauri) → FFI (`#[uniffi::export]`) → desktop UI +
+  application → FFI (`#[uniffi::export]`) → desktop UI +
   mobile store. Two shells, so the surface work is doubled (see AGENTS.md).
 - **Estimate: medium.** Weeks, dominated by getting bidirectional merge correct,
   not by talking to the bucket.

@@ -4,7 +4,7 @@ The proposed v2 line-range migration was dropped. Line ranges still separate a
 tag from its text and require a Markdown source map absent from the current
 marked/Turndown pipeline. Instead, tags are stored with the text: `::: #tag`
 containers, `[text]{#tag}` spans and leading `#tag` runs. See
-[SELECTION_TAGS.md](SELECTION_TAGS.md) for the implemented grammar and editor behavior.
+[SELECTION_TAGS.md](../SELECTION_TAGS.md) for the implemented grammar and editor behavior.
 
 The v1 `type_selection_tags` anchor reader, writer, fingerprints and restoration
 logic have been removed outright. The corpus audit supplied with this change found
