@@ -28,6 +28,11 @@ protocol AICallProvider: AnyObject, Sendable {
     static var controls: AICallVoiceControls { get }
     /// The vendor's current list (the account's own and cloned voices too).
     static func loadVoices(key: String) async throws -> [AICallVoice]
+    /// Makes a voice from a recording (`controls.cloning`); it stays in the
+    /// vendor's account and `loadVoices` lists it from then on.
+    static func cloneVoice(key: String, name: String, recording: URL) async throws -> AICallVoice
+    /// Deletes a voice made by `cloneVoice` from the vendor's account.
+    static func deleteVoice(key: String, id: String) async throws
 
     init(key: String, model: String, voice: AICallVoiceChoice)
 
@@ -47,6 +52,12 @@ protocol AICallProvider: AnyObject, Sendable {
 
 extension AICallProvider {
     static func loadVoices(key: String) async throws -> [AICallVoice] { voices }
+    static func cloneVoice(key: String, name: String, recording: URL) async throws -> AICallVoice {
+        throw AICallFailure(message: "This vendor does not copy voices.")
+    }
+    static func deleteVoice(key: String, id: String) async throws {
+        throw AICallFailure(message: "This vendor does not copy voices.")
+    }
     func change(_ voice: AICallVoiceChoice) -> Bool { false }
 }
 
@@ -58,6 +69,8 @@ struct AICallVoice: Identifiable, Hashable, Codable, Sendable {
     let name: String
     /// How it sounds, in a few words ("женский, спокойный").
     var detail = ""
+    /// Made by the owner from a recording; can be deleted.
+    var cloned: Bool?
 
     /// By ID or name, else by the beginning of the name.
     static func match(_ name: String, in voices: [AICallVoice]) -> AICallVoice? {
@@ -76,6 +89,17 @@ struct AICallVoiceControls: Sendable {
     var style = false
     /// `change(_:)` works during a call.
     var midCall = false
+    /// nil: no voices from a recording.
+    var cloning: AICallCloning?
+}
+
+/// What a vendor needs to copy a voice from a recording.
+struct AICallCloning: Sendable {
+    /// What to give it, for the owner ("10–30 s of clean speech").
+    var advice: String
+    /// File extensions it takes.
+    var formats: [String] = ["wav", "mp3", "m4a"]
+    var maxBytes = 10 << 20
 }
 
 /// The owner's voice for one model, remembered on this phone.
@@ -96,6 +120,7 @@ enum AICallModel: String, CaseIterable, Identifiable, Sendable {
     case mistral = "mistral"
     case assemblyAI = "assemblyai"
     case inworld = "inworld"
+    case liveKit = "livekit"
 
     var id: String { rawValue }
 
@@ -109,6 +134,7 @@ enum AICallModel: String, CaseIterable, Identifiable, Sendable {
         case .mistral: "Mistral Voxtral"
         case .assemblyAI: "AssemblyAI"
         case .inworld: "Inworld"
+        case .liveKit: "LiveKit"
         }
     }
 
@@ -121,6 +147,7 @@ enum AICallModel: String, CaseIterable, Identifiable, Sendable {
         case .mistral: .mistral
         case .assemblyAI: .assemblyai
         case .inworld: .inworld
+        case .liveKit: .livekit
         }
     }
 
@@ -133,39 +160,59 @@ enum AICallModel: String, CaseIterable, Identifiable, Sendable {
         case .mistral: MistralCall.self
         case .assemblyAI: AssemblyAICall.self
         case .inworld: InworldCall.self
+        case .liveKit: LiveKitCall.self
         }
     }
 
     private static let key = "aiCallModel"
 
     static var current: AICallModel {
-        get { UserDefaults.standard.string(forKey: key).flatMap(AICallModel.init) ?? .gptLive }
-        set { UserDefaults.standard.set(newValue.rawValue, forKey: key) }
+        get { AICallServer.defaults.string(forKey: key).flatMap(AICallModel.init) ?? .gptLive }
+        set { AICallServer.defaults.set(newValue.rawValue, forKey: key) }
     }
 
     /// The voice chosen for this model; the vendor's first by default.
     var voice: AICallVoiceChoice {
         get {
-            UserDefaults.standard.data(forKey: "aiCallVoice.\(rawValue)")
+            AICallServer.defaults.data(forKey: "aiCallVoice.\(rawValue)")
                 .flatMap { try? JSONDecoder().decode(AICallVoiceChoice.self, from: $0) }
                 ?? AICallVoiceChoice(voice: type.voices.first?.id ?? "")
         }
         nonmutating set {
             guard let data = try? JSONEncoder().encode(newValue) else { return }
-            UserDefaults.standard.set(data, forKey: "aiCallVoice.\(rawValue)")
+            AICallServer.defaults.set(data, forKey: "aiCallVoice.\(rawValue)")
         }
     }
 
-    /// The vendor's list as last loaded in Settings, else the built-in one.
-    var voices: [AICallVoice] {
+    /// Voices the owner added by ID: some vendors list or copy voices only
+    /// on their website.
+    var addedVoices: [AICallVoice] {
         get {
-            UserDefaults.standard.data(forKey: "aiCallVoices.\(rawValue)")
+            AICallServer.defaults.data(forKey: "aiCallAddedVoices.\(rawValue)")
+                .flatMap { try? JSONDecoder().decode([AICallVoice].self, from: $0) } ?? []
+        }
+        nonmutating set {
+            guard let data = try? JSONEncoder().encode(newValue) else { return }
+            AICallServer.defaults.set(data, forKey: "aiCallAddedVoices.\(rawValue)")
+        }
+    }
+
+    /// The added ones, then the vendor's.
+    var voices: [AICallVoice] {
+        let added = addedVoices
+        return added + listedVoices.filter { voice in !added.contains { $0.id == voice.id } }
+    }
+
+    /// The vendor's list as last loaded in Settings, else the built-in one.
+    var listedVoices: [AICallVoice] {
+        get {
+            AICallServer.defaults.data(forKey: "aiCallVoices.\(rawValue)")
                 .flatMap { try? JSONDecoder().decode([AICallVoice].self, from: $0) }
                 .flatMap { $0.isEmpty ? nil : $0 } ?? type.voices
         }
         nonmutating set {
             guard let data = try? JSONEncoder().encode(newValue) else { return }
-            UserDefaults.standard.set(data, forKey: "aiCallVoices.\(rawValue)")
+            AICallServer.defaults.set(data, forKey: "aiCallVoices.\(rawValue)")
         }
     }
 
@@ -193,16 +240,17 @@ enum AICallModel: String, CaseIterable, Identifiable, Sendable {
         }
         let missing = ignored.isEmpty ? "" : " У этой модели не настраивается: \(ignored.joined(separator: ", "))."
         guard choice != voice else { return ["note": "Ничего не изменилось." + missing] }
+        let sameVoice = choice.voice == voice.voice
         voice = choice
         let now = controls.midCall && provider.change(choice)
         log("Voice \(choice.voice), speed \(choice.speed)\(now ? "" : ", from the next call")")
-        return ["note": (now ? "Голос сменился, скажи пару слов новым." : "Сохранено, зазвучит со следующего звонка.")
+        return ["note": (now ? (sameVoice ? "Манера сменилась, говори так дальше." : "Голос сменился, скажи пару слов новым.") : "Сохранено, зазвучит со следующего звонка.")
             + missing]
     }
 }
 
 enum AICallVendor: String, CaseIterable, Identifiable, Sendable {
-    case openai, xai, google, elevenlabs, mistral, assemblyai, inworld
+    case openai, xai, google, elevenlabs, mistral, assemblyai, inworld, livekit
 
     var id: String { rawValue }
 
@@ -215,13 +263,31 @@ enum AICallVendor: String, CaseIterable, Identifiable, Sendable {
         case .mistral: "Mistral"
         case .assemblyai: "AssemblyAI"
         case .inworld: "Inworld"
+        case .livekit: "LiveKit"
         }
     }
 }
 
-/// Where the vendors' servers are. The Mac test tool can point every
+/// What differs in the Mac test tool: where the choices are kept, and
+/// where the vendors' servers are. The Mac test tool can point every
 /// request at a mock server on this computer.
 enum AICallServer {
+    /// The chosen model and voices. The Mac test tool keeps them in memory,
+    /// so that runs side by side do not change each other's.
+    #if AICALL_MAC
+    nonisolated(unsafe) static let defaults: UserDefaults = MemoryDefaults()
+
+    private final class MemoryDefaults: UserDefaults {
+        private let values = OSAllocatedUnfairLock(uncheckedState: [String: Any]())
+        override func object(forKey key: String) -> Any? { values.withLockUnchecked { $0[key] } }
+        override func string(forKey key: String) -> String? { object(forKey: key) as? String }
+        override func data(forKey key: String) -> Data? { object(forKey: key) as? Data }
+        override func set(_ value: Any?, forKey key: String) { values.withLockUnchecked { $0[key] = value } }
+    }
+    #else
+    static var defaults: UserDefaults { .standard }
+    #endif
+
     static func url(_ address: String) -> URL {
         let url = URL(string: address)!
         #if AICALL_MAC
@@ -246,13 +312,34 @@ struct AICallFailure: LocalizedError {
 final class AICallSocket: @unchecked Sendable {
     private let task: URLSessionWebSocketTask
     private let log: @Sendable (String) -> Void
+    private let pongs = OSAllocatedUnfairLock(initialState: ContinuousClock.now)
+    private var pinging: Task<Void, Never>?
+    private static let pingEvery = Duration.seconds(10)
+    private static let pongLimit = Duration.seconds(25)
 
     init(_ request: URLRequest, log: @escaping @Sendable (String) -> Void) {
         task = URLSession.shared.webSocketTask(with: request)
         task.maximumMessageSize = 32 << 20
         self.log = log
         task.resume()
+        // A phone that loses its network hears nothing about it: without an
+        // answer to pings the connection is given up, and `receive` throws.
+        pinging = Task { [task, pongs, log] in
+            while !Task.isCancelled, task.state == .running {
+                try? await Task.sleep(for: Self.pingEvery)
+                guard !Task.isCancelled, task.state == .running else { return }
+                if pongs.withLock({ ContinuousClock.now - $0 }) > Self.pongLimit {
+                    log("The connection does not answer")
+                    return task.cancel(with: .goingAway, reason: nil)
+                }
+                task.sendPing { error in
+                    if error == nil { pongs.withLock { $0 = .now } }
+                }
+            }
+        }
     }
+
+    deinit { pinging?.cancel() }
 
     func send(_ object: [String: Any]) {
         guard let data = try? JSONSerialization.data(withJSONObject: object) else { return }
@@ -278,7 +365,10 @@ final class AICallSocket: @unchecked Sendable {
         }
     }
 
-    func close() { task.cancel(with: .normalClosure, reason: nil) }
+    func close() {
+        pinging?.cancel()
+        task.cancel(with: .normalClosure, reason: nil)
+    }
 
     /// Why the connection ended, with the server's close code and reason.
     func failure(_ error: Error) -> AICallFailure {

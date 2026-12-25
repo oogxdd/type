@@ -3,6 +3,7 @@ import OSLog
 import Security
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
 
 /// API keys for the call's models, in this phone's Keychain (never synced,
 /// not in the app's files). Readable after the first unlock since boot, so a
@@ -66,6 +67,13 @@ private struct AICallSettingsView: View {
     @State private var model = AICallModel.current
     @State private var voices = AICallModel.current.voices
     @State private var voice = AICallModel.current.voice
+    @State private var choosingRecording = false
+    @State private var recording: URL?
+    @State private var cloneName = ""
+    @State private var cloning = false
+    @State private var addingVoice = false
+    @State private var addedID = ""
+    @State private var addedName = ""
     @State private var backend = GPTLiveBackend.current
     @State private var account = ChatGPTAccount.saved
     @State private var chatGPTModel = GPTLiveBackend.chatGPTModel
@@ -186,11 +194,121 @@ private struct AICallSettingsView: View {
             if controls.style {
                 TextField("Manner, e.g. slower and softer", text: $voice.style, axis: .vertical)
             }
+            Button("Add a Voice by ID") { addingVoice = true }
+            if model.addedVoices.contains(where: { $0.id == voice.voice }) {
+                Button("Remove from the List", role: .destructive) { removeAdded() }
+            }
+            if controls.cloning != nil {
+                Button(cloning ? "Copying the voice…" : "Copy a Voice from a File") { choosingRecording = true }
+                    .disabled(cloning || !saved.contains(model.vendor))
+                if voices.first(where: { $0.id == voice.voice })?.cloned == true {
+                    Button("Delete This Copy", role: .destructive) { deleteClone() }.disabled(cloning)
+                }
+            }
         } header: {
             Text("Voice")
         } footer: {
-            Text(controls.midCall ? "You can also ask for another voice during the call."
-                 : "A new voice starts with the next call.")
+            VStack(alignment: .leading, spacing: 6) {
+                Text(controls.midCall ? "You can also ask for another voice during the call."
+                     : "A new voice starts with the next call.")
+                if let cloning = controls.cloning {
+                    Text("A copy needs \(cloning.advice). The recording goes to \(model.vendor.name). Copy your own "
+                         + "voice, or one whose owner agreed.")
+                }
+            }
+        }
+        .fileImporter(isPresented: $choosingRecording, allowedContentTypes: [.audio]) { result in
+            switch result {
+            case .success(let url):
+                recording = url
+                cloneName = url.deletingPathExtension().lastPathComponent
+            case .failure(let error): problem = error.localizedDescription
+            }
+        }
+        .alert("Add a voice by ID", isPresented: $addingVoice) {
+            TextField("Voice ID", text: $addedID).textInputAutocapitalization(.never).autocorrectionDisabled()
+            TextField("Name", text: $addedName)
+            Button("Add") { addVoice() }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("From \(model.vendor.name)'s website, for a voice that is not in the list.")
+        }
+        .alert("Name the voice", isPresented: Binding(get: { recording != nil }, set: { if !$0 { recording = nil } }),
+               presenting: recording) { url in
+            TextField("Name", text: $cloneName)
+            Button("Copy") { clone(url) }
+            Button("Cancel", role: .cancel) {}
+        }
+    }
+
+    private func addVoice() {
+        let id = addedID.trimmingCharacters(in: .whitespacesAndNewlines)
+        let name = addedName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !id.isEmpty else { return }
+        model.addedVoices = [AICallVoice(id: id, name: name.isEmpty ? id : name)]
+            + model.addedVoices.filter { $0.id != id }
+        voices = model.voices
+        voice.voice = id
+        addedID = ""
+        addedName = ""
+    }
+
+    private func removeAdded() {
+        model.addedVoices = model.addedVoices.filter { $0.id != voice.voice }
+        voices = model.voices
+        voice.voice = voices.first?.id ?? ""
+    }
+
+    private func clone(_ url: URL) {
+        let model = model
+        guard let rules = model.type.controls.cloning, let key = AICallKeys.read(model.vendor) else { return }
+        let name = cloneName.trimmingCharacters(in: .whitespacesAndNewlines)
+        cloning = true
+        problem = nil
+        Task {
+            defer { cloning = false }
+            let opened = url.startAccessingSecurityScopedResource()
+            defer { if opened { url.stopAccessingSecurityScopedResource() } }
+            do {
+                guard rules.formats.contains(url.pathExtension.lowercased()) else {
+                    throw AICallFailure(message: "\(model.vendor.name) takes \(rules.formats.joined(separator: ", ")).")
+                }
+                let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
+                guard size <= rules.maxBytes else {
+                    throw AICallFailure(message: "The file is too large: at most \(rules.maxBytes >> 20) MB.")
+                }
+                var made = try await model.type.cloneVoice(key: key, name: name.isEmpty ? "My voice" : name, recording: url)
+                made.cloned = true
+                model.listedVoices = [made] + model.listedVoices.filter { $0.id != made.id }
+                model.voice.voice = made.id
+                AICallLog.add("\(model.title): voice copied")
+                if model == self.model {
+                    voices = model.voices
+                    voice = model.voice
+                }
+            } catch {
+                problem = error.localizedDescription
+                AICallLog.add("\(model.title): could not copy the voice: \(error.localizedDescription)")
+            }
+        }
+    }
+
+    private func deleteClone() {
+        let model = model
+        let id = voice.voice
+        guard let key = AICallKeys.read(model.vendor) else { return }
+        cloning = true
+        Task {
+            defer { cloning = false }
+            do {
+                try await model.type.deleteVoice(key: key, id: id)
+                model.listedVoices = model.listedVoices.filter { $0.id != id }
+                model.voice.voice = model.voices.first?.id ?? ""
+                if model == self.model {
+                    voices = model.voices
+                    voice = model.voice
+                }
+            } catch { problem = error.localizedDescription }
         }
     }
 
@@ -201,8 +319,8 @@ private struct AICallSettingsView: View {
         do {
             let list = try await model.type.loadVoices(key: key)
             guard !list.isEmpty else { return }
-            model.voices = list
-            if model == self.model { voices = list }
+            model.listedVoices = list
+            if model == self.model { voices = model.voices }
         } catch is CancellationError {
         } catch {
             AICallLog.add("\(model.title) voices: \(error.localizedDescription)")
@@ -320,6 +438,7 @@ private struct AICallSettingsView: View {
         case .mistral: "Voxtral hears and speaks, a Mistral model thinks."
         case .assemblyAI: "One key for hearing, thinking and speaking."
         case .inworld: "Expressive voices."
+        case .liveKit: "Your own mix of hearing, thinking and voice; needs an agent on a server."
         }
     }
 
