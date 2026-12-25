@@ -109,7 +109,7 @@ def main():
         'LSMinimumSystemVersion': '12.0',
     }
     info.update(update_info)
-    icon = ROOT / 'apps/desktop/src-tauri/icons/icon.icns'
+    icon = ROOT / 'apps/gpui/assets/icon.icns'
     if icon.is_file():
         shutil.copy2(icon, resources / 'Type.icns')
         info['CFBundleIconFile'] = 'Type.icns'
