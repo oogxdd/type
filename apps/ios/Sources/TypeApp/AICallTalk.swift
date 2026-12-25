@@ -19,12 +19,12 @@ enum AICallMode: String, CaseIterable, Identifiable, Codable, Sendable {
 
     /// What Settings → AI call starts. The Shortcut names its own.
     static var saved: AICallMode {
-        UserDefaults.standard.string(forKey: key).flatMap(AICallMode.init) ?? .assistant
+        AICallServer.defaults.string(forKey: key).flatMap(AICallMode.init) ?? .assistant
     }
 
     static func takeOpening() -> String? {
-        defer { UserDefaults.standard.removeObject(forKey: openingKey) }
-        return UserDefaults.standard.string(forKey: openingKey).flatMap { $0.isEmpty ? nil : $0 }
+        defer { AICallServer.defaults.set("", forKey: openingKey) }
+        return AICallServer.defaults.string(forKey: openingKey).flatMap { $0.isEmpty ? nil : $0 }
     }
 }
 

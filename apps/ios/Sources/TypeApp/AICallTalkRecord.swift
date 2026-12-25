@@ -216,13 +216,13 @@ final class AICallRecord: @unchecked Sendable {
 
     fileprivate static func remove(_ saved: Saved) { try? FileManager.default.removeItem(at: url(saved.id)) }
 
-    /// A provider's log line without what the model wrote down: the log
-    /// outlives the call.
+    /// A provider's log line without what the model wrote down and without
+    /// quoted speech: the log outlives the call.
     static func redacted(_ line: String) -> String {
         for tool in ["remember", "do_not_record"] {
             if let range = line.range(of: tool) { return String(line[..<range.upperBound]) }
         }
-        return line
+        return line.replacingOccurrences(of: "«[^»]*»", with: "«…»", options: .regularExpression)
     }
 }
 

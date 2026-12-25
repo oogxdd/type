@@ -81,9 +81,12 @@ note's body, so the typed text stays a separate note); an empty page is dropped.
 
 **AI call from a locked phone.** The **Talk to AI** Shortcuts action
 (`TalkToAIIntent`, the same kind of intent) starts a voice call with a
-speech-to-speech model: GPT-Live 1.1, Grok Voice, Gemini 3.8 Live or
-Gemini 4 Live, chosen in Settings → AI call with each vendor's key (stored in
-this phone's Keychain). The model reads the notes on the phone through
+model chosen in Settings → AI call: GPT-Live 1.1, Grok Voice, Gemini 3.8 or 4
+Live, ElevenLabs, Mistral, AssemblyAI or Inworld, each with its vendor's key (stored
+in this phone's Keychain) and a voice, with some also one copied from an audio
+file. **Conversation** there (or Kind in the Shortcut) is for thinking aloud: it
+remembers earlier talks. State and next steps:
+[docs/ai-call/HANDOFF.md](../../docs/ai-call/HANDOFF.md). The model reads the notes on the phone through
 functions (search, recent notes, reviews, the agent's profile); run the action
 again or say goodbye to hang up, and the conversation is filed into Stream.
 Put the action on Back Tap → Triple Tap. With GPT-Live, the model that reads

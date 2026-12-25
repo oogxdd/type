@@ -155,7 +155,7 @@ private func tools() async throws {
         everything += await call("read_note", ["path": path]).replacingOccurrences(of: path, with: "")
     }
     for mode in AICallMode.allCases {
-        let context = AICallContext.load(mode, opening: "Дом", notes: notes)
+        let context = AICallContext.load(mode, opening: "Старая", notes: notes)
         everything += AICallPrompt.single(context) + AICallPrompt.live(context) + AICallPrompt.backend(context, client: true)
             + AICallPrompt.greeting(context)
     }
@@ -318,6 +318,10 @@ private func requests() {
     check("the app's word reaches the model once", talk.record.takeWord() == "скоро конец" && talk.record.takeWord() == nil)
 
     check("the log does not keep it", !line.contains("КАНАРЕЙКА") && line.contains("do_not_record"))
+    check("nor quoted speech", !AICallRecord.redacted("Talked on over «КАНАРЕЙКА»").contains("КАНАРЕЙКА"))
+    let history = AICallTranscript()
+    history.add(.caller, "Не записывай это.")
+    check("a provider's own history keeps the request", history.text(limit: 100).contains("Не записывай"))
     check("other lines stay", AICallRecord.redacted("Tool search_notes {\"query\":\"хлеб\"}").contains("хлеб"))
 }
 

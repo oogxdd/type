@@ -1,13 +1,15 @@
 # AI call from a locked iPhone (Type Swift)
 
-Status: **implemented on `feat/ios-ai-call`, not yet tested on a phone**
-(2026-12-05). No API key was available on the Mac, so no model was called
-during development: the first run on the phone is the first real test.
+**Since 2026-12-25 on `feat/ai-call-voices`: seven vendors, voices, copies of a voice
+from a file, and a free conversation with memory. Start with
+[ai-call/HANDOFF.md](ai-call/HANDOFF.md) (Russian).** Current facts per vendor are in
+[ai-call/](ai-call/); where this older document differs, they win. No call to a real
+model was made in that work.
 
 Goal: triple Back Tap on the locked iPhone XR → a voice "call" with an AI
 that knows the owner and can read the notes (agent's profile, weekly and
-monthly reviews, the stream). Speech-to-speech models only, not
-speech-to-text → LLM → text-to-speech. Open-weights alternatives were
+monthly reviews, the stream). At first speech-to-speech models only;
+Mistral, AssemblyAI and Inworld are speech-to-text → LLM → text-to-speech. Open-weights alternatives were
 researched separately: [IOS_AI_CALL_OPEN_MODELS.md](IOS_AI_CALL_OPEN_MODELS.md)
 (in Russian; short version: no hosted open model has Russian + tools + native
 speech today; Ultravox is the closest). Open models split like GPT-Live, the
@@ -67,49 +69,13 @@ text into memory when the call starts (about 7.6 MB, 7,500 notes: ~1.8 s on
 the Mac, more on the XR), then answers in 10–30 ms; short words match only at
 a word start, long ones by stem (last two letters dropped).
 
-## The three protocols
+## The protocols
 
-**OpenAI GPT-Live 1.1** — `wss://api.openai.com/v1/live/sessions`,
-`Authorization: Bearer`. First message `session.start` with `model`,
-`instructions` (≤ 16,384 tokens), `input` (a developer greeting message),
-`audio.format` PCM 24 kHz, voice `marin`, and `delegation: {type: "responses",
-responses: {model: "gpt-6-luna", instructions, tools, tool_choice: "auto"}}`.
-Wait for `session.started`. Audio in: `session.input_audio.append`; out:
-`session.output_audio.delta`. Transcripts: `session.input_transcript.delta`,
-`session.output_transcript.delta`. The voice model never calls tools: it
-delegates; backend events arrive as `response.event` envelopes. Function calls
-are read from nested `response.output_item.done` (`function_call`); after the
-nested `response.completed`, send `response.item.create` with a
-`function_call_output` per call, then one `response.create`. Hang up with
-`session.close` and wait for `session.closed` (5 s fallback). $0.05/min active
-plus the backend model's tokens. With the ChatGPT-plan brain the session
-uses `delegation: {type: "client"}` instead (next section). Schemas checked against the OpenAI Python
-SDK 3.65 (`openai/types/live`). Docs: developers.openai.com/api/docs/guides/live,
-live-delegation, live-conversations, voice-websockets.
-
-**xAI Grok Voice** — `wss://api.x.ai/v1/realtime?model=grok-voice-latest`
-(Grok Voice 3.0), `Authorization: Bearer`, OpenAI Realtime protocol.
-`session.update` with instructions, voice `eve`, `server_vad`, PCM 24 kHz in
-and out, `language_hint: "ru"`, function tools. On `session.updated`, a
-`response.create` for the greeting. Audio: `input_audio_buffer.append` /
-`response.output_audio.delta`; `input_audio_buffer.speech_started` flushes
-playback. Tools: `response.function_call_arguments.done` → after
-`response.done`, `conversation.item.create` (`function_call_output`) per call,
-then `response.create`. Docs: docs.grok.com/developers/model-capabilities/audio/speech-to-speech.
-
-**Google Gemini 3.8 Live / 4 Live** —
-`wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent`,
-`x-goog-api-key`. First message `setup` (`models/gemini-3.8-live` or
-`models/gemini-4-live`, `responseModalities: ["AUDIO"]`, `systemInstruction`,
-`functionDeclarations` with `behavior: "BLOCKING"` and upper-case schema types,
-input/output transcription, sliding-window compression, session resumption).
-Wait for `setupComplete`, greet with `realtimeInput.text`. Audio in: 16 kHz
-`realtimeInput.audio`; out: 24 kHz `serverContent.modelTurn.parts[].inlineData`,
-sent faster than real time, so `serverContent.interrupted` flushes playback.
-Tools: `toolCall.functionCalls` → `toolResponse.functionResponses` (with `id`).
-A connection lasts ~10 minutes: with the last `sessionResumptionUpdate`
-handle, the call reconnects (up to 5 times). Docs: ai.google.dev/gemini-api/docs/live
-and /api/live.
+One file per vendor in `Sources/TypeApp` and one page here:
+[OpenAI](ai-call/openai.md), [xAI](ai-call/xai.md), [Google](ai-call/google.md),
+[ElevenLabs](ai-call/elevenlabs.md), [Mistral](ai-call/mistral.md),
+[AssemblyAI](ai-call/assemblyai.md), [Inworld](ai-call/inworld.md). The free
+conversation, its memory and the privacy marks: [ai-call/talks.md](ai-call/talks.md).
 
 ## GPT-Live brain on the ChatGPT plan
 

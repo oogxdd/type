@@ -43,10 +43,12 @@ final class AICallTranscript: @unchecked Sendable {
 
     private let lock = OSAllocatedUnfairLock(initialState: State())
     /// Called after every change, on the caller's thread; `true`: something
-    /// must leave the disk now.
-    private let changed: @Sendable (Bool) -> Void
+    /// must leave the disk now. nil: a provider's own history, which lives as
+    /// long as the call. It keeps everything, as the model has heard it, and
+    /// GPT-Live's brain has to see the very request not to record.
+    private let changed: (@Sendable (Bool) -> Void)?
 
-    init(changed: @escaping @Sendable (Bool) -> Void = { _ in }) { self.changed = changed }
+    init(changed: (@Sendable (Bool) -> Void)? = nil) { self.changed = changed }
 
     func add(_ speaker: AICallSpeaker, _ fragment: String, at now: Date = .now) {
         guard !fragment.isEmpty else { return }
@@ -61,7 +63,7 @@ final class AICallTranscript: @unchecked Sendable {
             }
             // The model may miss it, or its tool call: the words themselves
             // are enough.
-            guard speaker == .caller, let turn = state.turns.last, let what = AICallPrivateRequest(turn.text)?.what,
+            guard changed != nil, speaker == .caller, let turn = state.turns.last, let what = AICallPrivateRequest(turn.text)?.what,
                   what != turn.asked else { return false }
             // The words arrive one by one: «не записывай» may go on «…, что я
             // сейчас скажу», which is about something else.
@@ -71,7 +73,7 @@ final class AICallTranscript: @unchecked Sendable {
             Self.leave(&state, what)
             return true
         }
-        changed(removed)
+        changed?(removed)
     }
 
     /// Whether the next words are left out, moving the tail along.
@@ -127,7 +129,7 @@ final class AICallTranscript: @unchecked Sendable {
             state.byModel = true
             Self.leave(&state, request)
         }
-        changed(true)
+        changed?(true)
     }
 
     private static func leave(_ state: inout State, _ request: Request) {

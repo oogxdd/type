@@ -27,3 +27,6 @@ this repository.
 Without a key: `AI_CALL_MOCK_PORT=8801 ./ai-call …` sends every request to a
 server on this computer. `mocks/*.mjs` are such servers, one per vendor
 (`node mocks/grok.mjs 8801`; they use the repository's `ws` package).
+
+`./test.sh` (~25 s) checks the free conversation, its memory and the privacy marks:
+[docs/ai-call/talks.md](../../../../docs/ai-call/talks.md).

@@ -33,7 +33,7 @@ check "cut off, the call is on disk" grep -rq "Садовой" "$work/scratch/ca
 check "without what he asked to leave out" not grep -rq "КАНАРЕЙКА" "$work/scratch"
 check "and not filed yet" not grep -rq "хлеб сегодня поднялся" "$notes/stream"
 
-AI_CALL_MOCK_PORT=$port ./ai-call --model grok-voice-latest --opening "Дом" --seconds 20 --out "$work/2.wav" 2> "$work/2.log" > /dev/null
+AI_CALL_MOCK_PORT=$port ./ai-call --model grok-voice-latest --opening "Старая" --seconds 20 --out "$work/2.wav" 2> "$work/2.log" > /dev/null
 check "the next call ends by itself" grep -q "Call over" "$work/2.log"
 check "the first is filed" test "$(grep -rl "хлеб сегодня поднялся" "$notes/stream" | wc -l)" -eq 1
 check "nothing is left to file" test -z "$(ls -A "$work/scratch/calls")"

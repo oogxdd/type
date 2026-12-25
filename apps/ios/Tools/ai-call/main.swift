@@ -33,13 +33,13 @@ struct Options {
     var output = URL(fileURLWithPath: "reply.wav")
     var change: (at: Double, name: String)?
     var listVoices = false
-    var patient = false
-    var clone: (name: String, file: URL)?
-    var deleteVoice: String?
     var mode = AICallMode.assistant
     var opening: String?
     /// A new scratch copy of the notes, without earlier conversations.
     var fresh = false
+    var patient = false
+    var clone: (name: String, file: URL)?
+    var deleteVoice: String?
 }
 
 /// The call writes (transcripts, the memory), so it never gets the notes
@@ -95,17 +95,17 @@ func options() -> Options {
         case "--mic": options.microphone = true
         case "--echo-cancellation": options.echoCancellation = true
         case "--voices": options.listVoices = true
+        case "--talk": options.mode = .conversation
+        case "--opening":
+            options.opening = next(flag)
+            options.mode = .conversation
+        case "--fresh": options.fresh = true
         case "--patient": options.patient = true
         case "--clone":
             let parts = next(flag).split(separator: "=", maxSplits: 1).map(String.init)
             guard parts.count == 2 else { fail("--clone NAME=FILE") }
             options.clone = (parts[0], URL(fileURLWithPath: parts[1]))
         case "--delete-voice": options.deleteVoice = next(flag)
-        case "--talk": options.mode = .conversation
-        case "--opening":
-            options.opening = next(flag)
-            options.mode = .conversation
-        case "--fresh": options.fresh = true
         case "--change":
             let parts = next(flag).split(separator: "=", maxSplits: 1).map(String.init)
             guard parts.count == 2, let at = Double(parts[0]) else { fail("--change SECONDS=VOICE") }
@@ -282,12 +282,12 @@ let hooks = AICallHooks(
 AICallIndex.prepare()
 let notes = try await AICallNotes.open()
 var context = AICallContext.load(chosen.mode, opening: chosen.opening, notes: notes)
-if chosen.patient { context.patient = true }
 if let name = chosen.opening, context.talk?.chosen == nil {
     fail("No opening \(name). There are: " + AICallInterview.load(notes).openings.map(\.name).joined(separator: ", "))
 }
 record.begin(profile: notes.profile, memory: AICallMemory(notes.projected(AICallMemory.path)?.text ?? ""),
              opening: context.talk?.chosen?.name)
+if chosen.patient { context.patient = true }
 note("Calling \(chosen.model.title), voice \(chosen.voice!.voice)")
 
 if let sound {
