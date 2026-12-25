@@ -44,7 +44,6 @@ enum GPTLiveBackend: String, CaseIterable, Identifiable, Sendable {
 final class ChatGPTBrain: @unchecked Sendable {
     let model: String
     private let instructions: String
-    private let tool: @Sendable (String, String) async -> String
     private let log: @Sendable (String) -> Void
     /// Optional fields the model refused once; not sent again this call.
     private let dropped = OSAllocatedUnfairLock(initialState: Set<String>())
@@ -74,16 +73,14 @@ final class ChatGPTBrain: @unchecked Sendable {
         }
     }
 
-    init(model: String, instructions: String, tool: @escaping @Sendable (String, String) async -> String,
-         log: @escaping @Sendable (String) -> Void) {
+    init(model: String, instructions: String, log: @escaping @Sendable (String) -> Void) {
         self.model = model
         self.instructions = instructions
-        self.tool = tool
         self.log = log
     }
 
-    /// The answer to `task`, after as many tool rounds as it takes.
-    func answer(_ task: String) async throws -> String {
+    /// The answer to `task`, after as many rounds of `tool` as it takes.
+    func answer(_ task: String, tool: @escaping @Sendable (String, String) async -> String) async throws -> String {
         var input: [[String: Any]] = [["role": "user", "content": task]]
         for _ in 0..<Self.rounds {
             let output = try await respond(input)
@@ -97,7 +94,6 @@ final class ChatGPTBrain: @unchecked Sendable {
                 item.removeValue(forKey: "id")
                 input.append(item)
             }
-            let tool = self.tool
             let log = self.log
             let results = await withTaskGroup(of: (Int, String).self) { group in
                 for (index, call) in calls.enumerated() {
