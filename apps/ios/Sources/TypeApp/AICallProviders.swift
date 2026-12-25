@@ -163,33 +163,33 @@ enum AICallModel: String, CaseIterable, Identifiable, Sendable {
     private static let key = "aiCallModel"
 
     static var current: AICallModel {
-        get { UserDefaults.standard.string(forKey: key).flatMap(AICallModel.init) ?? .gptLive }
-        set { UserDefaults.standard.set(newValue.rawValue, forKey: key) }
+        get { AICallServer.defaults.string(forKey: key).flatMap(AICallModel.init) ?? .gptLive }
+        set { AICallServer.defaults.set(newValue.rawValue, forKey: key) }
     }
 
     /// The voice chosen for this model; the vendor's first by default.
     var voice: AICallVoiceChoice {
         get {
-            UserDefaults.standard.data(forKey: "aiCallVoice.\(rawValue)")
+            AICallServer.defaults.data(forKey: "aiCallVoice.\(rawValue)")
                 .flatMap { try? JSONDecoder().decode(AICallVoiceChoice.self, from: $0) }
                 ?? AICallVoiceChoice(voice: type.voices.first?.id ?? "")
         }
         nonmutating set {
             guard let data = try? JSONEncoder().encode(newValue) else { return }
-            UserDefaults.standard.set(data, forKey: "aiCallVoice.\(rawValue)")
+            AICallServer.defaults.set(data, forKey: "aiCallVoice.\(rawValue)")
         }
     }
 
     /// The vendor's list as last loaded in Settings, else the built-in one.
     var voices: [AICallVoice] {
         get {
-            UserDefaults.standard.data(forKey: "aiCallVoices.\(rawValue)")
+            AICallServer.defaults.data(forKey: "aiCallVoices.\(rawValue)")
                 .flatMap { try? JSONDecoder().decode([AICallVoice].self, from: $0) }
                 .flatMap { $0.isEmpty ? nil : $0 } ?? type.voices
         }
         nonmutating set {
             guard let data = try? JSONEncoder().encode(newValue) else { return }
-            UserDefaults.standard.set(data, forKey: "aiCallVoices.\(rawValue)")
+            AICallServer.defaults.set(data, forKey: "aiCallVoices.\(rawValue)")
         }
     }
 
@@ -243,9 +243,26 @@ enum AICallVendor: String, CaseIterable, Identifiable, Sendable {
     }
 }
 
-/// Where the vendors' servers are. The Mac test tool can point every
+/// What differs in the Mac test tool: where the choices are kept, and
+/// where the vendors' servers are. The Mac test tool can point every
 /// request at a mock server on this computer.
 enum AICallServer {
+    /// The chosen model and voices. The Mac test tool keeps them in memory,
+    /// so that runs side by side do not change each other's.
+    #if AICALL_MAC
+    nonisolated(unsafe) static let defaults: UserDefaults = MemoryDefaults()
+
+    private final class MemoryDefaults: UserDefaults, @unchecked Sendable {
+        private let values = OSAllocatedUnfairLock(uncheckedState: [String: Any]())
+        override func object(forKey key: String) -> Any? { values.withLockUnchecked { $0[key] } }
+        override func string(forKey key: String) -> String? { object(forKey: key) as? String }
+        override func data(forKey key: String) -> Data? { object(forKey: key) as? Data }
+        override func set(_ value: Any?, forKey key: String) { values.withLockUnchecked { $0[key] = value } }
+    }
+    #else
+    static var defaults: UserDefaults { .standard }
+    #endif
+
     static func url(_ address: String) -> URL {
         let url = URL(string: address)!
         #if AICALL_MAC
