@@ -14,8 +14,10 @@ import UIKit
 /// transcription or voice); `AICallTools` read the notes on this phone.
 ///
 /// The second press of the Shortcut, the card's Stop (which asks to unlock),
-/// `end_call` from the model, an interruption (a phone call) or the 30-minute
-/// limit hangs up. What was said is filed into Stream as a note.
+/// `end_call` from the model, an interruption (a phone call) or the time limit
+/// (`AICallMode.limit`) hangs up. What was said is filed into Stream as a
+/// note; `AICallRecord` keeps it on disk until then. A free conversation
+/// also leaves a memory for the next one (`AICallMemory`).
 @MainActor enum AICall {
     private static var call: Running?
     static var isActive: Bool { call != nil }
@@ -24,18 +26,20 @@ import UIKit
     static var face: AvatarFace? {
         didSet { call?.audio.attach(face) }
     }
-    /// A call that runs away from its owner still ends.
-    private static let limit: Duration = .seconds(30 * 60)
+    /// How long before the limit the model hears of it.
+    private static let warning: Duration = .seconds(7 * 60)
 
     @MainActor private final class Running {
         let model: AICallModel
         let provider: any AICallProvider
         let audio: AICallAudio
-        let transcript = AICallTranscript()
-        let started = Date.now
+        let record: AICallRecord
+        let opening: String?
         var ending = false
 
-        init(model: AICallModel, provider: any AICallProvider, audio: AICallAudio) {
+        init(model: AICallModel, provider: any AICallProvider, audio: AICallAudio, mode: AICallMode, opening: String?) {
+            self.opening = opening
+            record = AICallRecord(mode: mode, model: model.title)
             self.model = model
             self.provider = provider
             self.audio = audio
@@ -53,16 +57,26 @@ import UIKit
             let began = CaptureMicrophone.interruptionBegan(note)
             MainActor.assumeIsolated { if began, isActive { hangUp("interrupted") } }
         }
+        // A call that a crash or an empty battery cut off.
+        guard !AICallRecord.leftovers.isEmpty else { return }
+        Task {
+            let grace = BackgroundGrace("File AI call")
+            defer { grace.end() }
+            guard (try? Library.open()) != nil else { return }
+            await filed(AICallFiling.recover())
+        }
     }
 
     /// The Shortcut: call, or hang up the call in progress.
-    static func toggle() async throws {
+    static func toggle(_ mode: AICallMode) async throws {
         if isActive { return hangUp("pressed again") }
-        try await start()
+        try await start(mode)
     }
 
-    static func start() async throws {
-        AICallLog.add("Call pressed (Type \(QuickRecordingLog.appState))")
+    /// `mode`: nil for the one chosen in Settings.
+    static func start(_ mode: AICallMode? = nil) async throws {
+        let mode = mode ?? .saved
+        AICallLog.add("Call pressed (Type \(QuickRecordingLog.appState)), \(mode.rawValue)")
         guard call == nil else { return AICallLog.add("Already in a call") }
         guard !QuickRecording.isActive, !Library.microphone.recording else {
             AICallLog.add("A recording is running")
@@ -96,7 +110,8 @@ import UIKit
             Task { @MainActor in AICallLog.add(message) }
         }
         audio.attach(face)
-        let running = Running(model: model, provider: provider, audio: audio)
+        let running = Running(model: model, provider: provider, audio: audio, mode: mode,
+                              opening: mode == .conversation ? AICallMode.takeOpening() : nil)
         call = running // Before any wait: a second press meanwhile hangs up.
         AICallStatus.shared.active = true
         do {
@@ -113,12 +128,14 @@ import UIKit
             AICallLog.add("Could not start: \(QuickRecordingLog.describe(error))")
             audio.stop()
             RecordingLiveActivity.end()
+            running.record.discard()
             if call === running { clear() }
             throw error
         }
         guard call === running, !running.ending else { // Hung up while starting.
             audio.stop()
             RecordingLiveActivity.end()
+            running.record.discard()
             if call === running { clear() }
             return
         }
@@ -126,20 +143,42 @@ import UIKit
     }
 
     private static func run(_ running: Running) async {
+        let record = running.record
+        // First what an earlier call left: this one may go on from it.
+        if !AICallRecord.leftovers.isEmpty {
+            let earlier = await AICallFiling.recover()
+            Task { await filed(earlier) } // Syncs: the call does not wait for that.
+        }
         AICallIndex.prepare()
-        let context = await AICallContext.load()
-        AICallLog.add("Context: profile \(context.profile.count), review \(context.review.count) characters")
+        let notes = try? await AICallNotes.open()
+        let context = AICallContext.load(record.mode, opening: running.opening, notes: notes)
+        record.begin(profile: notes?.profile, memory: AICallMemory(notes?.projected(AICallMemory.path)?.text ?? ""),
+                     opening: context.talk?.chosen?.name)
+        AICallLog.add("Context: profile \(context.profile.count), review \(context.review.count), memory "
+                      + "\(context.talk?.memory.count ?? 0), last \(context.talk?.last.count ?? 0) characters, "
+                      + "\(context.talk?.openings.count ?? 0) openings")
         let audio = running.audio
-        let transcript = running.transcript
+        let transcript = record.transcript
         let hooks = AICallHooks(
             play: { audio.play($0) },
             flush: { audio.flush() },
             heard: { transcript.add($0, $1) },
             tool: { await AICallTools.run($0, $1) },
-            log: { message in Task { @MainActor in AICallLog.add(message) } })
+            log: { message in Task { @MainActor in AICallLog.add(AICallRecord.redacted(message)) } })
         let timeout = Task {
-            try await Task.sleep(for: limit)
-            hangUp("30 minutes")
+            let limit = record.mode.limit
+            if record.mode == .conversation {
+                try await Task.sleep(for: limit - warning)
+                if let provider = running.provider as? any AICallTellable { provider.tell(AICallTalkPrompt.nearLimit) }
+                else { record.tellLater(AICallTalkPrompt.nearLimit) }
+                try await Task.sleep(for: warning)
+            } else {
+                try await Task.sleep(for: limit)
+            }
+            await audio.waitUntilQuiet(limit: .seconds(15))
+            // Ended meanwhile: `hangUp` would end the next call.
+            guard !Task.isCancelled, call === running else { return }
+            hangUp("\(limit.components.seconds / 60) minutes")
         }
         do {
             try await running.provider.run(context: context, hooks: hooks)
@@ -198,34 +237,15 @@ import UIKit
         RecordingLiveActivity.end()
         if call === running { clear() }
         AICallIndex.forget()
-        await file(running)
+        await filed(AICallFiling.file(running.record.close()))
     }
 
-    /// What was said, as a note in Stream.
-    private static func file(_ running: Running) async {
-        let turns = running.transcript.turns
-        guard !turns.isEmpty else { return AICallLog.add("Nothing said: no note") }
-        let minutes = max(1, Int(Date.now.timeIntervalSince(running.started) / 60 + 0.5))
-        let when = running.started.formatted(.dateTime.day().month(.wide).year().hour().minute()
-            .locale(Locale(identifier: "ru_RU")))
-        var body = "Разговор с ИИ (\(running.model.title)), \(when), \(minutes) мин\n"
-        for turn in turns {
-            body += "\n\(turn.speaker == .caller ? "Я" : "ИИ"): \(turn.text)\n"
-        }
-        do {
-            struct Args: Encodable { let folder_path: String; let content: String }
-            struct Created: Decodable { let path: String }
-            let args = String(decoding: try JSONEncoder().encode(Args(folder_path: "_system/stream", content: body)),
-                              as: UTF8.self)
-            let path = try JSONDecoder().decode(Created.self, from: Data(try await createNote(argsJson: args).utf8)).path
-            AICallLog.add("Transcript filed into Stream (\(turns.count) turns)")
-            if let library = try? Library.open() {
-                library.model.noteChanged(path)
-                await QuickRecording.sync(library.sync)
-            }
-        } catch {
-            AICallLog.add("Could not file the transcript: \(QuickRecordingLog.describe(error))")
-        }
+    /// The library shows the notes a filed call changed, and syncs them.
+    private static func filed(_ result: AICallFiling.Result) async {
+        result.log.forEach { AICallLog.add($0) }
+        guard !result.paths.isEmpty, let library = try? Library.open() else { return }
+        for path in result.paths { library.model.noteChanged(path) }
+        await QuickRecording.sync(library.sync)
     }
 }
 

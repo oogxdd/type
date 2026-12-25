@@ -16,8 +16,26 @@ struct TalkToAIIntent: AudioRecordingIntent, LiveActivityIntent {
     @available(iOS 26.0, *)
     static let supportedModes: IntentModes = .background
 
+    /// Shortcuts made before there was a choice have no value here and get
+    /// the default: the call they always started.
+    @Parameter(title: "Kind", description: "Assistant answers from the notes. Conversation is for thinking aloud.",
+               default: .assistant)
+    var kind: TalkToAIKind
+
+    static var parameterSummary: some ParameterSummary { Summary("Talk to AI: \(\.$kind)") }
+
     @MainActor func perform() async throws -> some IntentResult {
-        try await AICall.toggle()
+        try await AICall.toggle(kind == .conversation ? .conversation : .assistant)
         return .result()
     }
+}
+
+/// `AICallMode` as Shortcuts shows it.
+enum TalkToAIKind: String, AppEnum {
+    case assistant, conversation
+
+    static let typeDisplayRepresentation: TypeDisplayRepresentation = "Kind of call"
+    static let caseDisplayRepresentations: [TalkToAIKind: DisplayRepresentation] = [
+        .assistant: "Assistant", .conversation: "Conversation",
+    ]
 }

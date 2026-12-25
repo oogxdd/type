@@ -79,6 +79,7 @@ private struct AICallSettingsView: View {
 
     var body: some View {
         Form {
+            AICallTalkSection()
             Section {
                 ForEach(AICallModel.allCases) { choice in
                     Button {
