@@ -39,7 +39,10 @@ final class ElevenLabsCall: AICallProvider, @unchecked Sendable {
         AICallVoice(id: "8dEUmyPMdDdK91vboYih", name: "Sawyer", detail: "мужской, ночной рассказчик"),
         AICallVoice(id: "FrS6cKLB1wg4WYgPa9GW", name: "Wyatt", detail: "мужской, пожилой, наставник"),
     ]
-    static let controls = AICallVoiceControls(speed: 0.7...1.2, style: true, midCall: true)
+    static let controls = AICallVoiceControls(speed: 0.7...1.2, style: true, midCall: true, cloning: AICallCloning(
+        advice: "1–2 minutes (at least 10 s) of one person speaking clearly, in Russian, in the manner you want to hear, "
+            + "without noise, echo or music; best as MP3, and an ElevenLabs plan from Starter up",
+        maxBytes: 25 << 20)) // Ours: ElevenLabs names no limit. Two minutes of stereo WAV fit.
     let inputRate = 16_000.0
     let outputRate = 24_000.0
 
@@ -65,6 +68,25 @@ final class ElevenLabsCall: AICallProvider, @unchecked Sendable {
 
     static func loadVoices(key: String) async throws -> [AICallVoice] {
         try await ElevenLabsServer(key: key).voices()
+    }
+
+    /// An "instant" copy, ready in seconds. The call speaks with it as with
+    /// any voice of the account.
+    static func cloneVoice(key: String, name: String, recording: URL) async throws -> AICallVoice {
+        let reply = try await ElevenLabsServer(key: key).upload("/v1/voices/add", name: name, recording: recording)
+        guard let id = jsonString(reply["voice_id"]) else { throw AICallFailure(message: "ElevenLabs made no voice.") }
+        // Only a person can pass it, on the website; until then the voice stays silent.
+        if reply["requires_verification"] as? Bool == true {
+            throw AICallFailure(message: "ElevenLabs copied the voice but wants to check that it may be used: verify "
+                + "“\(name)” under Voices → My Voices on elevenlabs.io, then choose it in the list here.")
+        }
+        return AICallVoice(id: id, name: name, detail: ElevenLabsServer.copyDetail, cloned: true)
+    }
+
+    static func deleteVoice(key: String, id: String) async throws {
+        do { _ = try await ElevenLabsServer(key: key).request("DELETE", "/v1/voices/\(id)") } catch {
+            guard (error as? ElevenLabsError)?.status == 404 else { throw error } // Deleted on the website.
+        }
     }
 
     // MARK: The call
@@ -131,6 +153,8 @@ final class ElevenLabsCall: AICallProvider, @unchecked Sendable {
                     if proven != nil {
                         AICallModel.elevenLabs.voice = fallback // Settings show what he hears.
                         opening = .say("Так не получилось, остаюсь с прежним голосом.")
+                    } else { // Said aloud: he may be waiting for a voice he copied.
+                        opening = .say("Привет. Выбранный голос сейчас недоступен, поэтому говорю другим. Слушаю.")
                     }
                     continue
                 }
@@ -773,17 +797,25 @@ private enum ElevenLabsLeftovers {
 
 private struct ElevenLabsError: LocalizedError {
     let status: Int
+    /// "subscription_required", "missing_permissions", …
+    let code: String
     let message: String
 
     /// Trying again will not help: the key, its rights or the money.
     var isFinal: Bool { [401, 402, 403].contains(status) }
 
     var errorDescription: String? {
-        switch status {
-        case 401 where !message.lowercased().contains("permission"): "ElevenLabs does not accept this key. [\(message)]"
-        case 401, 403: "The ElevenLabs key lacks a permission: it needs ElevenAgents (write) and Voices (read). [\(message)]"
-        case 402: "ElevenLabs: no credit left on this account, or its plan does not allow this. [\(message)]"
-        default: "ElevenLabs: \(message) [HTTP \(status)]"
+        let about = (code + " " + message).lowercased()
+        return if about.contains("permission") {
+            "The ElevenLabs key lacks a permission: it needs ElevenAgents (write) and Voices (write). [\(message)]"
+        } else if ["subscription", "feature_not_available", "instant_voice_cloning"].contains(where: about.contains) {
+            "This ElevenLabs plan does not allow it; copying a voice needs Starter or higher. [\(message)]"
+        } else if status == 401 {
+            "ElevenLabs does not accept this key. [\(message)]"
+        } else if status == 402 {
+            "ElevenLabs: no credit left on this account, or its plan does not allow this. [\(message)]"
+        } else {
+            "ElevenLabs: \(message) [HTTP \(status)]"
         }
     }
 }
@@ -794,25 +826,49 @@ private struct ElevenLabsServer: Sendable {
     /// Tells accounts apart in what the app remembers, without keeping the key there.
     var account: String { SHA256.hash(data: Data(key.utf8)).prefix(8).map { String(format: "%02x", $0) }.joined() }
 
-    func request(_ method: String, _ path: String, query: [String: String] = [:], body: [String: Any]? = nil) async throws
-        -> [String: Any] {
+    /// A recording to copy a voice from. The file's own name stays here.
+    func upload(_ path: String, name: String, recording: URL) async throws -> [String: Any] {
+        let boundary = UUID().uuidString
+        let kind = recording.pathExtension.lowercased()
+        let type = ["mp3": "audio/mpeg", "m4a": "audio/mp4"][kind] ?? "audio/\(kind)"
+        let form = Data("""
+            --\(boundary)\r
+            Content-Disposition: form-data; name="name"\r
+            \r
+            \(name)\r
+            --\(boundary)\r
+            Content-Disposition: form-data; name="files"; filename="voice.\(kind)"\r
+            Content-Type: \(type)\r
+            \r
+
+            """.utf8) + (try Data(contentsOf: recording)) + Data("\r\n--\(boundary)--\r\n".utf8)
+        return try await request("POST", path, form: (form, "multipart/form-data; boundary=\(boundary)"))
+    }
+
+    func request(_ method: String, _ path: String, query: [String: String] = [:], body: [String: Any]? = nil,
+                 form: (data: Data, type: String)? = nil) async throws -> [String: Any] {
         var parts = URLComponents(url: AICallServer.url("https://api.elevenlabs.io\(path)"), resolvingAgainstBaseURL: false)!
         if !query.isEmpty { parts.queryItems = query.map { URLQueryItem(name: $0.key, value: $0.value) } }
-        var request = URLRequest(url: parts.url!, timeoutInterval: 15)
+        var request = URLRequest(url: parts.url!, timeoutInterval: form == nil ? 15 : 120)
         request.httpMethod = method
         request.setValue(key, forHTTPHeaderField: "xi-api-key")
         if let body {
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
             request.httpBody = try JSONSerialization.data(withJSONObject: body)
+        } else if let form {
+            request.setValue(form.type, forHTTPHeaderField: "Content-Type")
+            request.httpBody = form.data
         }
         let (data, response) = try await URLSession.shared.data(for: request)
         let reply = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         guard (200..<300).contains(status) else {
             let detail = reply["detail"]
-            let message = jsonString((detail as? [String: Any])?["message"]) ?? jsonString(detail)
+            let about = detail as? [String: Any]
+            let code = [about?["code"], about?["status"]].compactMap(jsonString).joined(separator: " ")
+            let message = jsonString(about?["message"]) ?? jsonString(detail)
                 ?? String(decoding: data.prefix(400), as: UTF8.self)
-            throw ElevenLabsError(status: status, message: message)
+            throw ElevenLabsError(status: status, code: code, message: message)
         }
         return reply
     }
@@ -833,7 +889,9 @@ private struct ElevenLabsServer: Sendable {
         return items
     }
 
-    /// The account's own voices, the built-in list, then the library's most
+    static let copyDetail = "копия по записи"
+
+    /// The account's own voices, copies first, the built-in list, then the library's most
     /// used Russian ones at the usual price. Not the old default voices
     /// ("premade"): they go away on 2026-12-31.
     func voices() async throws -> [AICallVoice] {
@@ -846,9 +904,18 @@ private struct ElevenLabsServer: Sendable {
             guard !voices.contains(where: { $0.id == voice.id }) else { return }
             // The model picks by name, so two of a name would hide one.
             let same = voices.filter { $0.name == voice.name || $0.name.hasPrefix(voice.name + " ") }.count
-            voices.append(AICallVoice(id: voice.id, name: same == 0 ? voice.name : "\(voice.name) \(same + 1)", detail: voice.detail))
+            voices.append(AICallVoice(id: voice.id, name: same == 0 ? voice.name : "\(voice.name) \(same + 1)",
+                                      detail: voice.detail, cloned: voice.cloned))
         }
-        for voice in own {
+        for voice in own where Self.isCopy(voice) {
+            guard var copy = Self.voice(voice, labels: [:]) else { continue }
+            let check = voice["voice_verification"] as? [String: Any]
+            let unchecked = check?["requires_verification"] as? Bool == true && check?["is_verified"] as? Bool != true
+            copy.detail = Self.copyDetail + (unchecked ? ", ждёт проверки на elevenlabs.io" : "")
+            copy.cloned = true
+            add(copy)
+        }
+        for voice in own where !Self.isCopy(voice) {
             // One from the built-in list keeps its description there.
             if let known = ElevenLabsCall.voices.first(where: { $0.id == jsonString(voice["voice_id"]) }) { add(known) }
             else if let voice = Self.voice(voice, labels: voice["labels"] as? [String: Any] ?? [:]) { add(voice) }
@@ -858,6 +925,12 @@ private struct ElevenLabsServer: Sendable {
             if let voice = Self.voice(voice, labels: voice) { add(voice) }
         }
         return voices
+    }
+
+    /// An instant copy. A professional one ("professional") takes hours to
+    /// make, so it is not offered for deletion here.
+    private static func isCopy(_ voice: [String: Any]) -> Bool {
+        jsonString(voice["category"]) == "cloned" && voice["is_owner"] as? Bool != false
     }
 
     /// "Egor - Calm, Natural and Clear" is Egor.

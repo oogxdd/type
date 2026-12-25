@@ -6,32 +6,37 @@
 // Trouble to order, from the environment:
 //   REFUSE=401|402|403   HTTP requests fail so
 //   NO_VOICE=ID          conversations with this voice are closed at once
+//   CLONE=free|protected|verify   how copying a voice goes wrong
 //   DROP=SECONDS         the first connection breaks; DROP_TOOL=1: before the answer that needs the first tools
 //   FINISH=1             the first question is answered by hanging up
 //   MUTE=SECONDS         the first connection goes silent without closing
 //   TURN_TIMEOUT=SECONDS instead of the agent's, to see it nag sooner
 import { createRequire } from "node:module"
 import { createServer } from "node:http"
+import { createHash } from "node:crypto"
 const require = createRequire(import.meta.url)
 const { WebSocketServer } = require("ws")
 const port = Number(process.argv[2] ?? 8814)
 const env = process.env
 const log = (...words) => console.log(((performance.now()) / 1000).toFixed(2), ...words)
 
-const agents = new Map(), tools = new Map(), conversations = new Set()
+const agents = new Map(), tools = new Map(), clones = new Map(), conversations = new Set()
 let ids = 0, connections = 0
 
 const voice = (voice_id, name, category, extra = {}) => ({ voice_id, name, category, ...extra })
 const server = createServer(async (request, response) => {
-  let raw = ""
-  for await (const part of request) raw += part
+  const parts = []
+  for await (const part of request) parts.push(part)
+  const bytes = Buffer.concat(parts)
+  const type = request.headers["content-type"] ?? ""
+  const raw = type.startsWith("application/json") ? bytes.toString() : ""
   const url = new URL(request.url, "http://mock")
   const body = raw ? JSON.parse(raw) : undefined
   const reply = (status, object) => {
     log(request.method, url.pathname + url.search, status)
     response.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(object))
   }
-  const fail = (status, message) => reply(status, { detail: { type: "mock", code: "mock", message } })
+  const fail = (status, message, code = "mock") => reply(status, { detail: { type: "mock", code, message } })
   if (env.BODIES && body) require("node:fs").appendFileSync(env.BODIES, JSON.stringify({ method: request.method, path: url.pathname, body }) + "\n")
   if (!request.headers["xi-api-key"]) return fail(401, "Neither authorization header nor xi-api-key received, please provide one.")
   if (env.REFUSE) return fail(Number(env.REFUSE), { 401: "Invalid API key", 402: "Insufficient credits", 403: "Missing permission convai_write" }[env.REFUSE])
@@ -79,10 +84,26 @@ const server = createServer(async (request, response) => {
   if (area === "convai" && kind === "conversations" && request.method === "DELETE") {
     return conversations.delete(id) ? reply(200, {}) : fail(404, "No such conversation")
   }
+  if (url.pathname === "/v1/voices/add" && request.method === "POST") {
+    // Read with Node's own form parser, so a malformed form fails here.
+    let form
+    try { form = await new Response(bytes, { headers: { "content-type": type } }).formData() } catch (error) { return fail(422, `Bad form: ${error}`) }
+    const [name, file] = [form.get("name"), form.get("files")]
+    if (!name || !file?.size) return fail(422, "name and files are required")
+    log("recording", JSON.stringify(name), file.name, file.type, file.size, createHash("sha256").update(Buffer.from(await file.arrayBuffer())).digest("hex").slice(0, 16))
+    if (env.CLONE === "free") return fail(403, "A paid subscription is required to access this feature.", "subscription_required")
+    if (env.CLONE === "protected") return fail(403, "This voice is protected and cannot be cloned.", "voice_protected")
+    const voice_id = `clone_${++ids}`
+    clones.set(voice_id, voice(voice_id, name, "cloned", { is_owner: true, labels: {}, voice_verification: { requires_verification: env.CLONE === "verify", is_verified: false } }))
+    return reply(200, { voice_id, requires_verification: env.CLONE === "verify" })
+  }
+  if (area === "voices" && request.method === "DELETE") {
+    return clones.delete(kind) ? reply(200, { status: "ok" }) : fail(404, "Voice not found", "voice_not_found")
+  }
   if (url.pathname === "/v2/voices") {
-    return reply(200, { has_more: false, total_count: 2, voices: [
+    return reply(200, { has_more: false, total_count: 2, voices: [...clones.values(),
       voice("CwhRBWXzGAHq8TQ4Fs17", "Roger - Laid-Back", "premade", { labels: { gender: "male" } }),
-      voice("own1", "Мой голос", "cloned", { labels: { gender: "male", descriptive: "calm" } })] })
+      voice("own1", "Мой голос", "cloned", { is_owner: true, labels: { gender: "male", descriptive: "calm" } })] })
   }
   if (url.pathname === "/v1/shared-voices") {
     return reply(200, { has_more: false, voices: [
@@ -151,7 +172,7 @@ new WebSocketServer({ server }).on("connection", (ws, request) => {
     const prompt = override.agent?.prompt?.prompt ?? config.agent.prompt.prompt
     if (/\{\{.*?\}\}/.test(prompt)) return ws.close(1008, "Missing required dynamic variables")
     const tts = { ...config.tts, ...override.tts }
-    if (tts.voice_id === env.NO_VOICE) return ws.close(1008, `A voice with voice_id ${tts.voice_id} was not found.`)
+    if (tts.voice_id === env.NO_VOICE || (tts.voice_id.startsWith("clone_") && !clones.has(tts.voice_id))) return ws.close(1008, `A voice with voice_id ${tts.voice_id} was not found.`)
     if ((tts.speed ?? 1) !== 1 && tts.model_id.startsWith("eleven_v4")) log("WRONG: v4 has no speed")
     pitch = 8 + [...tts.voice_id].reduce((sum, c) => sum + c.charCodeAt(0), 0) % 20
     log("starts:", JSON.stringify({ ...override, agent: { ...override.agent, prompt: `${prompt.length} characters` } }))
