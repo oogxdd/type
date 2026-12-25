@@ -18,13 +18,12 @@ remaining work. The user will test UI/feel; agents should verify functionality.
   application services with concrete adapters and `AppEnv { app_data_dir,
   documents_dir }`. Core must not depend on UI frameworks.
 - `apps/mobile`: Expo/React Native. See its README and `GESTURES.md`.
+- `apps/ios`: native Swift app. Its README has a map of the source folders.
 - `crates/type-ffi`, `packages/mobile-core`: UniFFI + typed mobile bridge. Changes
   to exports must keep `raw-core.ts` aligned and regenerate bindings on a Mac.
 - `apps/notes-mcp`: standalone Node/stdio filtered notes server.
 - `packages/shared`, `packages/note-document`: platform-free domain/Markdown/tag
   contracts. Keep core and TS constants aligned.
-- `apps/desktop`: retired Tauri shell, outside the Cargo workspace and no
-  longer built or maintained. Default desktop scripts use GPUI.
 
 One root Cargo workspace/lock/target; npm workspaces for TypeScript packages.
 
@@ -137,5 +136,5 @@ tags, followed by the separate promotion workflow. See `docs/RELEASING.md`.
 For requested local releases, follow its **Agent preflight for a requested local
 release** section: check the actual login Keychain, offer local Apple credential
 setup when missing, and finish packaging before pushing a tag.
-The legacy `desktop-v*` workflow targets Tauri. Do not send GPUI artifacts to its
-updater, or publish/merge/create a PR without the user's instruction.
+Old `desktop-v*` releases belong to the removed Tauri app: never send GPUI artifacts
+to its updater. Do not publish/merge/create a PR without the user's instruction.

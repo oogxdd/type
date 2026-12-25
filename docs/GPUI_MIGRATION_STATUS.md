@@ -201,7 +201,7 @@ iPhone scan remains to verify live camera recognition.
 
 ## Published GPUI 0.4.14 universal (2026-11-09)
 
-Release/handoff details: [HANDOFF_GPUI_0.4.14.md](HANDOFF_GPUI_0.4.14.md).
+Release/handoff details: [archive/HANDOFF_GPUI_0.4.14.md](archive/HANDOFF_GPUI_0.4.14.md).
 
 - Published [0.4.14](https://github.com/oogxdd/type/releases/tag/gpui-v0.4.14),
   immutable source `cedc84e`, feature commit `ea95979`. Includes writing practice
@@ -692,7 +692,7 @@ Updated: 2026-10-28. This is an unfinished migration; update this file after eac
 ### Desktop incoming sync, short apply transactions and background receipts (2026-10-06)
 
 - Implemented the mandatory desktop work from
-  `DESKTOP_SYNC_PERFORMANCE_HANDOFF.md` in an isolated branch. GPUI subscribes
+  `archive/DESKTOP_SYNC_PERFORMANCE_HANDOFF.md` in an isolated branch. GPUI subscribes
   through a root-scoped, lifetime-managed event channel; callbacks never touch
   UI. Successful incoming HEAD changes enqueue a refresh before SSH close or
   receipts. Empty and rejected pushes do not produce refresh events. A cheap
@@ -1499,7 +1499,7 @@ Current bundle: `/Volumes/KINGSTON/Projects/type/app/experiments/gpui-demo/targe
 2. Stream/Folders expansion now survives switching views. Confirm the nested Stream presentation with the user; headless tests do not judge appearance.
 3. Recording playback and automatic Desktop transcription are now implemented (2026-10-06). Remaining: retain failed capture bytes + retry (`pending_recording` is not populated on stop), automatic OCR, microphone/permission checks, legacy codec playback review and Linux/Windows inline playback. Validate filename format / OCR provider settings when revisiting these workflows.
 4. Review profile rename/forget and standalone folder creation. Profile rename is now available under Settings → Working folders; profile deletion and standalone folder creation now have GPUI UI. Security panic reset clears profiles via reload, but needs a functional isolated-fixture test. Optional extension policy needs review before production use.
-5. Root app/dev/build scripts target GPUI; explicit `desktop:tauri:*` aliases and `desktop:dmg:dev` retain Tauri. Local `desktop:release` emits an unsigned `.app`; `desktop:release:package` and the native candidate workflow build universal signed/notarized DMGs with Sparkle. Python >=3.12 is configured in release/CI (launcher alone needs >=3.11). Real Developer ID/notary and installer validation await the first candidate; isolated ad-hoc bundle verification passed.
+5. Root app/dev/build scripts target GPUI; the Tauri app and its `desktop:tauri:*` aliases were removed on 2026-12-25. Local `desktop:release` emits an unsigned `.app`; `desktop:release:package` and the native candidate workflow build universal signed/notarized DMGs with Sparkle. Python >=3.12 is configured in release/CI (launcher alone needs >=3.11). Real Developer ID/notary and installer validation await the first candidate; isolated ad-hoc bundle verification passed.
 6. CI adds native macOS tests/bundle; Linux Rust job excludes type-gpui so Tauri/core checks keep their existing dependencies. Remote CI and Linux/Windows runtime remain unverified.
 7. Native updater, signing/notarization, universal installer and draft → promote/withdraw pipelines are implemented; see the updater milestone and `docs/RELEASING.md`. Configure Sparkle keys and complete a real signed/notarized old→new smoke test before production promotion. `desktop-v*` remains the legacy Tauri channel; GPUI uses `gpui-v*` plus its dedicated feed. No publication is authorized by implementation alone.
 8. Keep this note current and commit progress in this branch. No merge, PR or release requested.

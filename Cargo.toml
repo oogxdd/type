@@ -13,8 +13,7 @@ members = [
     "crates/type-ffi",
     "crates/type-sync-peer",
 ]
-# apps/desktop is the retired Tauri shell: kept for reference, not built.
-exclude = ["vendor", "apps/desktop/src-tauri"]
+exclude = ["vendor"]
 
 [workspace.package]
 edition = "2021"
