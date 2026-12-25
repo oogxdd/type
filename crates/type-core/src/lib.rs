@@ -86,7 +86,9 @@ pub use adapters::{
 };
 
 // Encrypted relay (mailbox) sync.
-pub use adapters::mailbox_sync::MailboxAdapter;
+pub use adapters::mailbox_sync::{
+    configured as mailbox_configured, enabled as mailbox_enabled, MailboxAdapter,
+};
 
 // Recordings, transcription, handwriting, import.
 pub use adapters::{

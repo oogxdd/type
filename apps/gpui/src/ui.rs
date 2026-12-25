@@ -73,7 +73,7 @@ impl TypeApp {
                     .text_color(cx.theme().muted_foreground)
                     .child("Click the dot to stop syncing."),
             );
-        } else if type_core::adapters::mailbox_sync::enabled(&self.backend.env, &self.backend.root)
+        } else if type_core::mailbox_enabled(&self.backend.env, &self.backend.root)
         {
             content = content
                 .child("Encrypted relay is on")
@@ -433,7 +433,7 @@ impl TypeApp {
             }
         }
         let relay_active =
-            type_core::adapters::mailbox_sync::enabled(&self.backend.env, &self.backend.root);
+            type_core::mailbox_enabled(&self.backend.env, &self.backend.root);
         let sync_view = cx.weak_entity();
         let filter_icon = div()
             .id("nav-filter-icon")

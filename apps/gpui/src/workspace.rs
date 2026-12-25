@@ -244,7 +244,7 @@ impl TypeApp {
                         if !this.locked && !this.busy && !this.recording {
                             if relay_ticks >= 150 {
                                 relay_ticks = 0;
-                                if type_core::adapters::mailbox_sync::enabled(
+                                if type_core::mailbox_enabled(
                                     &this.backend.env,
                                     &this.backend.root,
                                 ) {

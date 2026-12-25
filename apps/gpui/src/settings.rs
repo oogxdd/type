@@ -1183,7 +1183,7 @@ impl TypeApp {
             Section::Sync => {
                 let diagnostic_env = self.backend.env.clone();
                 let running = self.phone_sync_running();
-                let relay_active = type_core::adapters::mailbox_sync::enabled(
+                let relay_active = type_core::mailbox_enabled(
                     &self.backend.env,
                     &self.backend.root,
                 );
@@ -1359,7 +1359,7 @@ impl TypeApp {
                     }
                     git = git.child(self.command_button("ssh", "Copy SSH key", Choice::Ssh, cx));
                 }
-                let connected = type_core::adapters::mailbox_sync::configured(
+                let connected = type_core::mailbox_configured(
                     &self.backend.env,
                     &self.backend.root,
                 );

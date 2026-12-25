@@ -131,7 +131,7 @@ impl TypeApp {
         if self.locked
             || self.busy
             || self.sync_start_task.is_some()
-            || type_core::adapters::mailbox_sync::enabled(&self.backend.env, &self.backend.root)
+            || type_core::mailbox_enabled(&self.backend.env, &self.backend.root)
             || !type_core::local_sync_auto_start_enabled(&self.backend.env)
         {
             return;
@@ -228,9 +228,8 @@ impl TypeApp {
         match choice {
             Choice::UseRelay | Choice::RelayConnect | Choice::RelayPair | Choice::RelaySync => {
                 use type_core::{
-                    adapters::mailbox_sync::MailboxAdapter,
                     application::mailbox_sync::MailboxUseCases,
-                    domain::mailbox_sync::MailboxAction,
+                    domain::mailbox_sync::MailboxAction, MailboxAdapter,
                 };
                 let action = match choice {
                     Choice::RelayConnect => MailboxAction::Configure {
@@ -307,9 +306,9 @@ impl TypeApp {
                     let service = LocalSyncUseCases::new(LocalSyncAdapter::new(b.env.clone()));
                     let status = if start {
                         let server = service.start()?;
-                        if type_core::adapters::mailbox_sync::configured(&b.env, &b.root) {
+                        if type_core::mailbox_configured(&b.env, &b.root) {
                             use type_core::{
-                                adapters::mailbox_sync::MailboxAdapter,
+                                MailboxAdapter,
                                 application::mailbox_sync::MailboxUseCases,
                                 domain::mailbox_sync::MailboxAction,
                             };
