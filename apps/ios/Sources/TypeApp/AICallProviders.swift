@@ -261,6 +261,30 @@ enum AICallVendor: String, CaseIterable, Identifiable, Sendable {
         case .inworld: "Inworld"
         }
     }
+
+    /// What happens to the conversation and the notes read in it, for
+    /// Settings. Sources and dates: docs/ai-call.
+    var privacy: String {
+        switch self {
+        case .openai:
+            "OpenAI does not train on calls; it keeps logs for abuse checks up to 30 days."
+        case .xai:
+            "xAI does not train on calls; it keeps them 30 days for abuse checks."
+        case .google:
+            "Use a key from a project with billing: on the free tier Google uses the conversation and people may read "
+                + "it. With billing it keeps logs for 55 days."
+        case .elevenlabs:
+            "The app turns recording off and deletes the conversation after the call; the model that thinks still sees "
+                + "the text. Turn off training in your ElevenLabs account."
+        case .mistral:
+            "Not for private talk: Mistral may train on what these voice models get, and you cannot opt out."
+        case .assemblyai:
+            "Turn off model training in your AssemblyAI account (paid accounts only); then speech is not kept."
+        case .inworld:
+            "Not for private talk: Inworld may keep the conversation for an unstated time, and its terms and privacy "
+                + "notice disagree on training."
+        }
+    }
 }
 
 /// What differs in the Mac test tool: where the choices are kept, and

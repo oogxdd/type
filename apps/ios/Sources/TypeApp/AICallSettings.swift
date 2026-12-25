@@ -132,7 +132,7 @@ private struct AICallSettingsView: View {
                 } header: {
                     Text("\(vendor.name) API key")
                 } footer: {
-                    Text("Stored in this phone's Keychain only, never synced.")
+                    Text("Stored in this phone's Keychain only, never synced.\n\n\(vendor.privacy)")
                 }
             }
 
